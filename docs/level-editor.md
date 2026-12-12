@@ -27,11 +27,12 @@ changes it unless an experience is chosen.
 ## 3. The checker
 
 ```text
-cargo run -- --level-check --bigfile <BIGFILE.DAT> [--set <cut|demo|archive>]
+cargo run -- --level-check --bigfile <BIGFILE.DAT> [--set <cut|demo|archive>] [--experience <NAME>]
 ```
 
 It lists the faults of every unit in a set, `cut` by default, then the groups
-of units that links join.
+of units that links join. With an experience it checks its changed units too, as
+they are after the changes.
 
 | Line | Meaning |
 |---|---|
@@ -70,12 +71,43 @@ Undercity (`city9`). For the others it is UNKNOWN. The released `mrlock8` has a
 single link, back to `mrlock7`, so the Smokestack may have gone on from there
 (INFERRED).
 
-## 5. Next steps
+## 5. Changing a level
 
-1. Changes to a unit stored as a text file and applied when the unit loads:
-   objects, links, materials, vertices.
-2. Choosing an experience: `--play --experience <name>`.
-3. The Original experience: repair the list above, then join the groups to the
-   released game.
+An experience is a folder under `experiences/`. Play one with
+`--play --experience <name>`; a path to any other folder works too.
+
+`experience.txt`:
+
+| Line | Meaning |
+|---|---|
+| `title <text>` | its name |
+| `levels cut` | a cut level takes the place of a released one with the same name |
+| `keep <unit>` | except this one, which stays as released |
+
+`<unit>.level` holds the changes to one unit, one per line. `#` starts a
+comment.
+
+| Line | Change |
+|---|---|
+| `base <unit>` | start from another level; `lost:` and `e3:` pick its set |
+| `add <name> <x> <y> <z> <facing>` | place one more object |
+| `move <object> <x> <y> <z>` | move an object; they count from 0, in the order `--level-objects` prints |
+| `turn <object> <facing>` | 4096 units per turn |
+| `link <unit> <number> <own> <id>` | one more link: the partner's connection number, this end's, and the partner's unit id (`level-format.md` §7) |
+| `page <from> <to>` | every face on one texture page uses another page, from any of the sets |
+
+The changes are applied in memory. The result is a whole unit in the original
+format: when an array grows it moves to the end of the data, and the relocation
+directory follows it. A change that does not fit is an error, never skipped.
+
+**Limits for now:** an added object has no parameters, type or archetype, so it
+suits the player's start and scenery, not a monster that needs settings. A unit
+without any link cannot get its first one. Geometry cannot be changed.
+
+## 6. Next steps
+
+1. Walking from one unit to the next through its links.
+2. Joining Turel's fortress, Kain's Retreat and the forges.
+3. Changing geometry, removing objects, and settings for added monsters.
 4. An editing window.
 5. The Plus experience.

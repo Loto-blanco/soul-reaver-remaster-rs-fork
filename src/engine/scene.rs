@@ -648,21 +648,13 @@ impl SceneAssets {
     }
 }
 
-/// Read one archive entry's room mesh, textured when its pages resolve and flat
-/// geometry otherwise.
+/// Read the unit's room mesh, textured when it has textures and flat geometry
+/// otherwise.
 ///
 /// Shared by [`SceneAssets::load`] and [`SceneAssets::reload`] so the two cannot
 /// pick different room meshes for the same entry.
 fn load_room(path: &Path, unit: &LevelData) -> Result<level::RoomMesh, SceneError> {
-    let (path, entry) = (unit.file.as_deref().unwrap_or(path), unit.entry);
-    match level::read_entry_room_mesh_textured(path, entry, false, None) {
-        Ok((_, room)) => Ok(room),
-        Err(LevelError::RoomTexturesMissing) => {
-            let (_, room) = level::read_entry_room_mesh(path, entry, false, None)?;
-            Ok(room)
-        }
-        Err(error) => Err(SceneError::Level(error)),
-    }
+    Ok(level::unit_room_mesh(unit.source.bytes(path)?)?)
 }
 
 /// Remap one source mesh's local material indices into the scene-wide table.

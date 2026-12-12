@@ -68,6 +68,7 @@ mod engine;
 mod gallery;
 mod level;
 mod level_check;
+mod level_edit;
 mod loose;
 mod menu;
 mod mesh_entry;
@@ -2581,11 +2582,18 @@ fn run_level_reach(args: &[String]) -> ExitCode {
 /// Headless `--level-check`: what keeps the units of one set from being
 /// playable (`docs/level-editor.md`).
 fn run_level_check(args: &[String]) -> ExitCode {
-    let usage = "expected --level-check --bigfile <DAT> [--set <cut|demo|archive>]";
-    let (mut dat, mut set) = (None, level_check::Set::Cut);
+    let usage = "expected --level-check --bigfile <DAT> [--set <cut|demo|archive>] [--experience <NAME|DIR>]";
+    let (mut dat, mut set, mut experience) = (None, level_check::Set::Cut, None);
     for pair in args.chunks(2) {
         match pair {
             [flag, value] if flag == "--bigfile" => dat = Some(value.as_str()),
+            [flag, value] if flag == "--experience" => match level_edit::Experience::open(value) {
+                Ok(loaded) => experience = Some(loaded),
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    return ExitCode::from(1);
+                }
+            },
             [flag, value] if flag == "--set" && level_check::Set::parse(value).is_some() => {
                 set = level_check::Set::parse(value).unwrap_or(set);
             }
@@ -2599,7 +2607,7 @@ fn run_level_check(args: &[String]) -> ExitCode {
         eprintln!("error: {usage}");
         return ExitCode::from(1);
     };
-    match level_check::run(Path::new(dat), set) {
+    match level_check::run(Path::new(dat), set, experience.as_ref()) {
         Ok(lines) => {
             for line in lines {
                 outln!("{line}");

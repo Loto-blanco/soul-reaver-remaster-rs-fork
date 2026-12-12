@@ -8,6 +8,7 @@ use std::path::Path;
 
 use crate::engine::collision::CollisionMesh;
 use crate::level::{self, LevelError, UnitFacts};
+use crate::level_edit::{self, Experience};
 use crate::loose;
 use crate::object::ModelResolver;
 
@@ -178,7 +179,9 @@ fn regions(units: &Units) -> Vec<Vec<&str>> {
 }
 
 /// The `--level-check` report of one set.
-pub fn run(dat: &Path, set: Set) -> Result<Vec<String>, LevelError> {
+///
+/// With an experience, its edited units are checked too, with their changes.
+pub fn run(dat: &Path, set: Set, experience: Option<&Experience>) -> Result<Vec<String>, LevelError> {
     let released: Released = level::scan_archive_levels(dat)?
         .units
         .into_iter()
@@ -190,11 +193,16 @@ pub fn run(dat: &Path, set: Set) -> Result<Vec<String>, LevelError> {
             (name, facts)
         }).collect::<Units>()
     };
-    let units: Units = match set {
+    let mut units: Units = match set {
         Set::Cut => loose("AREA"),
         Set::Demo => loose("AREA_E3"),
         Set::Archive => level::archived_facts(dat)?.into_iter().map(|(name, facts)| (name.to_ascii_lowercase(), facts)).collect(),
     };
+    for name in experience.iter().flat_map(|experience| experience.edits.keys()) {
+        let source = level_edit::resolve(dat, name, experience)
+            .ok_or_else(|| LevelError::BadEdit { detail: format!("there is no unit {name}") })?;
+        units.insert(name.clone(), source.bytes(dat).and_then(|bytes| level::unit_facts(&bytes)));
+    }
     let mut models = ModelResolver::load(dat)
         .map_err(|error| LevelError::ArchiveUnreadable { detail: error.to_string() })?;
     let faults = check(&units, &released, &mut |name| models.textured(name).is_some());
