@@ -128,7 +128,6 @@ impl Document {
     }
 
     /// Place one more object. The result is its number.
-    #[allow(dead_code)] // The window offers it in the next step.
     pub fn add(&mut self, name: &str, position: [i16; 3], facing: i16) -> Result<usize, String> {
         let add = Change::Add { name: name.to_ascii_lowercase(), position, facing };
         // The file must read back.

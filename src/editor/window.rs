@@ -24,7 +24,7 @@ struct Gpu {
     painter: egui_wgpu::Renderer,
     /// The scene whose pages were looked at: a page that does not decode is
     /// drawn plain, so a bad one does not end the program.
-    checked: Option<(String, u64)>,
+    checked: Vec<Option<u16>>,
 }
 
 struct App {
@@ -99,7 +99,7 @@ impl App {
         let scale = window.scale_factor() as f32;
         let input = egui_winit::State::new(self.ctx.clone(), ViewportId::ROOT, &window, Some(scale), None, None);
         let painter = egui_wgpu::Renderer::new(backend.device(), backend.format(), egui_wgpu::RendererOptions::default());
-        Ok(Gpu { window, backend, input, painter, checked: None })
+        Ok(Gpu { window, backend, input, painter, checked: Vec::new() })
     }
 
     fn draw(&mut self, events: &ActiveEventLoop) -> Result<(), String> {
@@ -126,12 +126,11 @@ impl App {
         let scene = match &mut self.editor.open {
             None => &empty,
             Some(open) => {
-                let shown = (open.level.unit.clone(), open.shown);
-                if gpu.checked.as_ref() != Some(&shown) {
+                if gpu.checked != open.view.scene.material_pages {
                     for page in &mut open.view.scene.material_pages {
                         *page = page.filter(|&page| gpu.backend.has_page(page));
                     }
-                    gpu.checked = Some(shown);
+                    gpu.checked = open.view.scene.material_pages.clone();
                 }
                 open.view.scene.camera.mvp = open.view.mvp();
                 &open.view.scene

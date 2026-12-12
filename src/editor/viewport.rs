@@ -38,14 +38,31 @@ impl Editor {
         };
 
         self.hovered = match response.hover_pos() {
-            Some(at) if self.drag.is_none() => on_object(&open.view, at).map(|(object, _)| object),
+            Some(at) if self.drag.is_none() && self.adding.is_none() => on_object(&open.view, at).map(|(object, _)| object),
             _ => None,
         };
+        let spot = self.adding.as_ref().and(response.hover_pos()).and_then(|at| {
+            let ray = open.view.ray(to_view(at))?;
+            Some(ray.at(open.view.hit_room(&ray)?).map(|value| value.round() as i16))
+        });
+        open.view.show_ghost(self.adding.as_deref().zip(spot), &mut self.models);
         if response.clicked() {
-            self.selected = self.hovered;
+            match (self.adding.clone(), spot) {
+                (None, _) => self.selected = self.hovered,
+                (Some(_), None) => {}
+                (Some(name), Some(spot)) => {
+                    self.add(&name, spot, 0);
+                    // Shift goes on placing the same one.
+                    if !ui.input(|input| input.modifiers.shift) {
+                        self.adding = None;
+                    }
+                }
+            }
         }
+        let Some(open) = &mut self.open else { return area };
         let pressed = ui.input(|input| input.pointer.press_origin());
         if response.drag_started_by(egui::PointerButton::Primary)
+            && self.adding.is_none()
             && let Some((object, grip)) = pressed.and_then(|at| on_object(&open.view, at))
         {
             let from = open.level.facts.objects.objects[object].position;
