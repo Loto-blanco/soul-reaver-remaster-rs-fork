@@ -45,7 +45,7 @@ use crate::engine::actor::{ActorProfile, ActorRuntime};
 use crate::engine::axis::{HORIZONTAL_A, HORIZONTAL_B, UP};
 use crate::engine::class::{CLASS_TABLE, Hooks, Query, RenderClass, classify};
 use crate::engine::clock::{ObjectTick, SimClock};
-use crate::engine::collision::CollisionMesh;
+use crate::engine::collision::{CollisionMesh, GroundProbe, MAX_STEP_UP_UNITS, PLAYER_PROBE_DOWN};
 use crate::engine::player_physics::{
     AIR_CONTROL_FORWARD, FALL_STATE_BELOW, GLIDE_OPEN_TICKS, HIGH_JUMP_AIR_CONTROL_FORWARD, HIGH_JUMP_VELOCITY,
     HIGH_TAKEOFF_TICKS, MOVING_HIGH_TAKEOFF_TICKS, GLIDE_DESCENT, GLIDE_FORWARD, GRAVITY, JUMP_VELOCITY, KEYBOARD_MAGNITUDE, RUNNING_JUMP_FORWARD,
@@ -1552,10 +1552,19 @@ impl FrameState {
         };
         let gliding = matches!(self.player_jump, Some(PlayerJump::Glide { .. }));
         let acceleration = if gliding { 0 } else { GRAVITY };
+        // The jump state has no ground probe; every other state has.
+        let jumping = matches!(self.player_jump, Some(PlayerJump::Air { .. }))
+            && self.player_vertical_velocity >= FALL_STATE_BELOW;
+        let probe = if jumping {
+            GroundProbe::CONTACT
+        } else {
+            GroundProbe { up: self.player_sight_point[UP].max(MAX_STEP_UP_UNITS), down: PLAYER_PROBE_DOWN }
+        };
         let step = self.world.collision.vertical_step_with(
             position,
             self.player_vertical_velocity,
             acceleration,
+            probe,
         );
         self.player_vertical_velocity = step.velocity;
         self.player_grounded = step.grounded;
@@ -2860,11 +2869,11 @@ mod tests {
             objects: vec![record("raziel", [0, 0, 0])],
         };
         let mut world = World::from_report("test".to_string(), 1, &report);
-        // Upper floor y = 0 for x in -500..=100; lower floor y = -100 for
-        // x in 100..=500.
+        // Upper floor y = 0 for x in -500..=100; lower floor y = -300 for
+        // x in 100..=2500.
         world.collision = floor_mesh(&[
             (0, -500, 100, -500, 500),
-            (-100, 100, 500, -500, 500),
+            (-300, 100, 2500, -500, 500),
         ]);
         let mut frame = FrameState::new(world);
         frame.queue_input(InputEvent::press(InputButton::Right));
@@ -2874,13 +2883,13 @@ mod tests {
         for index in 0..300 {
             tick(&mut frame, index);
             let position = frame.player_position().expect("the player is bound");
-            assert!(position[2] >= -100, "fell through the lower floor: {position:?}");
+            assert!(position[2] >= -300, "fell through the lower floor: {position:?}");
             if !frame.player_grounded() {
                 fell = true;
             }
             if fell && frame.player_grounded() {
                 landed_low = true;
-                assert_eq!(position[2], -100, "must land on the lower floor");
+                assert_eq!(position[2], -300, "must land on the lower floor");
                 break;
             }
         }
@@ -3336,7 +3345,7 @@ mod tests {
 
     #[test]
     fn a_jump_while_airborne_does_nothing() {
-        let mut frame = FrameState::new(world_with_floor(0, 50));
+        let mut frame = FrameState::new(world_with_floor(0, 500));
         tick(&mut frame, 0);
         assert!(!frame.player_grounded(), "the spawn is airborne");
 
@@ -3351,6 +3360,8 @@ mod tests {
             frame.player_position().expect("the player is bound")[2] <= before,
             "a mid-air press must not lift the player"
         );
+        // Let go, or the fall becomes a glide that leaves the test floor.
+        frame.queue_input(InputEvent::release(InputButton::Jump));
 
         // Landing restores the ability: a fresh press after the floor is
         // reached does start a jump.
@@ -3361,7 +3372,6 @@ mod tests {
             }
         }
         assert!(frame.player_grounded(), "the fall must land");
-        frame.queue_input(InputEvent::release(InputButton::Jump));
         tick(&mut frame, 200);
         frame.queue_input(InputEvent::press(InputButton::Jump));
         let mut rose = false;

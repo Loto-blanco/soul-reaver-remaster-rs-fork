@@ -118,11 +118,27 @@ const MAX_SLIDE_ITERATIONS: usize = 4;
 /// Extra precision used when projecting a leftover delta onto a tangent.
 const PROJECT_SCALE: i128 = 1 << 20;
 
-/// Largest upward step a grounded player snaps onto in one tick.
-///
-/// A walkable slope may stand a few units higher between two ticks; this
-/// tolerance keeps the player on the slope instead of treating it as a ledge.
+/// The upward reach of [`GroundProbe::CONTACT`].
 pub const MAX_STEP_UP_UNITS: i32 = 4;
+
+/// How far below the feet the player's ground probe finds a floor.
+pub const PLAYER_PROBE_DOWN: i32 = 0x80;
+
+/// The most the ground probe lifts the player in one tick.
+const MAX_PROBE_RISE: i32 = 0x80;
+
+/// The vertical range a falling or resting body looks for a floor in, around
+/// its feet (`docs/notes/player-physics.md` §5f).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GroundProbe {
+    pub up: i32,
+    pub down: i32,
+}
+
+impl GroundProbe {
+    /// Contact only: the jump state, whose probe is off in the original.
+    pub const CONTACT: Self = Self { up: MAX_STEP_UP_UNITS, down: 0 };
+}
 
 /// Player height in integer world units, from the feet to the top of the head.
 ///
@@ -614,6 +630,16 @@ impl CollisionMesh {
     /// a maximum, so iteration order cannot change it. A point outside every
     /// projected surface returns `None`, which is a ledge or a hole.
     pub fn ground_height(&self, h0: i32, h1: i32, max_up: i32) -> Option<i32> {
+        self.highest_surface(h0, h1, max_up, false)
+    }
+
+    /// [`Self::ground_height`] over the upward-facing triangles only: a probe
+    /// that starts above the feet must not stop on a ceiling.
+    fn highest_floor(&self, h0: i32, h1: i32, max_up: i32) -> Option<i32> {
+        self.highest_surface(h0, h1, max_up, true)
+    }
+
+    fn highest_surface(&self, h0: i32, h1: i32, max_up: i32, only_floors: bool) -> Option<i32> {
         if self.surfaces.is_empty() {
             return None;
         }
@@ -621,6 +647,9 @@ impl CollisionMesh {
         let pb = i64::from(h1) * SUBUNITS;
         let mut best: Option<i32> = None;
         for floor in &self.surfaces {
+            if only_floors && floor.normal[UP] * i64::from(UP_SIGN) <= 0 {
+                continue;
+            }
             let Some(height) = floor.height_at(pa, pb) else {
                 continue;
             };
@@ -674,7 +703,7 @@ impl CollisionMesh {
     ///   the next tick falls. Hitting a ceiling is not landing, so `grounded` is
     ///   `false`.
     /// - **Falling or resting**: the candidate height is `from.y + velocity`;
-    ///   when it reaches a floor at or below the feet (up to
+    ///   when a floor lies within the probe around it (at least
     ///   [`MAX_STEP_UP_UNITS`] above them, so a walkable slope does not read as a
     ///   ledge), the player lands exactly on that surface, the velocity resets to
     ///   zero and `grounded` is `true`.
@@ -683,16 +712,17 @@ impl CollisionMesh {
     /// `grounded = false`: there is no ground geometry, so gravity and the jump
     /// impulse both do nothing.
     pub fn vertical_step(&self, from: [i32; 3], velocity: i64) -> VerticalStep {
-        self.vertical_step_with(from, velocity, crate::engine::player_physics::GRAVITY)
+        self.vertical_step_with(from, velocity, crate::engine::player_physics::GRAVITY, GroundProbe::CONTACT)
     }
 
     /// [`Self::vertical_step`] with an explicit vertical acceleration (gravity
-    /// `-16`, or `0` while gliding).
+    /// `-16`, or `0` while gliding) and ground probe.
     pub fn vertical_step_with(
         &self,
         from: [i32; 3],
         velocity: i64,
         acceleration: i64,
+        probe: GroundProbe,
     ) -> VerticalStep {
         let up = from[UP];
         let horizontal = horizontal_of(from);
@@ -726,10 +756,11 @@ impl CollisionMesh {
                 grounded: false,
             };
         }
-        let max_support = up.saturating_add(MAX_STEP_UP_UNITS);
-        match self.ground_height(horizontal[0], horizontal[1], max_support) {
-            Some(surface) if candidate_up <= surface => VerticalStep {
-                vertical: surface,
+        let contact = self.ground_height(horizontal[0], horizontal[1], up.saturating_add(MAX_STEP_UP_UNITS));
+        let above = self.highest_floor(horizontal[0], horizontal[1], candidate_up.saturating_add(probe.up));
+        match contact.max(above) {
+            Some(surface) if candidate_up.saturating_sub(probe.down) <= surface => VerticalStep {
+                vertical: surface.min(up.max(candidate_up).saturating_add(MAX_PROBE_RISE)),
                 velocity: 0,
                 grounded: true,
             },
@@ -1016,7 +1047,6 @@ fn cell_of(value: i32) -> i32 {
     value.div_euclid(CELL_UNITS)
 }
 
-/// Geometric face normal (not normalized), `ab x ac`, in integer units.
 /// Whether the open segment crosses a triangle, in exact integer arithmetic.
 fn crosses(from: [i32; 3], to: [i32; 3], triangle: &[[i32; 3]; 3]) -> bool {
     // Six times the signed volume of the tetrahedron (a, b, c, d).
@@ -1033,6 +1063,7 @@ fn crosses(from: [i32; 3], to: [i32; 3], triangle: &[[i32; 3]; 3]) -> bool {
     sides.iter().all(|&side| side >= 0) || sides.iter().all(|&side| side <= 0)
 }
 
+/// Geometric face normal (not normalized), `ab x ac`, in integer units.
 fn face_normal(a: [i32; 3], b: [i32; 3], c: [i32; 3]) -> [i64; 3] {
     let ab = [
         i64::from(b[0]) - i64::from(a[0]),
@@ -1100,7 +1131,7 @@ fn fixed_horizontal(vertex: [i32; 3]) -> [i64; 2] {
 
 #[cfg(test)]
 mod tests {
-    use super::{CELL_UNITS, CollisionMesh, MAX_STEP_UP_UNITS};
+    use super::{CELL_UNITS, CollisionMesh, GroundProbe, MAX_STEP_UP_UNITS, PLAYER_PROBE_DOWN};
 
     /// Two triangles forming a vertical wall at world `x`, spanning the
     /// horizontal `h0..h1` and the vertical `up0..up1`. Its horizontal
@@ -1572,6 +1603,31 @@ mod tests {
         assert!(fell, "stepping off the ledge must start a fall");
         assert!(landed, "the fall must stop on the lower floor");
         assert_eq!(velocity, 0);
+    }
+
+    #[test]
+    fn the_ground_probe_lifts_a_player_that_starts_under_the_floor() {
+        let probe = GroundProbe { up: 400, down: PLAYER_PROBE_DOWN };
+        let step = |mesh: &CollisionMesh, z| {
+            mesh.vertical_step_with([0, 0, z], 0, crate::engine::player_physics::GRAVITY, probe)
+        };
+        let floor = floor_mesh(0);
+        // Shipped start positions sit up to 99 units under their floor.
+        let lifted = step(&floor, -99);
+        assert_eq!((lifted.vertical, lifted.grounded), (0, true));
+        // A deeper start rises 128 per tick.
+        assert_eq!(step(&floor, -300).vertical, -172);
+        // A drop of up to 128 is stepped down; a higher one is a fall.
+        assert_eq!((step(&floor, 100).vertical, step(&floor, 100).grounded), (0, true));
+        assert!(!step(&floor, 200).grounded);
+        // A ceiling above the feet is not a floor.
+        let (vertices, mut faces) = floor_up(0, -500, 500, -500, 500);
+        for face in &mut faces {
+            face.swap(1, 2);
+        }
+        assert!(!step(&CollisionMesh::from_room_triangles(&vertices, &faces), -99).grounded);
+        // The jump state only touches the floor it reaches.
+        assert!(!floor.vertical_step([0, 0, -99], 0).grounded);
     }
 
     #[test]
