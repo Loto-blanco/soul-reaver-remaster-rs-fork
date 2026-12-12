@@ -1239,6 +1239,37 @@ pub fn read_entry_world(
     Ok((unit.name, objects, triangles, morph))
 }
 
+/// Everything a validity check needs from one unit's bytes.
+#[derive(Debug)]
+pub struct UnitFacts {
+    pub unit: LevelUnit,
+    pub objects: ObjectReport,
+    pub triangles: RoomTriangles,
+    /// Global texture pages the room's faces name, without repeats.
+    pub pages: std::collections::BTreeSet<u16>,
+}
+
+/// Decode `bytes` as a unit with its objects, geometry, morph and textures. A
+/// part that does not decode is an error, as it is when the engine loads it.
+pub fn unit_facts(bytes: &[u8]) -> Result<UnitFacts, LevelError> {
+    let unit = parse_pcm_bytes(bytes)?;
+    let data = &bytes[unit.structure.data_base..];
+    let (objects, triangles) = (object_report(data)?, room_triangles(data)?);
+    room_morph(data)?;
+    let pages = match room_texture_faces(data) {
+        Ok(textures) => textures.faces.iter().flatten().map(|face| face.page).collect(),
+        Err(LevelError::RoomTexturesMissing) => Default::default(),
+        Err(error) => return Err(error),
+    };
+    Ok(UnitFacts { unit, objects, triangles, pages })
+}
+
+/// Every archived unit's name and facts, in archive order.
+pub fn archived_facts(path: &Path) -> Result<Vec<(String, Result<UnitFacts, LevelError>)>, LevelError> {
+    let units = scan_archive_levels(path)?.units;
+    units.into_iter().map(|unit| Ok((unit.name, unit_facts(&entry_bytes(path, unit.entry)?)))).collect()
+}
+
 /// `--level-objects --bigfile ... --group ...`: one object report per matching
 /// room, in numeric-suffix order.
 pub fn read_group_objects(

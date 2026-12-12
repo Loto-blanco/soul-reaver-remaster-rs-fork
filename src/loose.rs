@@ -33,6 +33,19 @@ pub fn level_file(dat: &Path, name: &str) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
+/// Every level file of one loose set, by lower-case unit name.
+pub fn level_files(dat: &Path, area: &str) -> Vec<(String, PathBuf)> {
+    let entries = |folder: &Path| std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path());
+    let Some(root) = dat.parent() else { return Vec::new() };
+    let mut files: Vec<(String, PathBuf)> = entries(&root.join(area))
+        .flat_map(|family| entries(&family.join("BIN")).collect::<Vec<_>>())
+        .filter(|path| path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("pcm")))
+        .filter_map(|path| Some((path.file_stem()?.to_str()?.to_ascii_lowercase(), path)))
+        .collect();
+    files.sort();
+    files
+}
+
 /// Whether `name` asks for a loose set explicitly.
 pub fn is_explicit(name: &str) -> bool {
     name.starts_with(LOST_PREFIX) || name.starts_with(DEMO_PREFIX)
