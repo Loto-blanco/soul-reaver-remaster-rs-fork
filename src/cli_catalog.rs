@@ -86,6 +86,7 @@ impl Capability {
             || (self.name.ends_with("-group")
                 && matches!(token, "--bigfile" | "--group"))
             || (self.name == "reach" && matches!(token, "--bigfile" | "--start"))
+            || (self.name == "check" && matches!(token, "--bigfile" | "--set"))
             || (self.name == "flag-census" && matches!(token, "--bigfile" | "--name"))
             || (self.name == "param-census" && token == "--bigfile")
             || (self.name == "pe-read" && matches!(token, "--dll" | "--va" | "--count"))
@@ -190,7 +191,7 @@ pub fn render_help(group: Option<&str>) -> String {
 mod tests {
     use super::{catalog, is_known_group, render_help, GROUPS};
 
-    const EXPECTED: [(&str, &str); 43] = [
+    const EXPECTED: [(&str, &str); 44] = [
         ("texture", "list"),
         ("texture", "show"),
         ("texture", "file"),
@@ -229,6 +230,7 @@ mod tests {
         ("level", "links-entry"),
         ("level", "links-group"),
         ("level", "reach"),
+        ("level", "check"),
         ("game", "play"),
         ("game", "facing"),
         ("game", "animate"),
