@@ -64,6 +64,9 @@ mod clip_metrics;
 #[allow(dead_code)]
 mod launcher_cli;
 mod dds;
+// Its window comes next; the tests use it until then.
+#[allow(dead_code)]
+mod editor;
 mod engine;
 mod gallery;
 mod level;
