@@ -83,7 +83,8 @@ local vertical is confirmed to be `+Z`, the same as the world
 `--play` runs the deterministic engine skeleton on one archive unit, or on a
 whole multi-room level family with `--group <PREFIX>`. It is a
 skeleton, not a playable game: actor AI, body animation, scripts, audio,
-streaming, particles, menus, warps and save are absent. The close-out and the
+streaming, particles, menus and save are absent. Raziel walks from one level unit
+to the next through its doorways (`docs/notes/unit-doorways.md`). The close-out and the
 post-milestone consolidation are in
 `docs/changes/engine-skeleton/milestone-report.md`. Room collision runs on the
 horizontal `X`/`Y` plane of the **Z-up** world, with gravity and the player
@@ -299,13 +300,11 @@ rules) and §6.1 (object offsets).
   object-container animation record; the root uses the object's live aim words.
   The staging array is not loadable at rest, and the per-slot producer split is
   still UNKNOWN; see `docs/notes/angle-array-source.md`.
-- **Level transitions are still UNKNOWN.** A `portal` record carries no target,
-  and the portal-to-link-table index is not in authored data
-  (`docs/notes/level-transitions.md`). `docs/notes/warp-trace.md` defines the
-  read-only probe that measures the runtime reader and the entry index at warp
-  time; it is awaiting a live run.
+- **Warp gates do not work.** Walking between units does
+  (`docs/notes/unit-doorways.md`); the gates are another mechanism
+  (`docs/notes/unit-warp.md`).
 - **No game logic.** `--play` is a deterministic skeleton: no actor AI,
-  scripts, audio, streaming, particles, menus, warps or save. The player
+  scripts, audio, streaming, particles, menus or save. The player
   (`--sra`) and the actors with a `.SRA` (`--sra-dir`) animate. Room
   walls are solid, gravity lands the player on floors, ceilings block upward
   motion, and walking, turning, the jump, the fall and gliding (press jump
@@ -351,7 +350,7 @@ rules) and §6.1 (object offsets).
 ## Reverse-engineering toolkit
 
 `docs/tools/reverse-engineering.md` documents how the game's behaviour is worked out. The tools themselves are committed:
-- `tools/py/`: the Python research scripts (`level_params.py`, `param_census.py`, `monster_variants.py`, `pe_va_read.py`, `pe_find_refs.py`, `placed_rotation.py`, `unit_ids.py`, `loose_levels.py`, `floor_points.py`), standard library only, read-only, run with `python -I`;
+- `tools/py/`: the Python research scripts (`level_params.py`, `param_census.py`, `monster_variants.py`, `pe_va_read.py`, `pe_find_refs.py`, `placed_rotation.py`, `unit_ids.py`, `loose_levels.py`, `floor_points.py`, `unit_portals.py`), standard library only, read-only, run with `python -I`;
 - `tools/ghidra/`: generic `DumpAll.java` and `Refs.java`.
 - `tools/py/monster_attacks.py`: the monsters' attack records. It imports another script, so run it inside `tools/py` without `-I`.
 

@@ -128,10 +128,12 @@ Evidence: `docs/notes/level-geometry.md`, `docs/notes/realm-morph.md`,
 | `+0x10` / `+0x1C` | vertex count / pointer (§4.1) |
 | `+0x14` / `+0x20` | face count / pointer (§4.2) |
 | `+0x18` / `+0x24` | count / pointer of an 8-byte array (role UNKNOWN; copy it) |
+| `+0x30` | pointer to the **doorways** to other units (`docs/notes/unit-doorways.md`), `0` = none |
 | `+0x34` / `+0x38` | start / end pointer of the 12-byte texture records (§4.3) |
 | `+0x3C` | pointer to the **morph list** (§5.1), `0` = the room does not morph |
 | `+0x40` | pointer to the **spectral colour list** (§5.2), `0` = none |
 | `+0x44` / `+0x48` | count / pointer of the 36-byte BSP group records |
+| `+0x50` | pointer to the signal table that trigger faces index |
 | `+0x4C` | pointer to the spectral face-normal index list, swapped in at the end of a morph |
 
 ### 4.1 Vertex (12 bytes)
@@ -311,9 +313,10 @@ Evidence: `docs/notes/level-transitions.md`,
   through level data.
 - Links work in both directions: the unit you go to has a matching record back
   with the same connection id.
-- A portal record carries no destination. There is no proven join from one
-  portal object to one link record, so which door leads where is still
-  UNKNOWN when a unit has several links.
+- The way through is not a placed object. Each link belongs to a **doorway** in
+  the room record, with an opening and invisible trigger faces that point at the
+  link record (`docs/notes/unit-doorways.md`). A link without a doorway exists
+  in the table only: nobody can walk through it.
 
 ## 8. Checklist for a valid unit
 
@@ -372,6 +375,5 @@ result.
   can rebuild BSP groups only once those are decoded. Until then, editing
   geometry in place (same counts) is safe, while adding faces is not.
 - The two tail words of a link record.
-- How a portal object is tied to its link record.
 - The placed record's `0x10`, `0x14`, `0x26` fields, the sub-object block, and
   the roles of several parameter commands (`docs/notes/monster-params.md` §5).

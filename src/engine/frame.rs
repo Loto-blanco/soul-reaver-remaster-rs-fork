@@ -41,6 +41,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
+use crate::engine::doorway::Doorway;
 use crate::engine::actor::{ActorProfile, ActorRuntime};
 use crate::engine::axis::{HORIZONTAL_A, HORIZONTAL_B, UP};
 use crate::engine::class::{CLASS_TABLE, Hooks, Query, RenderClass, classify};
@@ -490,6 +491,10 @@ pub struct FrameState {
     ticks: u64,
     tick_index: u64,
     stage_trace: Vec<Stage>,
+    /// Where the player stood before this tick's movement.
+    player_before: Option<[i32; 3]>,
+    /// The doorway the player walked through, until the unit changes.
+    crossing: Option<usize>,
     /// Material/spectral morph state. It moves room geometry (and therefore
     /// positions) only after a `Shift` press, so it is not folded separately.
     realm: Realm,
@@ -545,6 +550,8 @@ impl FrameState {
             ticks: 0,
             tick_index: 0,
             stage_trace: Vec::with_capacity(STAGE_ORDER.len()),
+            player_before: None,
+            crossing: None,
             realm: Realm::default(),
             player_health,
         };
@@ -644,6 +651,46 @@ impl FrameState {
     /// used the fallback elsewhere) spawns the player at `player_position`
     /// instead of staying playerless.
     pub fn enter_unit(&mut self, world: World, player_position: [i32; 3]) {
+        self.replace_unit(world, player_position);
+        self.input_queue = InputQueue::new();
+        self.current_input = InputFrame::NONE;
+        self.player_vertical_velocity = 0;
+        self.player_jump = None;
+        self.player_glide_requested = false;
+        self.player_air_clip = None;
+        self.player_crouching = false;
+        self.player_heading = [0, 1];
+        self.player_facing = None;
+        self.player_grounded = false;
+        self.player_moving = false;
+        self.player_yaw = None;
+        self.player_yaw_binary = None;
+    }
+
+    /// Walk into the unit behind a doorway: the player keeps moving, facing and
+    /// holding the same buttons, and only the coordinates shift.
+    pub fn walk_into_unit(&mut self, world: World, shift: [i32; 3]) {
+        let position = self.player_position().unwrap_or([0; 3]);
+        self.replace_unit(world, std::array::from_fn(|axis| position[axis] + shift[axis]));
+    }
+
+    /// The doorway the player walked through since the last call.
+    pub fn take_crossing(&mut self) -> Option<Doorway> {
+        self.world.doorways.get(self.crossing.take()?).cloned()
+    }
+
+    /// Put the player back on this side of a doorway that leads nowhere.
+    pub fn step_back(&mut self) {
+        if let (Some(player), Some(before)) = (self.player, self.player_before)
+            && let Ok(object) = self.live.get_mut(player)
+        {
+            object.position = before;
+        }
+    }
+
+    /// Change the loaded unit under the player; what belongs to the player stays.
+    fn replace_unit(&mut self, world: World, player_position: [i32; 3]) {
+        (self.player_before, self.crossing) = (None, None);
         if Realm::is_underworld_unit(&world.level.name) {
             self.realm = Realm::settled_spectral();
         }
@@ -693,22 +740,9 @@ impl FrameState {
         self.spawn_queue.clear();
         self.despawn_queue.clear();
         self.events = EventQueue::new();
-        self.input_queue = InputQueue::new();
-        self.current_input = InputFrame::NONE;
         self.scene.clear();
         self.scratch = FrameScratch::default();
         self.view = CullView::default();
-        self.player_vertical_velocity = 0;
-        self.player_jump = None;
-        self.player_glide_requested = false;
-        self.player_air_clip = None;
-        self.player_crouching = false;
-        self.player_heading = [0, 1];
-        self.player_facing = None;
-        self.player_grounded = false;
-        self.player_moving = false;
-        self.player_yaw = None;
-        self.player_yaw_binary = None;
         // A unit entered mid-morph or in the spectral realm takes the current
         // realm immediately, as the original morphs a unit when it loads.
         if self.realm.vertex_weight() != 0 {
@@ -1248,10 +1282,15 @@ impl FrameState {
     /// [`SimClock`] alone; queued input cannot change it.
     pub fn frame(&mut self, delta: Duration) -> Result<usize, FrameError> {
         let batch = self.clock.advance(delta);
-        let count = batch.len();
+        let mut count = 0;
         for tick in batch.ticks() {
             self.cull_to_player();
             self.run_tick(*tick)?;
+            count += 1;
+            if self.crossing.is_some() {
+                // The caller changes the unit before anything else moves.
+                break;
+            }
         }
         Ok(count)
     }
@@ -1410,6 +1449,7 @@ impl FrameState {
         let Some(player) = self.player else {
             return;
         };
+        self.player_before = self.player_position();
         self.stats.direct_player_ticks = self.stats.direct_player_ticks.saturating_add(1);
 
         // The shift request belongs to the player's input; the world morph it
@@ -1731,6 +1771,21 @@ impl FrameState {
     /// in tick N can never be delivered by tick N+1.
     fn stage_trigger_query(&mut self) {
         self.deliver_events();
+        self.find_crossing();
+    }
+
+    /// Test the player's step against the doorways. The original follows bone 1
+    /// of the posed model; its rest height above the feet stands for it here.
+    fn find_crossing(&mut self) {
+        let (Some(from), Some(to)) = (self.player_before, self.player_position()) else {
+            return;
+        };
+        let raise = |mut point: [i32; 3]| {
+            point[UP] += self.player_sight_point[UP];
+            point
+        };
+        let (from, to) = (raise(from), raise(to));
+        self.crossing = self.world.doorways.iter().position(|door| door.crossed(from, to));
     }
 
     /// Deliver every queued event to its target object's event hook.
@@ -1948,6 +2003,7 @@ fn hooks_for_class(class: RenderClass) -> Hooks {
 
 #[cfg(test)]
 mod tests {
+    use crate::engine::doorway::Doorway;
     use super::{
         CullView, DEFAULT_CULL_RADIUS, FrameState, FrameStats, PLAYER_SPEED_UNITS_PER_TICK,
         STAGE_ORDER, Stage,
@@ -2278,6 +2334,51 @@ mod tests {
         assert_eq!(frame.world().level.name, "under2");
         assert_eq!(frame.ticks(), 1, "the global tick count survives the swap");
         assert_eq!(frame.tracker().ready_slots().count(), 0);
+    }
+
+    #[test]
+    fn walking_through_a_doorway_keeps_the_movement_and_shifts_the_place() {
+        let door = Doorway {
+            target: "under2".to_string(),
+            faces: vec![[[-9000, 40, -9000], [9000, 40, -9000], [0, 40, 9000]]],
+            ..Doorway::default()
+        };
+        let mut world = world_with_raziel();
+        world.doorways = vec![door.clone()];
+        let mut frame = FrameState::new(world.clone());
+        let start = frame.player_position().expect("a player");
+        frame.queue_input(InputEvent::press(InputButton::Forward));
+        let mut crossed = None;
+        for index in 0..20 {
+            tick(&mut frame, index);
+            crossed = frame.take_crossing();
+            if crossed.is_some() {
+                break;
+            }
+        }
+        assert_eq!(crossed, Some(door));
+        let at = frame.player_position().expect("a player");
+        assert!(at[1] > 40 && at[1] > start[1], "just past the doorway: {at:?}");
+        let player = frame.player();
+
+        frame.walk_into_unit(world_with_raziel(), [1000, -2000, 5]);
+        assert_eq!(frame.player(), player);
+        assert_eq!(frame.player_position(), Some([at[0] + 1000, at[1] - 2000, at[2] + 5]));
+        tick(&mut frame, 20);
+        assert!(frame.player_moving(), "the held button still walks");
+        assert!(frame.take_crossing().is_none());
+    }
+
+    #[test]
+    fn a_doorway_to_nowhere_puts_the_player_back() {
+        let mut frame = frame();
+        frame.queue_input(InputEvent::press(InputButton::Forward));
+        tick(&mut frame, 0);
+        let at = frame.player_position();
+        tick(&mut frame, 1);
+        assert_ne!(frame.player_position(), at);
+        frame.step_back();
+        assert_eq!(frame.player_position(), at);
     }
 
     #[test]
