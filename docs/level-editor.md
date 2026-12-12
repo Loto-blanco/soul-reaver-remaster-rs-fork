@@ -96,7 +96,14 @@ comment.
 | `turn <object> <facing>` | 4096 units per turn |
 | `remove <object>` | take an object away; the ones after it count one less in the lines that follow |
 | `link <unit> <number> <own> <id>` | one more link: the partner's connection number, this end's, and the partner's unit id (`level-format.md` §7) |
-| `page <from> <to>` | every face on one texture page uses another page, from any of the sets |
+| `texture <from> <to>` | every face that shows one texture shows another, from any of the sets |
+| `paint <face> <texture>` | one face shows another texture; faces count from 0, as they are stored |
+| `page <from> <to>` | every face on one texture page uses another page. It fits only pages with the same layout |
+
+A **texture** is a rectangle of a page, written `page:u,v,u,v` with the low
+corner first, such as `1026:64,0,126,62`. A page is 256 by 256 texels and holds
+several: in the released game 93% of the faces show one of 64 by 64
+(`level-format.md` §4.3). A face keeps its way round when its texture changes.
 
 The changes are applied in memory. The result is a whole unit in the original
 format: when an array grows it moves to the end of the data, and the relocation

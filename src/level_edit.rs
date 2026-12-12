@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use crate::level::{self, LevelError};
+use crate::level::{self, FaceTexture, LevelError, Tile};
 use crate::loose;
 
 const ROOM_OBJECTS: usize = 0x08;
@@ -40,6 +40,11 @@ pub enum Change {
     Link { target: String, number: u32, own: i32, id: i32 },
     /// `page <from> <to>`: every face that uses a texture page uses another.
     Page { from: u16, to: u16 },
+    /// `texture <from> <to>`: every face that shows a texture shows another.
+    Texture { from: Tile, to: Tile },
+    /// `paint <face> <texture>`: one face shows another texture. Faces count
+    /// from 0, as they are stored.
+    Paint { face: usize, to: Tile },
 }
 
 impl std::fmt::Display for Change {
@@ -51,6 +56,8 @@ impl std::fmt::Display for Change {
             Self::Remove { object } => write!(f, "remove {object}"),
             Self::Link { target, number, own, id } => write!(f, "link {target} {number} {own} {id}"),
             Self::Page { from, to } => write!(f, "page {from} {to}"),
+            Self::Texture { from, to } => write!(f, "texture {from} {to}"),
+            Self::Paint { face, to } => write!(f, "paint {face} {to}"),
         }
     }
 }
@@ -144,6 +151,8 @@ impl LevelEdit {
                 }
                 Change::Page { from, to }
             }
+            ["texture", from, to] => Change::Texture { from: from.parse()?, to: to.parse()? },
+            ["paint", face, to] => Change::Paint { face: number(face)?, to: to.parse()? },
             _ => return Err(format!("unknown change '{}'", line.trim())),
         });
         Ok(())
@@ -205,8 +214,13 @@ impl Container {
     }
 
     /// Move `start..end` to the end of the data with `extra` inserted at
-    /// `middle`, and return the new place. Pointers inside move along.
+    /// `middle`, and return the new place. Pointers inside move along. What is
+    /// at the end already and only gets longer stays.
     fn grow(&mut self, start: usize, middle: usize, end: usize, extra: &[u8]) -> Result<usize, String> {
+        if middle == end && end == self.data.len() {
+            self.data.extend_from_slice(extra);
+            return Ok(start);
+        }
         let old = self.data.get(start..end).ok_or("outside the level data")?.to_vec();
         self.data.resize(self.data.len().next_multiple_of(4), 0);
         let place = self.data.len();
@@ -242,6 +256,8 @@ impl Container {
             Change::Remove { object } => self.remove(*object),
             Change::Link { target, number, own, id } => self.link(&format!("{target},{number}"), *own, *id),
             Change::Page { from, to } => self.page(*from, *to),
+            Change::Texture { from, to } => self.texture(*from, *to),
+            Change::Paint { face, to } => self.paint(*face, *to),
         }
     }
 
@@ -257,6 +273,10 @@ impl Container {
         self.put_shorts(record + OBJECT_POSITION, &position)?;
         self.put(record + OBJECT_ID, &(id as u16).to_le_bytes())?;
         let room = self.word(0)?;
+        // The header has the array too.
+        if self.word(HEADER_OBJECT_COUNT + 4)? == array {
+            self.point(HEADER_OBJECT_COUNT + 4, place)?;
+        }
         self.point(room + ROOM_OBJECTS + 4, place)?;
         for at in [room + ROOM_OBJECTS, HEADER_OBJECT_COUNT] {
             self.put(at, &(count as u32 + 1).to_le_bytes())?;
@@ -293,9 +313,57 @@ impl Container {
         self.point(HEADER_LINKS + 4, place + end - start + LINK_STRIDE)
     }
 
-    fn page(&mut self, from: u16, to: u16) -> Result<(), String> {
+    /// Where the room's texture records are.
+    fn textures(&self) -> Result<(usize, usize), String> {
         let room = self.word(0)?;
-        let (start, end) = (self.word(room + ROOM_TEXTURES)?, self.word(room + ROOM_TEXTURES + 4)?);
+        Ok((self.word(room + ROOM_TEXTURES)?, self.word(room + ROOM_TEXTURES + 4)?))
+    }
+
+    /// A texture record, with what its faces show.
+    fn record(&self, at: usize) -> Result<([u8; TEXTURE_STRIDE], FaceTexture), String> {
+        let bytes = self.data.get(at..at + TEXTURE_STRIDE).ok_or("outside the level data")?;
+        let record: [u8; TEXTURE_STRIDE] = std::array::from_fn(|index| bytes[index]);
+        let uvs = [0, 4, 8].map(|corner| [record[corner], record[corner + 1]]);
+        Ok((record, FaceTexture { page: u16::from_le_bytes([record[2], record[3]]) & PAGE_MASK, uvs }))
+    }
+
+    fn texture(&mut self, from: Tile, to: Tile) -> Result<(), String> {
+        let (start, end) = self.textures()?;
+        let mut changed = 0;
+        for at in (start..end).step_by(TEXTURE_STRIDE) {
+            let (record, texture) = self.record(at)?;
+            if texture.tile() == from {
+                self.put(at, &showing(record, &texture, to))?;
+                changed += 1;
+            }
+        }
+        if changed == 0 { Err("no face shows that texture".to_string()) } else { Ok(()) }
+    }
+
+    fn paint(&mut self, face: usize, to: Tile) -> Result<(), String> {
+        let field = level::face_texture_field(&self.data, face).ok_or("no drawn face has that number")?;
+        let offset = self.word(field - 2)? >> 16;
+        let (start, end) = self.textures()?;
+        if start + offset + TEXTURE_STRIDE > end {
+            return Err("that face has no texture".to_string());
+        }
+        let (record, texture) = self.record(start + offset)?;
+        let record = showing(record, &texture, to);
+        // Faces share their records: take an equal one, or add it.
+        let known = (start..end).step_by(TEXTURE_STRIDE).find(|&at| self.data[at..at + TEXTURE_STRIDE] == record);
+        let offset = known.unwrap_or(end) - start;
+        let field_value = u16::try_from(offset).ok().filter(|offset| *offset != u16::MAX).ok_or("the level has no room for more textures")?;
+        if known.is_none() {
+            let place = self.grow(start, end, end, &record)?;
+            let room = self.word(0)?;
+            self.point(room + ROOM_TEXTURES, place)?;
+            self.point(room + ROOM_TEXTURES + 4, place + offset + TEXTURE_STRIDE)?;
+        }
+        self.put(field, &field_value.to_le_bytes())
+    }
+
+    fn page(&mut self, from: u16, to: u16) -> Result<(), String> {
+        let (start, end) = self.textures()?;
         let mut changed = 0;
         for at in (start..end).step_by(TEXTURE_STRIDE) {
             let word = self.word(at)?;
@@ -307,6 +375,24 @@ impl Container {
         }
         if changed == 0 { Err("no face uses that page".to_string()) } else { Ok(()) }
     }
+}
+
+/// A texture record that shows `to` the way it showed its own texture. Its
+/// other fields stay.
+fn showing(mut record: [u8; TEXTURE_STRIDE], texture: &FaceTexture, to: Tile) -> [u8; TEXTURE_STRIDE] {
+    let from = texture.tile();
+    for (corner, uv) in texture.uvs.iter().enumerate() {
+        for axis in 0..2 {
+            let old = u32::from(from.high[axis] - from.low[axis]);
+            let new = u32::from(to.high[axis] - to.low[axis]);
+            let along = u32::from(uv[axis] - from.low[axis]);
+            // The result is between the two corners.
+            record[corner * 4 + axis] = to.low[axis] + (along * new + old / 2).checked_div(old).unwrap_or(0) as u8;
+        }
+    }
+    let flags = u16::from_le_bytes([record[2], record[3]]) & !PAGE_MASK;
+    [record[2], record[3]] = (flags | to.page).to_le_bytes();
+    record
 }
 
 /// A folder of changes: `experience.txt` and one `<unit>.level` per edited unit.
@@ -495,7 +581,8 @@ pub(crate) mod tests {
     #[test]
     fn changes_are_written_as_they_are_read() {
         let text = "# The start.\n# On the bridge.\nbase e3:city9\nadd raziel 1 -2 3 4\nmove 0 1 2 3\n# Why.\nturn 0 -5\n\
-                    remove 2\nlink lair35 1 2 -3\npage 4 5\n# To do: more.\n";
+                    remove 2\nlink lair35 1 2 -3\npage 4 5\n\
+                    texture 4:0,0,62,62 1400:64,0,126,62\npaint 7 5:0,0,30,30\n# To do: more.\n";
         assert_eq!(LevelEdit::parse(text).expect("parses").to_string(), text);
         let loose = LevelEdit::parse("\n  turn   0 7 # beside it\n").expect("parses");
         assert_eq!(loose.to_string(), "# beside it\nturn 0 7\n");
@@ -542,6 +629,62 @@ pub(crate) mod tests {
         assert_eq!(unit.word(TEXTURES + 12), Ok(41 << 16), "other pages stay");
     }
 
+    /// The unit with two faces that share the texture record of page 40, which
+    /// shows 0,0 to 62,62, and a trigger face between them.
+    fn painted() -> Vec<u8> {
+        const FACES: usize = 0x250;
+        let mut unit = Container::open(&unit()).expect("opens");
+        unit.data.resize(0x280, 0);
+        unit.put(ROOM + 0x14, &[3]).expect("fits");
+        unit.point(ROOM + 0x20, FACES).expect("fits");
+        unit.put(FACES + 12 + 6, &[0x40]).expect("fits");
+        unit.put(TEXTURES, &[0, 62, 40, 0x80, 62, 62, 1, 2, 0, 0, 3, 4]).expect("fits");
+        unit.close()
+    }
+
+    fn textures(text: &str) -> Result<Vec<(u16, [[u8; 2]; 3])>, String> {
+        let bytes = LevelEdit::parse(text)?.apply(&painted())?;
+        let unit = Container::open(&bytes)?;
+        let (start, _) = unit.textures()?;
+        [0, 2].map(|face| {
+            let field = level::face_texture_field(&unit.data, face).ok_or("no face")?;
+            let (record, texture) = unit.record(start + (unit.word(field - 2)? >> 16))?;
+            assert_eq!((record[3] & 0x80, &record[6..8], &record[10..]), (0x80, &[1, 2][..], &[3, 4][..]), "the rest stays");
+            Ok((texture.page, texture.uvs))
+        }).into_iter().collect()
+    }
+
+    #[test]
+    fn a_texture_is_exchanged_everywhere_or_on_one_face() {
+        let old = (40, [[0, 62], [62, 62], [0, 0]]);
+        assert_eq!(textures(""), Ok(vec![old, old]));
+        // A tile of another size takes the same corners.
+        let new = (1400, [[64, 30], [126, 30], [64, 0]]);
+        assert_eq!(textures("texture 40:0,0,62,62 1400:64,0,126,30"), Ok(vec![new, new]));
+        assert_eq!(textures("paint 2 1400:64,0,126,30"), Ok(vec![old, new]));
+        assert_eq!(textures("paint 2 1400:64,0,126,30\npaint 2 40:0,0,62,62"), Ok(vec![old, old]));
+        assert!(textures("paint 1 40:0,0,62,62").is_err(), "a trigger face shows nothing");
+        assert!(textures("paint 3 40:0,0,62,62").is_err());
+        assert!(textures("texture 40:0,0,62,30 41:0,0,62,62").is_err());
+    }
+
+    #[test]
+    fn equal_texture_records_are_stored_once() {
+        let size = |text: &str| LevelEdit::parse(text).expect("parses").apply(&painted()).expect("applies").len();
+        let one = size("paint 0 1400:0,0,62,62");
+        assert_eq!(size("paint 0 1400:0,0,62,62\npaint 2 1400:0,0,62,62"), one);
+        assert_eq!(size("paint 0 1400:0,0,62,62\npaint 2 1401:0,0,62,62"), one + TEXTURE_STRIDE, "it grows in place");
+    }
+
+    #[test]
+    fn the_header_follows_the_object_array() {
+        let mut unit = Container::open(&unit()).expect("opens");
+        unit.point(HEADER_OBJECT_COUNT + 4, OBJECTS).expect("fits");
+        unit.add("raziel", [0; 3], 0).expect("adds");
+        assert_ne!(unit.word(HEADER_OBJECT_COUNT + 4), Ok(OBJECTS));
+        assert_eq!(unit.word(HEADER_OBJECT_COUNT + 4), unit.word(ROOM + ROOM_OBJECTS + 4));
+    }
+
     #[test]
     fn wrong_changes_say_what_is_wrong() {
         for (text, error) in [
@@ -550,6 +693,8 @@ pub(crate) mod tests {
             ("add twelve_chars 0 0 0 0", "not a valid name"),
             ("link undrct25 1000 1 1", "not a valid name"),
             ("page 40 2048", "at most 2047"),
+            ("paint 0 40:9,0,0,0", "not a texture"),
+            ("paint 0 2048:0,0,1,1", "not a texture"),
             ("move 1 0 0 0", "only 1 objects"),
             ("page 7 8", "no face uses that page"),
         ] {

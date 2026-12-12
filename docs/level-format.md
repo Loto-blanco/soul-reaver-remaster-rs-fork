@@ -109,6 +109,7 @@ Header fields are dwords, often called "slots" (slot `k` is byte `4k`).
 | `0x48` | | spectral fog `u16 far, u16 near` | CONFIRMED |
 | `0x4C` | | water fog `far, near` (not used by this engine) | CONFIRMED |
 | `0x78` | `0x1E` | placed-object count (equals the room's count) | CONFIRMED |
+| `0x7C` | `0x1F` | pointer to the placed objects, the same as the room's (364 of 364 units that have any) | CONFIRMED |
 | `0x98` | `0x26` | pointer to the unit's own NUL-terminated name | CONFIRMED |
 | `0xF8` | `0x3E` | the unit's own **id**, different in all 375 units (compared as `i16`). Monsters' allowed-zone lists name it (`notes/monster-perception.md` §5) | CONFIRMED |
 | `0xD0` / `0xD4` | `0x34` / `0x35` | start / end of the **link table** (§7) | CONFIRMED |
@@ -157,6 +158,16 @@ Evidence: `docs/notes/level-geometry.md`, `docs/notes/realm-morph.md`,
 `u, v` of corner 0 at `+0, +1`; at `+2` a `u16` whose low 11 bits
 (`& 0x07FF`) are the texture page; corner 1 at `+4, +5`; corner 2 at
 `+8, +9`. The rest is UNKNOWN; copy it.
+
+**A page is a mosaic.** The box around a face's corners is the texture it shows.
+In the 372 released units 529,000 of 571,000 faces show one of 64 by 64 texels,
+whose corners are stored 62 apart and start at a multiple of 64, so 16 fit in a
+page. There are 12,493 different boxes on 888 pages. The space between them is
+plain blue or red filler.
+
+**Faces share records:** 86,000 records for those 571,000 faces, at most 1104 in
+one unit. To change a single face, add a record and point the face at it. The
+face's field allows 5461 of them.
 
 ## 5. The realm shift: material ↔ spectral
 

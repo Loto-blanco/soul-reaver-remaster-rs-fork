@@ -247,6 +247,7 @@ mod tests {
             objects: ObjectReport { objects, ..ObjectReport::default() },
             triangles: RoomTriangles { vertices: vec![[0, 0, 0], [200, 0, 0], [0, 200, 0]], faces: vec![[0, 1, 2]] },
             pages: [5, PAGES].into(),
+            tiles: Default::default(),
         })
     }
 
