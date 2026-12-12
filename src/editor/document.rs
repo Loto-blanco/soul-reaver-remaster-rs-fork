@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::level::{self, UnitFacts};
+use crate::level::{self, Tile, UnitFacts};
 use crate::level_edit::{self, Change, Experience, LevelEdit};
 
 /// A level of an experience, open for editing.
@@ -178,13 +178,39 @@ impl Document {
         })
     }
 
-    /// Give every face on one texture page another page.
-    #[allow(dead_code)] // The window offers it in the next step.
-    pub fn repaint(&mut self, from: u16, to: u16) -> Result<(), String> {
+    /// Let every face that shows one texture show another. Trying one after the
+    /// other is one change: the first one's faces go on to the last.
+    pub fn retexture(&mut self, from: Tile, to: Tile) -> Result<(), String> {
         if from == to {
             return Ok(());
         }
-        self.change(false, |edit, _| edit.changes.push(Change::Page { from, to }))
+        self.change(false, |edit, _| match edit.changes.last_mut() {
+            Some(Change::Texture { from: first, to: last }) if *last == from && *first != to => *last = to,
+            // Back to where it began.
+            Some(Change::Texture { from: first, to: last }) if *last == from && *first == to => {
+                edit.changes.pop();
+            }
+            _ => edit.changes.push(Change::Texture { from, to }),
+        })
+    }
+
+    /// Let single faces show a texture.
+    pub fn paint(&mut self, faces: &[usize], to: Tile) -> Result<(), String> {
+        self.change(false, |edit, _| {
+            for &face in faces {
+                // A later change of every face may count on the older line.
+                let since = edit.changes.iter().rposition(|change| matches!(change, Change::Texture { .. } | Change::Page { .. }));
+                let recent = &mut edit.changes[since.map_or(0, |index| index + 1)..];
+                let own = recent.iter_mut().find_map(|change| match change {
+                    Change::Paint { face: of, to } if *of == face => Some(to),
+                    _ => None,
+                });
+                match own {
+                    Some(old) => *old = to,
+                    None => edit.changes.push(Change::Paint { face, to }),
+                }
+            }
+        })
     }
 
     /// Take back one change of the list, keeping the later ones. An object that
@@ -258,7 +284,7 @@ fn own_change(
 #[cfg(test)]
 mod tests {
     use super::Document;
-    use crate::level_edit::{LevelEdit, tests::unit};
+    use crate::level_edit::{LevelEdit, tests::{painted, unit}};
 
     fn document(text: &str) -> Document {
         let file = std::path::PathBuf::from("lair35.level");
@@ -329,9 +355,29 @@ mod tests {
     }
 
     #[test]
+    fn trying_textures_leaves_one_line() {
+        let [own, second, third] = ["40:0,0,62,62", "7:0,0,62,62", "8:64,0,126,62"].map(|text| text.parse().expect("a texture"));
+        let file = std::path::PathBuf::from("lair35.level");
+        let mut open = Document::new("lair35".to_string(), file, painted(), LevelEdit::default()).expect("opens");
+        open.retexture(own, second).expect("changes");
+        open.retexture(second, third).expect("changes");
+        assert_eq!(text(&open), "texture 40:0,0,62,62 8:64,0,126,62\n");
+        open.paint(&[0, 2], second).expect("paints");
+        open.paint(&[2], own).expect("paints");
+        assert_eq!(text(&open), "texture 40:0,0,62,62 8:64,0,126,62\npaint 0 7:0,0,62,62\npaint 2 40:0,0,62,62\n");
+        for _ in 0..3 {
+            open.undo().expect("undoes");
+        }
+        assert_eq!(text(&open), "texture 40:0,0,62,62 7:0,0,62,62\n");
+        open.retexture(second, own).expect("changes");
+        assert_eq!(text(&open), "", "back to where it began");
+    }
+
+    #[test]
     fn a_change_that_does_not_fit_changes_nothing() {
         let mut open = document("# Why.\npage 40 1400\n");
-        assert!(open.repaint(40, 7).is_err(), "no face uses it any more");
+        let tile = |text: &str| text.parse().expect("a texture");
+        assert!(open.retexture(tile("40:0,0,0,0"), tile("7:0,0,62,62")).is_err(), "no face shows it any more");
         assert!(open.add("a name too long", [0; 3], 0).is_err());
         assert_eq!((text(&open).as_str(), open.can_undo()), ("# Why.\npage 40 1400\n", false));
     }

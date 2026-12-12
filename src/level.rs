@@ -790,7 +790,6 @@ impl std::str::FromStr for Tile {
     }
 }
 
-#[allow(dead_code)] // The editor window uses it in the next step.
 /// What each drawn face of a unit's room shows, with the number of the face in
 /// the file. The order is that of the triangles of [`unit_room_mesh`].
 pub fn drawn_faces(bytes: &[u8]) -> Result<Vec<(usize, Option<FaceTexture>)>, LevelError> {
@@ -1354,7 +1353,6 @@ pub struct UnitFacts {
     /// Global texture pages the room's faces name, without repeats.
     pub pages: std::collections::BTreeSet<u16>,
     /// The textures of those faces, without repeats.
-    #[allow(dead_code)] // The editor window uses it in the next step.
     pub tiles: std::collections::BTreeSet<Tile>,
 }
 

@@ -637,13 +637,16 @@ pub(crate) mod tests {
 
     /// The unit with two faces that share the texture record of page 40, which
     /// shows 0,0 to 62,62, and a trigger face between them.
-    fn painted() -> Vec<u8> {
+    pub(crate) fn painted() -> Vec<u8> {
         const FACES: usize = 0x250;
         let mut unit = Container::open(&unit()).expect("opens");
         unit.data.resize(0x280, 0);
         unit.put(ROOM + 0x14, &[3]).expect("fits");
         unit.point(ROOM + 0x20, FACES).expect("fits");
         unit.put(FACES + 12 + 6, &[0x40]).expect("fits");
+        // One vertex, for every corner.
+        unit.put(ROOM + 0x10, &[1]).expect("fits");
+        unit.point(ROOM + 0x1C, FACES + 36).expect("fits");
         unit.put(TEXTURES, &[0, 62, 40, 0x80, 62, 62, 1, 2, 0, 0, 3, 4]).expect("fits");
         unit.close()
     }

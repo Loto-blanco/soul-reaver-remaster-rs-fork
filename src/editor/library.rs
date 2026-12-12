@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 
-use crate::level::{self, LevelError, UnitFacts};
+use crate::level::{self, LevelError, Tile, UnitFacts};
 use crate::level_edit::Experience;
 use crate::loose;
 
@@ -79,14 +79,18 @@ fn models(placed: [Vec<String>; 3], loose: [Vec<String>; 2]) -> Models {
     models
 }
 
-fn placed(facts: impl Iterator<Item = Result<UnitFacts, LevelError>>) -> Vec<String> {
-    facts.flatten().flat_map(|facts| facts.objects.objects).map(|object| object.name).collect()
+/// The textures that one level shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LevelTextures {
+    pub name: String,
+    pub origin: Origin,
+    pub tiles: Vec<Tile>,
 }
 
 /// One part of the library, as soon as it is read.
 pub enum Part {
     Levels(Vec<Entry>),
-    Models(Models),
+    Contents(Models, Vec<LevelTextures>),
 }
 
 /// Read the library without holding up the window. The levels come first.
@@ -100,15 +104,26 @@ pub fn load(dat: PathBuf, experience: Experience) -> Receiver<Result<Part, Strin
         // An error here only means that the window is gone.
         let _ = send.send(levels.map(Part::Levels).map_err(text));
 
+        let mut textures = Vec::new();
+        // What the levels of one set place. A level that does not decode has
+        // nothing to offer.
+        let mut take = |origin: Origin, levels: Vec<(String, Result<UnitFacts, LevelError>)>| -> Vec<String> {
+            let mut placed = Vec::new();
+            for (name, facts) in levels.into_iter().filter_map(|(name, facts)| Some((name, facts.ok()?))) {
+                textures.push(LevelTextures { name: name.to_ascii_lowercase(), origin, tiles: facts.tiles.into_iter().collect() });
+                placed.extend(facts.objects.objects.into_iter().map(|object| object.name));
+            }
+            placed
+        };
         let loose = |area: &str| {
             let files = loose::level_files(&dat, area).into_iter();
-            placed(files.map(|(_, path)| std::fs::read(path).map_err(|_| LevelError::Io).and_then(|bytes| level::unit_facts(&bytes))))
+            files.map(|(name, path)| (name, std::fs::read(path).map_err(|_| LevelError::Io).and_then(|bytes| level::unit_facts(&bytes)))).collect()
         };
-        let objects = level::archived_facts(&dat).map(|facts| {
-            let released = placed(facts.into_iter().map(|(_, facts)| facts));
-            models([released, loose("AREA"), loose("AREA_E3")], ["OBJECT", "OBJECT_E3"].map(|folder| loose::object_names(&dat, folder)))
+        let contents = level::archived_facts(&dat).map(|released| {
+            let placed = [take(Origin::Released, released), take(Origin::Cut, loose("AREA")), take(Origin::Demo, loose("AREA_E3"))];
+            models(placed, ["OBJECT", "OBJECT_E3"].map(|folder| loose::object_names(&dat, folder)))
         });
-        let _ = send.send(objects.map(Part::Models).map_err(text));
+        let _ = send.send(contents.map(|models| Part::Contents(models, textures)).map_err(text));
     });
     receive
 }
