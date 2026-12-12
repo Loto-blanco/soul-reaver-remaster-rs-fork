@@ -200,6 +200,11 @@ fn upload_buffer(
     }
 }
 
+/// What a window draws over the scene, such as the editor's panels.
+pub(crate) trait Overlay {
+    fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView);
+}
+
 /// wgpu backend over one window.
 pub struct WgpuBackend {
     surface: wgpu::Surface<'static>,
@@ -316,6 +321,34 @@ impl WgpuBackend {
         self.config.width.max(1) as f32 / self.config.height.max(1) as f32
     }
 
+    pub(crate) fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    pub(crate) fn queue(&self) -> &wgpu::Queue {
+        &self.queue
+    }
+
+    pub(crate) fn format(&self) -> wgpu::TextureFormat {
+        self.config.format
+    }
+
+    /// Whether `page` can be drawn. A scene that names another is refused.
+    pub(crate) fn has_page(&mut self, page: u16) -> bool {
+        self.ensure_texture(page).is_ok()
+    }
+
+    /// Draw `scene` inside `area` (`x, y, width, height` in pixels) and
+    /// `overlay` over the whole window.
+    pub(crate) fn draw_under(
+        &mut self,
+        scene: &RenderScene,
+        area: [f32; 4],
+        overlay: &mut dyn Overlay,
+    ) -> Result<(), RenderError> {
+        self.draw_scene(scene, Some((area, overlay)))
+    }
+
     fn ensure_texture(&mut self, page: u16) -> Result<(), RenderError> {
         if self.textures.contains_key(&page) {
             return Ok(());
@@ -398,8 +431,18 @@ impl RenderBackend for WgpuBackend {
     }
 
     fn draw(&mut self, scene: &RenderScene) -> Result<(), RenderError> {
+        self.draw_scene(scene, None)
+    }
+}
+
+impl WgpuBackend {
+    fn draw_scene(
+        &mut self,
+        scene: &RenderScene,
+        overlay: Option<([f32; 4], &mut dyn Overlay)>,
+    ) -> Result<(), RenderError> {
         let merged = merge_scene(scene);
-        if merged.vertices.is_empty() || merged.indices.is_empty() {
+        if overlay.is_none() && (merged.vertices.is_empty() || merged.indices.is_empty()) {
             return self.clear_frame();
         }
 
@@ -477,6 +520,9 @@ impl RenderBackend for WgpuBackend {
                 occlusion_query_set: None,
             });
             pass.set_pipeline(&self.pipeline);
+            if let Some(([x, y, width, height], _)) = &overlay {
+                pass.set_viewport(*x, *y, *width, *height, 0.0, 1.0);
+            }
             pass.set_bind_group(0, &self.uniform_bind_group, &[]);
             pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
             pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
@@ -499,6 +545,9 @@ impl RenderBackend for WgpuBackend {
                 pass.set_bind_group(1, bind_group, &[]);
                 pass.draw_indexed(*start..*start + *count, 0, 0..1);
             }
+        }
+        if let Some((_, overlay)) = overlay {
+            overlay.draw(&self.device, &self.queue, &mut encoder, &view);
         }
         self.queue.submit(std::iter::once(encoder.finish()));
         self.queue.present(frame);
