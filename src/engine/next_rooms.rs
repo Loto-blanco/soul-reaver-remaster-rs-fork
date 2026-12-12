@@ -119,14 +119,10 @@ fn opening(faces: &[[[i32; 3]; 3]], mvp: &[[f32; 4]; 4], transform: &SceneTransf
         let [a, b, c] = corners;
         let facing = a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
             + a[2] * (b[0] * c[1] - b[1] * c[0]);
-        if facing <= 0.0 || corners.iter().all(|corner| corner[2] <= 0.0) {
+        if facing <= 0.0 {
             continue;
         }
-        if corners.iter().any(|corner| corner[2] <= 1e-5) {
-            // It reaches behind the camera: give up on an exact outline.
-            return Some(WHOLE_SCREEN);
-        }
-        for [x, y, w] in corners {
+        for [x, y, w] in in_front(corners) {
             let (x, y) = (0.5 + 0.5 * x / w, 0.5 - 0.5 * y / w);
             let part = part.get_or_insert([x, y, x, y]);
             *part = [part[0].min(x), part[1].min(y), part[2].max(x), part[3].max(y)];
@@ -145,9 +141,28 @@ fn opening(faces: &[[[i32; 3]; 3]], mvp: &[[f32; 4]; 4], transform: &SceneTransf
     ])
 }
 
+/// The outline of a triangle without what lies behind the camera.
+fn in_front(corners: [[f32; 3]; 3]) -> Vec<[f32; 3]> {
+    const NEAR: f32 = 1e-4;
+    let mut outline = Vec::new();
+    for (index, from) in corners.iter().enumerate() {
+        let to = corners[(index + 1) % 3];
+        if from[2] >= NEAR {
+            outline.push(*from);
+        }
+        if (from[2] >= NEAR) != (to[2] >= NEAR) {
+            let part = (NEAR - from[2]) / (to[2] - from[2]);
+            let mut point: [f32; 3] = std::array::from_fn(|axis| from[axis] + (to[axis] - from[axis]) * part);
+            point[2] = NEAR;
+            outline.push(point);
+        }
+    }
+    outline
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{WHOLE_SCREEN, opening};
+    use super::opening;
     use crate::engine::scene::SceneTransform;
     use crate::render::FlyCamera;
 
@@ -172,8 +187,9 @@ mod tests {
     }
 
     #[test]
-    fn an_opening_around_the_camera_covers_the_screen() {
-        let side = look([0.0, 9.9, 0.0], [10.0, 10.0, 0.0]);
-        assert_eq!(side, Some(WHOLE_SCREEN));
+    fn an_opening_beside_the_camera_covers_that_side() {
+        let [left, top, right, bottom] = look([0.0, 9.9, 0.0], [10.0, 9.9, 0.0]).expect("in view");
+        assert_eq!([left, top, bottom], [0, 0, u16::MAX]);
+        assert!(right < u16::MAX / 2, "{right}");
     }
 }

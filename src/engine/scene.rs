@@ -650,6 +650,8 @@ impl SceneAssets {
             cache,
             realm_weight: None,
             background: [0; 3],
+            next: NextRooms::default(),
+            sight: Sight::default(),
         }
     }
 }

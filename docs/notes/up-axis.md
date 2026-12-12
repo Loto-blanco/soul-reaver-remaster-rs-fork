@@ -178,3 +178,11 @@ See `docs/notes/determinism.md`.
   `docs/notes/legacy-viewers-up-axis.md`.
 - Whether the original applied a load-time axis conversion is not claimed; this
   engine makes the code axis-correct instead.
+
+## The free cameras were mirrored
+
+Until December 2026 the orbit and fly cameras reached the Z-up world by swapping
+Y and Z. A swap is a reflection, so every viewer showed rooms and objects with
+left and right exchanged; the third-person camera was right. They now turn the
+frame about X instead. The stored face normals settle which one is right: they
+agree with the winding of the faces only in a right-handed frame.
