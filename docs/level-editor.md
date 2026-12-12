@@ -83,6 +83,7 @@ An experience is a folder under `experiences/`. Play one with
 | `title <text>` | its name |
 | `levels cut` | a cut level takes the place of a released one with the same name |
 | `keep <unit>` | except this one, which stays as released |
+| `from <folder>` | continue the experience in the folder beside it: its settings and changes come first, then these |
 
 `<unit>.level` holds the changes to one unit, one per line. `#` starts a
 comment.
@@ -93,6 +94,7 @@ comment.
 | `add <name> <x> <y> <z> <facing>` | place one more object |
 | `move <object> <x> <y> <z>` | move an object; they count from 0, in the order `--level-objects` prints |
 | `turn <object> <facing>` | 4096 units per turn |
+| `remove <object>` | take an object away; the ones after it count one less in the lines that follow |
 | `link <unit> <number> <own> <id>` | one more link: the partner's connection number, this end's, and the partner's unit id (`level-format.md` §7) |
 | `page <from> <to>` | every face on one texture page uses another page, from any of the sets |
 
@@ -128,6 +130,6 @@ those units with `--unit` or `--warp-to`.
 1. Doorways for added links: a `link` line adds the record, but a way through also
    needs a doorway and trigger faces (`docs/notes/unit-doorways.md`).
 2. Joining Turel's fortress, Kain's Retreat and the forges.
-3. Changing geometry, removing objects, and settings for added monsters.
+3. Changing geometry, and settings for added monsters.
 4. An editing window.
 5. The Plus experience.

@@ -33,10 +33,26 @@ pub enum Change {
     Move { object: usize, position: [i16; 3] },
     /// `turn <object> <facing>`.
     Turn { object: usize, facing: i16 },
+    /// `remove <object>`: take an object away. Those after it count one less
+    /// from the next line on.
+    Remove { object: usize },
     /// `link <unit> <number> <own number> <unit id>`: one more link.
     Link { target: String, number: u32, own: i32, id: i32 },
     /// `page <from> <to>`: every face that uses a texture page uses another.
     Page { from: u16, to: u16 },
+}
+
+impl std::fmt::Display for Change {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Add { name, position: [x, y, z], facing } => write!(f, "add {name} {x} {y} {z} {facing}"),
+            Self::Move { object, position: [x, y, z] } => write!(f, "move {object} {x} {y} {z}"),
+            Self::Turn { object, facing } => write!(f, "turn {object} {facing}"),
+            Self::Remove { object } => write!(f, "remove {object}"),
+            Self::Link { target, number, own, id } => write!(f, "link {target} {number} {own} {id}"),
+            Self::Page { from, to } => write!(f, "page {from} {to}"),
+        }
+    }
 }
 
 /// The changes to one unit.
@@ -46,6 +62,29 @@ pub struct LevelEdit {
     /// experience would load under this name.
     pub base: Option<String>,
     pub changes: Vec<Change>,
+    /// The comment above each change, one line each, then what follows the last.
+    pub notes: Vec<String>,
+}
+
+/// The `.level` text; [`LevelEdit::parse`] reads it back.
+impl std::fmt::Display for LevelEdit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let note = |f: &mut std::fmt::Formatter<'_>, index: usize| {
+            let lines = self.notes.get(index).into_iter().flat_map(|note| note.lines());
+            lines.into_iter().try_for_each(|line| writeln!(f, "# {line}"))
+        };
+        note(f, 0)?;
+        if let Some(base) = &self.base {
+            writeln!(f, "base {base}")?;
+        }
+        for (index, change) in self.changes.iter().enumerate() {
+            if index > 0 {
+                note(f, index)?;
+            }
+            writeln!(f, "{change}")?;
+        }
+        if self.changes.is_empty() { Ok(()) } else { note(f, self.changes.len()) }
+    }
 }
 
 fn number<T: std::str::FromStr>(word: &str) -> Result<T, String> {
@@ -73,7 +112,13 @@ impl LevelEdit {
     }
 
     fn line(&mut self, line: &str) -> Result<(), String> {
-        let words: Vec<&str> = line.split('#').next().unwrap_or("").split_whitespace().collect();
+        let (line, note) = line.split_once('#').unwrap_or((line, ""));
+        self.notes.resize(self.changes.len() + 1, String::new());
+        let above = &mut self.notes[self.changes.len()];
+        if !note.trim().is_empty() {
+            *above = if above.is_empty() { note.trim().to_string() } else { format!("{above}\n{}", note.trim()) };
+        }
+        let words: Vec<&str> = line.split_whitespace().collect();
         self.changes.push(match words[..] {
             [] => return Ok(()),
             ["base", unit] => {
@@ -84,6 +129,7 @@ impl LevelEdit {
                 Change::Add { name: name(object, NAME_LEN - 1)?, position: point(x, y, z)?, facing: number(facing)? }
             }
             ["move", object, x, y, z] => Change::Move { object: number(object)?, position: point(x, y, z)? },
+            ["remove", object] => Change::Remove { object: number(object)? },
             ["turn", object, facing] => Change::Turn { object: number(object)?, facing: number(facing)? },
             ["link", target, link, own, id] => {
                 let number: u32 = number(link)?;
@@ -193,6 +239,7 @@ impl Container {
             Change::Add { name, position, facing } => self.add(name, *position, *facing),
             Change::Move { object, position } => self.put_shorts(self.object(*object)? + OBJECT_POSITION, position),
             Change::Turn { object, facing } => self.put_shorts(self.object(*object)? + OBJECT_ROTATION + 4, &[*facing]),
+            Change::Remove { object } => self.remove(*object),
             Change::Link { target, number, own, id } => self.link(&format!("{target},{number}"), *own, *id),
             Change::Page { from, to } => self.page(*from, *to),
         }
@@ -213,6 +260,24 @@ impl Container {
         self.point(room + ROOM_OBJECTS + 4, place)?;
         for at in [room + ROOM_OBJECTS, HEADER_OBJECT_COUNT] {
             self.put(at, &(count as u32 + 1).to_le_bytes())?;
+        }
+        Ok(())
+    }
+
+    fn remove(&mut self, index: usize) -> Result<(), String> {
+        let gone = self.object(index)?;
+        let (array, count) = self.objects()?;
+        let end = array + count * OBJECT_STRIDE;
+        self.data.copy_within(gone + OBJECT_STRIDE..end, gone);
+        self.data[end - OBJECT_STRIDE..end].fill(0);
+        let inside: Vec<usize> = self.pointers.range(gone..end).copied().collect();
+        for at in &inside {
+            self.pointers.remove(at);
+        }
+        self.pointers.extend(inside.iter().filter(|at| **at >= gone + OBJECT_STRIDE).map(|at| at - OBJECT_STRIDE));
+        let room = self.word(0)?;
+        for at in [room + ROOM_OBJECTS, HEADER_OBJECT_COUNT] {
+            self.put(at, &(count as u32 - 1).to_le_bytes())?;
         }
         Ok(())
     }
@@ -253,7 +318,9 @@ pub struct Experience {
     pub cut_levels: bool,
     /// `keep <unit>`: except these, which stay as released.
     pub keep: BTreeSet<String>,
-    pub edits: BTreeMap<String, LevelEdit>,
+    /// The changes to each unit in the order to make them: those of the
+    /// experience it continues (`from <folder>`) come first.
+    pub edits: BTreeMap<String, Vec<LevelEdit>>,
 }
 
 /// Where a unit's bytes come from.
@@ -262,7 +329,7 @@ pub struct UnitSource {
     /// The loose `.PCM`; `None` for an archive entry.
     pub file: Option<PathBuf>,
     pub entry: usize,
-    pub edit: Option<LevelEdit>,
+    pub edits: Vec<LevelEdit>,
 }
 
 impl Experience {
@@ -279,6 +346,16 @@ impl Experience {
             match line.split('#').next().unwrap_or("").trim().split_once(' ') {
                 None if line.split('#').next().unwrap_or("").trim().is_empty() => {}
                 Some(("title", title)) => experience.title = title.trim().to_string(),
+                Some(("from", name)) => {
+                    let parent = folder.parent().unwrap_or(folder).join(name.trim());
+                    if parent.file_name() == folder.file_name() {
+                        return Err(format!("experience.txt: '{line}' names itself"));
+                    }
+                    let parent = Self::load(&parent)?;
+                    experience.cut_levels |= parent.cut_levels;
+                    experience.keep.extend(parent.keep);
+                    experience.edits = parent.edits;
+                }
                 Some(("levels", "cut")) => experience.cut_levels = true,
                 Some(("keep", unit)) => {
                     experience.keep.insert(unit.trim().to_ascii_lowercase());
@@ -290,7 +367,7 @@ impl Experience {
         for path in files.filter(|path| path.extension().is_some_and(|extension| extension == "level")) {
             let Some(unit) = path.file_stem().and_then(|stem| stem.to_str()) else { continue };
             let edit = LevelEdit::parse(&read(&path)?).map_err(|error| format!("{unit}.level {error}"))?;
-            experience.edits.insert(unit.to_ascii_lowercase(), edit);
+            experience.edits.entry(unit.to_ascii_lowercase()).or_default().push(edit);
         }
         Ok(experience)
     }
@@ -301,19 +378,21 @@ impl Experience {
 /// it shipped.
 pub fn resolve(dat: &Path, name: &str, experience: Option<&Experience>) -> Option<UnitSource> {
     let experience = experience.filter(|_| !loose::is_explicit(name));
-    let edit = experience.and_then(|experience| experience.edits.get(&name.to_ascii_lowercase())).cloned();
-    let base = edit.as_ref().and_then(|edit| edit.base.as_deref()).unwrap_or(name);
+    let edits = experience.and_then(|experience| experience.edits.get(&name.to_ascii_lowercase())).cloned();
+    let edits = edits.unwrap_or_default();
+    let base = edits.iter().rev().find_map(|edit| edit.base.clone()).unwrap_or_else(|| name.to_string());
+    let base = base.as_str();
     let replaced = |experience: &Experience| experience.cut_levels && !experience.keep.contains(&base.to_ascii_lowercase());
     if experience.is_some_and(replaced) && !loose::is_explicit(base) {
         let cut = loose::level_file(dat, &format!("{}{base}", loose::LOST_PREFIX));
         if cut.is_some() {
-            return Some(UnitSource { file: cut, entry: 0, edit });
+            return Some(UnitSource { file: cut, entry: 0, edits });
         }
     }
     let archived = if loose::is_explicit(base) { None } else { level::resolve_unit_entry(dat, base) };
     match archived {
-        Some(entry) => Some(UnitSource { file: None, entry, edit }),
-        None => Some(UnitSource { file: Some(loose::level_file(dat, base)?), entry: 0, edit }),
+        Some(entry) => Some(UnitSource { file: None, entry, edits }),
+        None => Some(UnitSource { file: Some(loose::level_file(dat, base)?), entry: 0, edits }),
     }
 }
 
@@ -321,10 +400,10 @@ impl UnitSource {
     /// The unit's bytes with its changes applied.
     pub fn bytes(&self, dat: &Path) -> Result<Vec<u8>, LevelError> {
         let bytes = level::unit_bytes(self.file.as_deref().unwrap_or(dat), self.entry)?;
-        match &self.edit {
-            Some(edit) => edit.apply(&bytes).map_err(|detail| LevelError::BadEdit { detail }),
-            None => Ok(bytes),
-        }
+        self.edits
+            .iter()
+            .try_fold(bytes, |bytes, edit| edit.apply(&bytes))
+            .map_err(|detail| LevelError::BadEdit { detail })
     }
 }
 
@@ -392,6 +471,51 @@ mod tests {
         let report = facts.unit.structure.reloc;
         assert_eq!((report.zero, report.out_of_range), (0, 0));
         assert_eq!(report.entries, 9, "no pointer is lost or listed twice");
+    }
+
+    #[test]
+    fn a_removed_object_leaves_the_others_whole() {
+        let facts = edited("add raziel 1 2 3 4\nadd marker 5 6 7 8\nremove 1\nmove 1 9 9 9").expect("applies");
+        let names: Vec<_> = facts.objects.objects.iter().map(|object| (object.name.as_str(), object.position)).collect();
+        assert_eq!(names, [("torch", [0, 0, 0]), ("marker", [9, 9, 9])]);
+        assert_eq!(facts.objects.objects[0].params[0].args, [77]);
+
+        // Removing the one with a list drops its pointer.
+        let facts = edited("add raziel 1 2 3 4\nremove 0").expect("applies");
+        assert_eq!((facts.objects.count, facts.objects.objects[0].name.as_str()), (1, "raziel"));
+        let report = facts.unit.structure.reloc;
+        assert_eq!((report.entries, report.zero, report.out_of_range), (8, 0, 0));
+    }
+
+    #[test]
+    fn changes_are_written_as_they_are_read() {
+        let text = "# The start.\n# On the bridge.\nbase e3:city9\nadd raziel 1 -2 3 4\nmove 0 1 2 3\n# Why.\nturn 0 -5\n\
+                    remove 2\nlink lair35 1 2 -3\npage 4 5\n# To do: more.\n";
+        assert_eq!(LevelEdit::parse(text).expect("parses").to_string(), text);
+        let loose = LevelEdit::parse("\n  turn   0 7 # beside it\n").expect("parses");
+        assert_eq!(loose.to_string(), "# beside it\nturn 0 7\n");
+        assert_eq!(LevelEdit::default().to_string(), "");
+    }
+
+    #[test]
+    fn an_experience_continues_another() {
+        let folder = tempfile::tempdir().expect("tempdir");
+        let write = |name: &str, text: &str| {
+            let path = folder.path().join(name);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+            std::fs::write(path, text).expect("write");
+        };
+        write("original/experience.txt", "title Original\nlevels cut\nkeep city4");
+        write("original/lair35.level", "add raziel 0 0 0 0");
+        write("plus/experience.txt", "title Plus\nfrom original");
+        write("plus/lair35.level", "move 1 5 5 5");
+        write("loop/experience.txt", "from loop");
+        let plus = Experience::load(&folder.path().join("plus")).expect("loads");
+        assert_eq!((plus.title.as_str(), plus.cut_levels, plus.keep.len()), ("Plus", true, 1));
+        let source = UnitSource { edits: plus.edits["lair35"].clone(), ..UnitSource::default() };
+        let bytes = source.edits.iter().try_fold(unit(), |bytes, edit| edit.apply(&bytes)).expect("applies");
+        assert_eq!(level::unit_facts(&bytes).expect("decodes").objects.objects[1].position, [5, 5, 5]);
+        assert!(Experience::load(&folder.path().join("loop")).is_err());
     }
 
     #[test]
