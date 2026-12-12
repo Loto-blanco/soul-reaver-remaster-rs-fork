@@ -74,7 +74,7 @@ single link, back to `mrlock7`, so the Smokestack may have gone on from there
 ## 5. Changing a level
 
 An experience is a folder under `experiences/`. Play one with
-`--play --experience <name>`; a path to any other folder works too.
+`--play --experience original`; a path to any other folder works too.
 
 `experience.txt`:
 
@@ -104,7 +104,25 @@ directory follows it. A change that does not fit is an error, never skipped.
 suits the player's start and scenery, not a monster that needs settings. A unit
 without any link cannot get its first one. Geometry cannot be changed.
 
-## 6. Next steps
+## 6. The Original experience so far
+
+| Unit | Change |
+|---|---|
+| `lair32`, `lair33`, `lair35`, `undrct11`, `undrct24`, `undrct25`, `undrct26` | a start, in the middle of a large floor found with `tools/py/floor_points.py` |
+| `lair31` | its start was 200 units under the floor; moved to the nearest floor |
+| `city9` | the link to the Undercity that `undrct25` still has the other end of |
+| `lair9`, `retreat6` | the links back to `mrlock3` and `lair35` |
+| `city4` | kept as released: the cut one is a lone forge without links |
+
+The starts are this project's choice: the original ones are UNKNOWN. With these
+changes the cut set has no unit without a start, and the Undercity is joined to
+the released game. Still open: `lair34`, which was never shipped, the two other
+large groups, and the forges.
+
+This engine does not follow links while playing yet, so the joins only show in
+the checker. Reach a unit with `--unit` or `--warp-to`.
+
+## 7. Next steps
 
 1. Walking from one unit to the next through its links.
 2. Joining Turel's fortress, Kain's Retreat and the forges.
