@@ -5,6 +5,7 @@
 
 pub mod document;
 pub mod library;
+mod materials;
 mod panels;
 pub mod pick;
 pub mod view;
@@ -15,9 +16,10 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use document::Document;
-use library::{Entry, Models, Origin, Part};
+use library::{Entry, LevelTextures, Models, Origin, Part};
 use view::View;
 
+use crate::level::Tile;
 use crate::level_edit::Experience;
 use crate::object::ModelResolver;
 
@@ -50,6 +52,7 @@ enum Leave {
 enum Page {
     Level,
     Add,
+    Textures,
 }
 
 /// An object on its way with the pointer.
@@ -71,6 +74,8 @@ pub struct Editor {
     levels: Vec<Entry>,
     /// What can be added to a level.
     placeable: Models,
+    /// The textures it can take.
+    level_textures: Vec<LevelTextures>,
     loading: Option<Receiver<Result<Part, String>>>,
     open: Option<Open>,
     selected: Option<usize>,
@@ -83,6 +88,14 @@ pub struct Editor {
     models_of: Option<Origin>,
     /// The model that the next click places.
     adding: Option<String>,
+    /// The texture that is about to be exchanged, and the faces it was chosen
+    /// on.
+    texture: Option<Tile>,
+    faces: Vec<usize>,
+    /// Exchange it in the whole level, not only on those faces.
+    everywhere: bool,
+    palette: materials::Palette,
+    pictures: materials::Pictures,
     /// Keep a moved object as high over the floor as it was.
     follow_floor: bool,
     names: bool,
@@ -107,8 +120,8 @@ impl Editor {
             models,
             levels: Vec::new(),
             placeable: Models::new(),
+            level_textures: Vec::new(),
             loading: Some(library::load(options.dat.clone(), experience)),
-            options,
             open: None,
             selected: None,
             hovered: None,
@@ -119,6 +132,11 @@ impl Editor {
             model_search: String::new(),
             models_of: None,
             adding: None,
+            texture: None,
+            faces: Vec::new(),
+            everywhere: false,
+            palette: materials::Palette::default(),
+            pictures: materials::Pictures::open(&options.textures),
             follow_floor: true,
             names: false,
             help: false,
@@ -127,6 +145,7 @@ impl Editor {
             new_level: None,
             closed: false,
             again: false,
+            options,
         };
         if let Some(unit) = first {
             editor.open_now(Document::open(&editor.options.dat, &editor.options.folder, &unit))?;
@@ -155,6 +174,8 @@ impl Editor {
         self.message = (format!("{}: {objects} objetos.", level.unit), false);
         self.open = Some(Open { shown: level.revision, level, view });
         (self.selected, self.hovered, self.drag, self.adding) = (None, None, None, None);
+        self.texture = None;
+        self.faces.clear();
         Ok(())
     }
 
@@ -256,7 +277,7 @@ impl Editor {
         while let Some(found) = self.loading.as_ref().map(Receiver::try_recv) {
             match found {
                 Ok(Ok(Part::Levels(levels))) => self.levels = levels,
-                Ok(Ok(Part::Models(models))) => self.placeable = models,
+                Ok(Ok(Part::Contents(models, textures))) => (self.placeable, self.level_textures) = (models, textures),
                 Ok(Err(error)) => self.message = (error, true),
                 Err(TryRecvError::Disconnected) => self.loading = None,
                 Err(TryRecvError::Empty) => break,

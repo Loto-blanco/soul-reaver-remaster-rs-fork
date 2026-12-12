@@ -36,7 +36,7 @@ const HELP: [(&str, &str); 13] = [
     ("F5", "guardar y probar el nivel en el juego"),
 ];
 
-fn origin_name(origin: Origin) -> &'static str {
+pub(super) fn origin_name(origin: Origin) -> &'static str {
     match origin {
         Origin::New => "Nuevos",
         Origin::Released => "Finales",
@@ -154,6 +154,7 @@ impl Editor {
                 ui.weak(match (&self.open, self.selected, self.drag.is_some()) {
                     (None, ..) => "",
                     _ if self.adding.is_some() => "Clic en el suelo para colocarlo · Mayús: colocar varios · Esc cancela",
+                    _ if self.page == Page::Textures => "Clic en una pared o en el suelo para elegir su textura",
                     (_, _, true) => "Mayús: subir o bajar",
                     (_, Some(_), _) => "Arrastra para mover · R gira · F enfoca · Supr quita",
                     _ => "Clic en un objeto para elegirlo · arrastra el fondo para mirar · W A S D para volar",
@@ -230,14 +231,17 @@ impl Editor {
         ui.set_min_width(ui.available_width());
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            for (page, name) in [(Page::Level, "Objetos"), (Page::Add, "Añadir")] {
-                ui.selectable_value(&mut self.page, page, RichText::new(name).size(15.0));
+            for (page, name) in [(Page::Level, "Objetos"), (Page::Add, "Añadir"), (Page::Textures, "Texturas")] {
+                if ui.selectable_value(&mut self.page, page, RichText::new(name).size(15.0)).clicked() {
+                    self.adding = None;
+                }
             }
         });
         ui.separator();
-        if self.page == Page::Add {
-            self.palette(ui);
-            return;
+        match self.page {
+            Page::Level => {}
+            Page::Add => return self.palette(ui),
+            Page::Textures => return self.textures(ui),
         }
         let Some(open) = &self.open else { return };
         match self.selected.and_then(|object| Some((object, open.level.facts.objects.objects.get(object)?.clone()))) {

@@ -6,7 +6,7 @@ use super::document::Document;
 use super::pick::Ray;
 use crate::engine::collision::CollisionMesh;
 use crate::engine::scene::{CameraView, DrawItem, MeshData, MeshHandle, RenderScene, SceneTransform, SourceMesh, remap_mesh};
-use crate::level::{self, ObjectRecord};
+use crate::level::{self, FaceTexture, ObjectRecord, Tile};
 use crate::object::ModelResolver;
 use crate::pose;
 use crate::render::{self, FlyCamera};
@@ -34,8 +34,9 @@ pub struct View {
     /// Width over height of the part of the window the level is drawn in.
     pub aspect: f32,
     room: SourceMesh,
-    /// The texture pages the room was read with.
-    pages: std::collections::BTreeSet<u16>,
+    /// What the room's faces showed when it was read, and their numbers in the
+    /// file. They are in the order of the room's triangles.
+    faces: Vec<(usize, Option<FaceTexture>)>,
     floors: CollisionMesh,
     objects: Vec<Shown>,
     models: BTreeMap<String, Option<SourceMesh>>,
@@ -72,7 +73,7 @@ impl View {
             },
             aspect: 1.0,
             room,
-            pages: open.facts.pages.clone(),
+            faces: faces(open)?,
             floors: CollisionMesh::from_room_triangles(&triangles.vertices, &triangles.faces),
             objects: Vec::new(),
             models: BTreeMap::new(),
@@ -103,7 +104,7 @@ impl View {
             },
             aspect: 1.0,
             room,
-            pages: open.facts.pages.clone(),
+            faces: faces(open).expect("decodes"),
             floors: CollisionMesh::from_room_triangles(&[], &[]),
             objects: Vec::new(),
             models: BTreeMap::new(),
@@ -116,10 +117,11 @@ impl View {
 
     /// Take over the document's present state. The camera stays.
     pub fn update(&mut self, open: &Document, models: &mut ModelResolver) -> Result<(), String> {
-        // Only a change of material changes the room.
-        if self.pages != open.facts.pages {
+        // Only a change of texture changes the room.
+        let faces = faces(open)?;
+        if self.faces != faces {
             self.room = room(open)?;
-            self.pages = open.facts.pages.clone();
+            self.faces = faces;
         }
         self.objects = open.facts.objects.objects.iter().map(|object| shown(object, self.model(&object.name, models))).collect();
 
@@ -186,14 +188,47 @@ impl View {
         let room = self.hit_room(ray).map(|at| (Hit::Room, at));
         let objects = self.objects.iter().enumerate().filter_map(|(index, object)| {
             let mesh = &object.mesh;
-            Some((Hit::Object(index), ray.mesh(&mesh.positions, &mesh.indices, object.place)?))
+            Some((Hit::Object(index), ray.mesh(&mesh.positions, &mesh.indices, object.place)?.0))
         });
         objects.chain(room).min_by(|a, b| a.1.total_cmp(&b.1))
     }
 
     /// Where the ray meets the room itself.
     pub fn hit_room(&self, ray: &Ray) -> Option<f32> {
-        ray.mesh(&self.room.positions, &self.room.indices, [0.0; 3])
+        Some(ray.mesh(&self.room.positions, &self.room.indices, [0.0; 3])?.0)
+    }
+
+    /// The textured part of the room that the ray meets: a triangle, or the two
+    /// that make up its rectangle. They are numbered as in the file.
+    pub fn textured_part(&self, ray: &Ray) -> Option<(Vec<usize>, Tile)> {
+        let (_, hit) = ray.mesh(&self.room.positions, &self.room.indices, [0.0; 3])?;
+        let (number, texture) = *self.faces.get(hit)?;
+        let tile = texture?.tile();
+        // The other half shows the same texture across the longest side.
+        let [a, b, c] = self.corners_of(hit);
+        let length = |[from, to]: &[[f32; 3]; 2]| (0..3).map(|axis| (from[axis] - to[axis]).powi(2)).sum::<f32>();
+        let long = [[a, b], [b, c], [c, a]].into_iter().max_by(|x, y| length(x).total_cmp(&length(y)))?;
+        let other = (0..self.faces.len()).find(|&face| {
+            face != hit
+                && self.faces[face].1.is_some_and(|texture| texture.tile() == tile)
+                && long.iter().all(|end| self.corners_of(face).contains(end))
+        });
+        Some((std::iter::once(number).chain(other.map(|face| self.faces[face].0)).collect(), tile))
+    }
+
+    /// What the face with this number in the file shows.
+    pub fn texture_of(&self, number: usize) -> Option<Tile> {
+        self.faces.iter().find(|face| face.0 == number)?.1.as_ref().map(FaceTexture::tile)
+    }
+
+    fn corners_of(&self, face: usize) -> [[f32; 3]; 3] {
+        [0, 1, 2].map(|corner| self.room.positions[self.room.indices[face * 3 + corner] as usize])
+    }
+
+    /// The corners of the faces with these numbers in the file.
+    pub fn outline(&self, numbers: &[usize]) -> Vec<[[f32; 3]; 3]> {
+        let shown = self.faces.iter().enumerate().filter(|(_, (number, _))| numbers.contains(number));
+        shown.map(|(face, _)| self.corners_of(face)).collect()
     }
 
     /// The highest floor under a point, looked for from a step above it.
@@ -223,7 +258,7 @@ impl View {
             let (sin, cos) = (side as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
             let ray = Ray { from: point, step: [-sin * FOCUS.0, -cos * FOCUS.0, FOCUS.1] };
             // Stay clear of the wall behind.
-            let wall = ray.mesh(&self.room.positions, &self.room.indices, [0.0; 3]).unwrap_or(f32::INFINITY);
+            let wall = ray.mesh(&self.room.positions, &self.room.indices, [0.0; 3]).map_or(f32::INFINITY, |(at, _)| at);
             (ray, (wall * 0.85).min(1.0))
         };
         let (ray, distance) = (1..8).map(free).fold(free(0), |best, next| if next.1 > best.1 { next } else { best });
@@ -240,6 +275,10 @@ impl View {
 
 fn room(open: &Document) -> Result<SourceMesh, String> {
     level::unit_room_mesh(open.bytes.clone()).map(SourceMesh::from_room).map_err(|error| error.to_string())
+}
+
+fn faces(open: &Document) -> Result<Vec<(usize, Option<FaceTexture>)>, String> {
+    level::drawn_faces(&open.bytes).map_err(|error| error.to_string())
 }
 
 /// The model turned as the record says, or a box.
@@ -268,8 +307,12 @@ fn marker() -> SourceMesh {
 
 #[cfg(test)]
 mod tests {
-    use super::{marker, shown};
+    use super::{FaceTexture, View, marker, shown};
+    use crate::editor::document::Document;
+    use crate::editor::pick::Ray;
     use crate::level::ObjectRecord;
+    use crate::level_edit::tests::unit;
+    use crate::object::ModelResolver;
 
     #[test]
     fn an_object_is_drawn_turned_and_boxed() {
@@ -282,5 +325,35 @@ mod tests {
         let facing = crate::engine::perception::turned([0, -1, 0], 1024);
         assert_eq!(facing, [4096, 0], "a quarter turn looks to +x");
         assert_eq!((turned.low[0].round(), turned.high[0].round()), (0.0, 900.0));
+    }
+
+    #[test]
+    fn a_click_takes_both_halves_of_a_rectangle() {
+        let folder = tempfile::tempdir().expect("tempdir");
+        let dat = folder.path().join("BIGFILE.DAT");
+        let entry = [1, 0, unit().len() as u32, 20].into_iter().flat_map(u32::to_le_bytes);
+        std::fs::write(&dat, entry.chain(*b"IR35").chain(unit()).collect::<Vec<_>>()).expect("write");
+        std::fs::write(folder.path().join("experience.txt"), "title Plus").expect("write");
+        let open = Document::open(&dat, folder.path(), "lair35").expect("opens");
+        let mut view = View::over_a_floor(&open, &mut ModelResolver::load(&dat).expect("loads"));
+        // Two squares side by side, each cut along its diagonal.
+        let square = |x: f32| [[x, 0.0, 0.0], [x + 64.0, 0.0, 0.0], [x + 64.0, 64.0, 0.0], [x, 0.0, 0.0], [x + 64.0, 64.0, 0.0], [x, 64.0, 0.0]];
+        view.room.positions = [square(0.0), square(64.0)].concat();
+        view.room.indices = (0..12).collect();
+        let texture = Some(FaceTexture { page: 5, uvs: [[0, 0], [62, 0], [62, 62]] });
+        // A trigger face, number 2, is not drawn.
+        view.faces = [0, 1, 3, 4].map(|number| (number, texture)).to_vec();
+        let click = |view: &View, x: f32, y: f32| {
+            view.textured_part(&Ray { from: [x, y, 100.0], step: [0.0, 0.0, -1.0] }).map(|(faces, tile)| (faces, tile.to_string()))
+        };
+        let tile = || "5:0,0,62,62".to_string();
+        assert_eq!(click(&view, 50.0, 10.0), Some((vec![0, 1], tile())));
+        assert_eq!(click(&view, 74.0, 50.0), Some((vec![4, 3], tile())));
+        assert_eq!(view.outline(&[4, 3]).len(), 2);
+        assert_eq!((view.texture_of(3).map(|tile| tile.to_string()), view.texture_of(2)), (Some(tile()), None));
+        view.faces[1].1 = Some(FaceTexture { page: 6, uvs: [[0, 0], [62, 0], [62, 62]] });
+        assert_eq!(click(&view, 50.0, 10.0), Some((vec![0], tile())), "the other half shows something else");
+        view.faces[0].1 = None;
+        assert_eq!(click(&view, 50.0, 10.0), None, "no texture to exchange");
     }
 }

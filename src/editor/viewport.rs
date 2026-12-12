@@ -5,7 +5,7 @@ use egui::{Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, Ui, pos2, ve
 use super::panels::{ACCENT, WARM};
 use super::pick::Ray;
 use super::view::{Hit, View};
-use super::{Drag, Editor};
+use super::{Drag, Editor, Page};
 use crate::engine::perception::turned;
 
 /// An object is not dragged farther than this in one go: near the horizon a
@@ -38,7 +38,7 @@ impl Editor {
         };
 
         self.hovered = match response.hover_pos() {
-            Some(at) if self.drag.is_none() && self.adding.is_none() => on_object(&open.view, at).map(|(object, _)| object),
+            Some(at) if self.drag.is_none() && self.adding.is_none() && self.page != Page::Textures => on_object(&open.view, at).map(|(object, _)| object),
             _ => None,
         };
         let spot = self.adding.as_ref().and(response.hover_pos()).and_then(|at| {
@@ -48,6 +48,12 @@ impl Editor {
         open.view.show_ghost(self.adding.as_deref().zip(spot), &mut self.models);
         if response.clicked() {
             match (self.adding.clone(), spot) {
+                (None, _) if self.page == Page::Textures => {
+                    let ray = response.interact_pointer_pos().and_then(|at| open.view.ray(to_view(at)));
+                    if let Some((faces, tile)) = ray.and_then(|ray| open.view.textured_part(&ray)) {
+                        (self.faces, self.texture) = (faces, Some(tile));
+                    }
+                }
                 (None, _) => self.selected = self.hovered,
                 (Some(_), None) => {}
                 (Some(name), Some(spot)) => {
@@ -63,6 +69,7 @@ impl Editor {
         let pressed = ui.input(|input| input.pointer.press_origin());
         if response.drag_started_by(egui::PointerButton::Primary)
             && self.adding.is_none()
+            && self.page != Page::Textures
             && let Some((object, grip)) = pressed.and_then(|at| on_object(&open.view, at))
         {
             let from = open.level.facts.objects.objects[object].position;
@@ -135,6 +142,13 @@ impl Editor {
                 painter.line_segment([from, to], stroke);
             }
         };
+        if self.page == Page::Textures {
+            for [a, b, c] in open.view.outline(&self.faces) {
+                for (from, to) in [(a, b), (b, c), (c, a)] {
+                    line(from, to, Stroke::new(2.0, ACCENT));
+                }
+            }
+        }
         for (index, object) in open.level.facts.objects.objects.iter().enumerate() {
             let (chosen, hovered) = (self.selected == Some(index), self.hovered == Some(index));
             let Some(corners) = open.view.corners(index) else { continue };

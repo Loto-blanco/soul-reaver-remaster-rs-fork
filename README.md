@@ -86,6 +86,11 @@ objects. The window's text is in Spanish.
 cut levels and the demo. Choose one and click on the ground; with `Shift` you
 place several, `Esc` stops.
 
+**Textures:** in the `Texturas` tab, click on a wall or the floor and choose what
+it shows instead, only there (`Solo aquí`) or in the whole level
+(`En todo el nivel`). Every texture of the released game, the cut levels and the
+demo is there; write the name of a level, such as `lair`, to see only its own.
+
 **A new level:** right-click a level in the list, or click one of the demo, and
 give it a name. It starts as a copy; the original stays as it is.
 

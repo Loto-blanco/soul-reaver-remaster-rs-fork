@@ -58,13 +58,14 @@ impl Ray {
         (u >= 0.0 && v >= 0.0 && u + v <= 1.0 && distance > 0.0).then_some(distance)
     }
 
-    /// The nearest hit on a mesh that stands at `place`.
-    pub fn mesh(&self, positions: &[[f32; 3]], indices: &[u32], place: [f32; 3]) -> Option<f32> {
+    /// The nearest hit on a mesh that stands at `place`, and the face it is on.
+    pub fn mesh(&self, positions: &[[f32; 3]], indices: &[u32], place: [f32; 3]) -> Option<(f32, usize)> {
         let local = Self { from: sub(self.from, place), step: self.step };
         indices
             .chunks_exact(3)
-            .filter_map(|face| local.triangle([0, 1, 2].map(|corner| positions[face[corner] as usize])))
-            .min_by(f32::total_cmp)
+            .enumerate()
+            .filter_map(|(index, face)| Some((local.triangle([0, 1, 2].map(|corner| positions[face[corner] as usize]))?, index)))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
     }
 
     /// Where it meets the level `height`.
@@ -112,9 +113,9 @@ mod tests {
     fn the_nearest_face_of_a_mesh_is_hit_from_either_side() {
         let wall = [[-50.0, 0.0, -50.0], [50.0, 0.0, -50.0], [0.0, 0.0, 50.0]];
         let mesh: Vec<[f32; 3]> = wall.iter().chain(&wall.map(|[x, _, z]| [x, 200.0, z])).copied().collect();
-        let hit = |indices: &[u32], place| ray(0.0, 0.0).mesh(&mesh, indices, place).map(|at| ray(0.0, 0.0).at(at)[1].round());
-        assert_eq!(hit(&[3, 4, 5, 0, 1, 2], [0.0; 3]), Some(0.0));
-        assert_eq!(hit(&[5, 4, 3], [0.0, 10.0, 0.0]), Some(210.0));
+        let hit = |indices: &[u32], place| ray(0.0, 0.0).mesh(&mesh, indices, place).map(|(at, face)| (ray(0.0, 0.0).at(at)[1].round(), face));
+        assert_eq!(hit(&[3, 4, 5, 0, 1, 2], [0.0; 3]), Some((0.0, 1)));
+        assert_eq!(hit(&[5, 4, 3], [0.0, 10.0, 0.0]), Some((210.0, 0)));
         assert_eq!(hit(&[0, 1, 2], [200.0, 0.0, 0.0]), None, "beside it");
         assert_eq!(hit(&[0, 1, 2], [0.0, -2000.0, 0.0]), None, "behind the eye");
     }
