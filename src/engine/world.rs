@@ -20,6 +20,8 @@ pub struct LevelData {
     pub name: String,
     pub entry: usize,
     pub rooms: usize,
+    /// The unit's own id; `None` for a `--group` world.
+    pub unit_id: Option<i16>,
 }
 
 /// The authored world: level identity, the placed-object database and the
@@ -93,7 +95,7 @@ impl World {
             report.objects.iter().map(PlacedObject::from_record).collect(),
         );
         Self {
-            level: LevelData { name, entry, rooms: 1 },
+            level: LevelData { name, entry, rooms: 1, unit_id: report.unit_id },
             placed,
             collision: CollisionMesh::default(),
             room: RoomTriangles::default(),
@@ -154,6 +156,7 @@ impl World {
                 name,
                 entry,
                 rooms: room_count,
+                unit_id: None,
             },
             placed: PlacedDb::from_records(records),
             collision: CollisionMesh::from_room_triangles(&vertices, &faces),
@@ -195,6 +198,7 @@ mod tests {
             room_offset: 16,
             count: 3,
             array_offset: 100,
+            unit_id: None,
             objects: vec![
                 record("marker", [0, 0, 0], 4, 7, 1),
                 record("marker", [10, 0, 0], 4, 7, 2),
@@ -204,7 +208,7 @@ mod tests {
         let world = World::from_report("under1".to_string(), 115, &report);
         assert_eq!(
             world.level,
-            LevelData { name: "under1".to_string(), entry: 115, rooms: 1 }
+            LevelData { name: "under1".to_string(), entry: 115, rooms: 1, unit_id: None }
         );
         assert_eq!(world.placed.len(), 3);
 
@@ -228,6 +232,7 @@ mod tests {
                 room_offset: 0,
                 count: objects.len() as u32,
                 array_offset: 0,
+                unit_id: None,
                 objects,
             },
             triangles,
@@ -259,7 +264,8 @@ mod tests {
             LevelData {
                 name: "group-under".to_string(),
                 entry: 0,
-                rooms: 2
+                rooms: 2,
+                unit_id: None
             }
         );
         assert_eq!(world.placed.len(), 2, "both rooms contribute records");

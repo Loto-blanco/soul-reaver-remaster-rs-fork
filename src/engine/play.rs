@@ -1254,6 +1254,10 @@ struct SeedCounts {
 /// spawned. The player is already bound by [`FrameState::new`], so its record is
 /// not spawned a second time. Registry order is the placed-array order, which is
 /// deterministic.
+
+/// The player's bone a monster's line of sight aims at.
+const PLAYER_SIGHT_BONE: usize = 1;
+
 fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedCounts, RunError> {
     let table = EngineNameTable::documented();
     let source = ImmediateSource::open(bigfile)
@@ -1263,6 +1267,7 @@ fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedCounts, RunE
     let player_bound = frame.player().is_some();
     let player = frame.player();
     let mut player_profile: Option<ActorProfile> = None;
+    let mut player_sight_point = None;
     let mut counts = SeedCounts::default();
     type Resolved = (bool, Option<ActorProfile>, RenderClass, Option<MonsterAttributes>);
     let mut resolved: BTreeMap<String, Resolved> = BTreeMap::new();
@@ -1297,6 +1302,9 @@ fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedCounts, RunE
             if let Some(profile) = completion.asset().and_then(|asset| asset.actor.clone()) {
                 player_profile = Some(profile);
             }
+            player_sight_point = completion
+                .asset()
+                .and_then(|asset| crate::object::bone_rest_position(&asset.model, PLAYER_SIGHT_BONE));
             continue;
         }
 
@@ -1325,7 +1333,9 @@ fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedCounts, RunE
         };
         // A monster model's settings combine its variant record with this
         // placement's parameter list (`docs/notes/monster-params.md` §7).
-        let monster = monster.and_then(|attributes| MonsterSetup::new(&attributes, &record.params));
+        let monster = monster
+            .and_then(|attributes| MonsterSetup::new(&attributes, &record.params))
+            .map(|setup| MonsterSetup { facing: i64::from(record.rotation[2]), ..setup });
         if loaded {
             spawns.push((
                 name.clone(),
@@ -1343,6 +1353,9 @@ fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedCounts, RunE
     }
     if let (Some(player), Some(profile)) = (player, player_profile) {
         let _ = frame.attach_actor(player, profile);
+    }
+    if let Some(point) = player_sight_point {
+        frame.set_player_sight_point(point);
     }
     Ok(counts)
 }
@@ -1897,13 +1910,15 @@ fn run_scripted(
 /// or `None` when the unit has none: `monsters count=N states=S:n,...`.
 pub fn monster_line(frame: &FrameState) -> Option<String> {
     let mut states: BTreeMap<i32, usize> = BTreeMap::new();
+    let mut aware = 0;
     for (_, brain) in frame.monsters() {
+        aware += usize::from(brain.sensed().is_some());
         *states.entry(brain.state()).or_default() += 1;
     }
     let count: usize = states.values().sum();
     (count > 0).then(|| {
         let states = states.iter().map(|(state, n)| format!("{state}:{n}")).collect::<Vec<_>>().join(",");
-        format!("monsters count={count} states={states}")
+        format!("monsters count={count} states={states} aware={aware}")
     })
 }
 
@@ -3362,6 +3377,7 @@ mod tests {
             room_offset: 0,
             count: objects.len() as u32,
             array_offset: 0,
+            unit_id: None,
             objects,
         }
     }
@@ -4033,6 +4049,7 @@ mod tests {
                 room_offset: 0,
                 count: 0,
                 array_offset: 0,
+                unit_id: None,
                 objects: Vec::new(),
             },
         );

@@ -220,6 +220,7 @@ mod tests {
                 room_offset: 0,
                 count: objects.len() as u32,
                 array_offset: 0,
+                unit_id: None,
                 objects,
             },
         )

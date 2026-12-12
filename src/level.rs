@@ -225,6 +225,8 @@ pub struct ObjectReport {
     pub count: u32,
     pub array_offset: u32,
     pub objects: Vec<ObjectRecord>,
+    /// The unit's own id (header slot `0x3E`, compared as `i16`).
+    pub unit_id: Option<i16>,
 }
 
 /// How `--objects` rendered the placed records: total, real meshes and the
@@ -431,6 +433,9 @@ fn read_i16(bytes: &[u8], at: usize) -> Option<i16> {
 const SLOT_ROOM_RECORD: usize = 0x00;
 /// Header word pointing at the unit's own NUL-terminated name.
 const SLOT_UNIT_NAME: usize = 0x26;
+/// Header slot holding the unit's own id, the number monsters' allowed-zone
+/// lists name (`docs/notes/monster-perception.md` §5).
+const SLOT_UNIT_ID: usize = 0x3E;
 const ROOM_VERTEX_COUNT: usize = 0x10;
 const ROOM_FACE_COUNT: usize = 0x14;
 const ROOM_VERTEX_OFFSET: usize = 0x1C;
@@ -796,7 +801,8 @@ fn textured_room_mesh(data: &[u8]) -> Result<RoomMesh, LevelError> {
 fn object_report(data: &[u8]) -> Result<ObjectReport, LevelError> {
     let room_offset =
         read_u32(data, 4 * SLOT_ROOM_RECORD).ok_or(LevelError::ObjectRecordOutOfRange)?;
-    let mut report = ObjectReport { room_offset, ..ObjectReport::default() };
+    let unit_id = read_u32(data, 4 * SLOT_UNIT_ID).map(|id| id as i16);
+    let mut report = ObjectReport { room_offset, unit_id, ..ObjectReport::default() };
     if room_offset == 0 {
         return Ok(report);
     }

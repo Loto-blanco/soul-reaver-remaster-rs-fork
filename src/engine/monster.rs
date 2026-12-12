@@ -2,6 +2,9 @@
 //! combined with the placed record's parameter list, in the original
 //! initialiser's order (`docs/notes/monster-params.md` §2 and §7).
 
+use crate::engine::collision::CollisionMesh;
+use crate::engine::perception::{self, PLAYER_TYPE, Prey, Sensed};
+use crate::engine::player_physics::{TIME_MULT_PER_TICK, approach};
 use crate::level::InstanceParam;
 use crate::monster_data::{MonsterAttributes, MonsterVariant};
 
@@ -42,6 +45,10 @@ pub struct MonsterSetup {
     /// The whole model flags word: the kind key of the function-table
     /// registry (`docs/notes/monster-params.md` §8).
     pub model_flags: u32,
+    /// The look-from bone's rest position in the model.
+    pub eye: [i32; 3],
+    /// The authored facing (the placed record's rotation about z).
+    pub facing: i64,
 }
 
 /// `arg × 4096 / 360` truncated toward zero, as the initialiser converts
@@ -103,6 +110,8 @@ impl MonsterSetup {
             spectral: variant.spectral,
             boss: attributes.flags & 0x10000 != 0,
             model_flags: attributes.flags,
+            eye: attributes.eye,
+            facing: 0,
         };
         // Pass 3: the held commands. Distances and the radius apply only
         // when non-zero.
@@ -171,6 +180,9 @@ pub fn initial_state(behaviour: u8, on_ground: bool) -> i32 {
     }
 }
 
+/// Engine ticks per second.
+const TICKS_PER_SECOND: u64 = 60;
+
 /// The kinds whose own creation routine switches to state 2 after the
 /// default one, unconditionally for a fresh monster: the soul (`4`) and four
 /// boss kinds. The wall crawler (`0x102`) does it only when an attach probe
@@ -186,12 +198,31 @@ pub struct MonsterBrain {
     previous: i32,
     entry_pending: bool,
     on_ground: bool,
+    /// The direction it faces, 4096 units per turn; `0` looks along `-y`.
+    facing: i64,
+    /// What it remembers of the player.
+    sensed: Option<Sensed>,
+    /// Ticks this monster has lived through: its plane's clock.
+    clock: u64,
+    /// State 24 ends when the clock passes this.
+    alert_until: u64,
 }
 
 impl MonsterBrain {
     /// A fresh monster: no state until [`MonsterBrain::create`].
     pub fn new(setup: MonsterSetup) -> Self {
-        Self { setup, state: NO_STATE, previous: NO_STATE, entry_pending: false, on_ground: false }
+        let facing = setup.facing & 0xfff;
+        Self {
+            setup,
+            state: NO_STATE,
+            previous: NO_STATE,
+            entry_pending: false,
+            on_ground: false,
+            facing,
+            sensed: None,
+            clock: 0,
+            alert_until: 0,
+        }
     }
 
     /// The creation step: the ground probe sets the "on ground" flag, the
@@ -234,10 +265,123 @@ impl MonsterBrain {
         self.entry_pending = true;
     }
 
-    /// Run the pending entry. The state entries are not modelled yet, so this
-    /// only clears the pending bit.
+    /// Run the pending entry. Only state 24's timer is modelled.
     pub fn run_pending_entry(&mut self) {
-        self.entry_pending = false;
+        if std::mem::take(&mut self.entry_pending) && self.state == 24 {
+            let alert = u64::try_from(self.setup.variant.alert_ms).unwrap_or(0);
+            self.alert_until = self.clock + alert * TICKS_PER_SECOND / 1000;
+        }
+    }
+
+    pub fn facing(&self) -> i64 {
+        self.facing
+    }
+
+    /// What the monster remembers of the player, enemy or not.
+    pub fn sensed(&self) -> Option<&Sensed> {
+        self.sensed.as_ref()
+    }
+
+    fn is_enemy(&self) -> bool {
+        self.setup.variant.enemies & PLAYER_TYPE != 0
+    }
+
+    /// The sense pass on this monster's turn: forget an expired record, then
+    /// measure the player again.
+    pub fn refresh_senses(&mut self, position: [i32; 3], prey: &Prey, walls: &CollisionMesh) {
+        if let Some(record) = self.sensed.as_mut() {
+            if record.senses == 0 && self.clock > record.expires {
+                self.sensed = None;
+            } else {
+                record.senses = 0;
+            }
+        }
+        let eye = perception::body_point(position, self.setup.eye, self.facing);
+        let senses = &self.setup.variant.senses;
+        let Some((distance, local, bits)) =
+            perception::sense(senses, position, eye, self.facing, prey, walls)
+        else {
+            return;
+        };
+        let memory = u64::try_from(self.setup.variant.memory_seconds).unwrap_or(0);
+        let expires = self.clock + memory * TICKS_PER_SECOND;
+        match self.sensed.as_mut() {
+            Some(record) => {
+                // A known enemy keeps being tracked; only a sense that fires
+                // renews the memory.
+                (record.distance, record.local) = (distance, local);
+                record.senses |= bits;
+                if bits != 0 {
+                    record.expires = expires;
+                }
+            }
+            None if bits != 0 => {
+                self.sensed = Some(Sensed { distance, local, senses: bits, fresh: true, expires });
+            }
+            None => {}
+        }
+    }
+
+    /// One tick of the modelled part of the monster process
+    /// (`docs/notes/monster-perception.md` §4): report a newly noticed enemy,
+    /// run the state, then the entry of a state it switched to.
+    /// `zone` is the id of the unit both the monster and the player are in.
+    pub fn think(&mut self, position: [i32; 3], target: [i32; 3], zone: Option<i16>) {
+        self.clock += 1;
+        let enemy = if self.is_enemy() { self.sensed } else { None };
+        let notice = enemy.filter(|record| record.fresh).map(|record| {
+            match self.setup.variant.notice_range {
+                Some(range) if i64::from(range) > record.distance => 24,
+                _ => 25,
+            }
+        });
+        if let Some(record) = self.sensed.as_mut() {
+            record.fresh = false;
+        }
+        let allowed = self.setup.zones.is_empty()
+            || zone.is_none_or(|zone| self.setup.zones.contains(&zone));
+        match self.state {
+            2 => {
+                if !allowed {
+                    self.switch(1);
+                } else if let Some(record) = enemy {
+                    let reach = i64::from(self.setup.distance_b);
+                    if self.setup.behaviour == 9
+                        && record.distance < i64::from(self.setup.variant.close_range)
+                    {
+                        self.switch(19);
+                    } else if self.setup.behaviour != 7 || record.distance <= reach {
+                        self.switch(13);
+                    } else {
+                        self.turn_toward(position, target);
+                    }
+                }
+                if let Some(state) = notice {
+                    // Noticing the player also installs the triggered behaviour.
+                    self.setup.behaviour = self.setup.triggered_behaviour;
+                    self.switch(state);
+                }
+            }
+            24 | 25 => {
+                if self.state == 24 && self.clock > self.alert_until {
+                    self.switch(if self.setup.behaviour == 8 { 20 } else { 13 });
+                }
+                if enemy.is_some() {
+                    self.turn_toward(position, target);
+                }
+            }
+            // State 13 gives up when the enemy is forgotten; the rest of it is
+            // not modelled.
+            13 if enemy.is_none() => self.switch(2),
+            _ => {}
+        }
+        self.run_pending_entry();
+    }
+
+    /// Turn toward a point at the variant's rate.
+    fn turn_toward(&mut self, position: [i32; 3], target: [i32; 3]) {
+        let step = (i64::from(self.setup.variant.turn_rate) * TIME_MULT_PER_TICK) >> 12;
+        self.facing = approach(self.facing, perception::facing_toward(position, target), step);
     }
 }
 
@@ -316,6 +460,87 @@ mod tests {
         let mut soul = MonsterBrain::new(MonsterSetup { model_flags: 0x4, ..setup });
         soul.create(false);
         assert_eq!((soul.state(), soul.previous()), (2, NO_STATE), "the soul kind starts in 2 even in the air");
+    }
+
+    /// A monster at the origin facing `-y`, in state 2.
+    fn watcher() -> MonsterBrain {
+        let setup = MonsterSetup::new(&attributes(&[(640, 240, 2, 6, false)]), &[]).unwrap();
+        let mut brain = MonsterBrain::new(setup);
+        brain.create(true);
+        brain
+    }
+
+    /// One tick with the sense turn.
+    fn step(brain: &mut MonsterBrain, prey: Prey) {
+        brain.refresh_senses([0; 3], &prey, &CollisionMesh::default());
+        brain.think([0; 3], prey.position, Some(385));
+    }
+
+    fn prey(x: i32, y: i32, silent: bool) -> Prey {
+        Prey { position: [x, y, 0], sight_point: [x, y, 0], silent }
+    }
+
+    #[test]
+    fn noticing_the_player_picks_the_state_by_distance() {
+        let mut far = watcher();
+        step(&mut far, prey(0, -3000, true));
+        assert_eq!((far.state(), far.previous()), (25, 2));
+        assert_eq!(far.setup.behaviour, 6, "the triggered behaviour is installed");
+
+        let mut near = watcher();
+        step(&mut near, prey(0, -1000, true));
+        assert_eq!(near.state(), 24);
+        for _ in 0..30 {
+            step(&mut near, prey(0, -1000, true));
+            assert_eq!(near.state(), 24, "500 ms are 30 ticks");
+        }
+        step(&mut near, prey(0, -1000, true));
+        assert_eq!(near.state(), 13);
+    }
+
+    #[test]
+    fn a_monster_that_hears_the_player_turns_to_face_them() {
+        let mut brain = watcher();
+        step(&mut brain, prey(5, 1000, true));
+        assert_eq!((brain.state(), brain.facing()), (2, 0), "behind and silent: unnoticed");
+        step(&mut brain, prey(5, 1000, false));
+        assert_eq!(brain.state(), 24);
+        step(&mut brain, prey(5, 1000, false));
+        assert_eq!(brain.facing(), 120, "240 per frame is 120 per tick");
+        for _ in 0..20 {
+            step(&mut brain, prey(5, 1000, false));
+        }
+        assert_eq!(brain.facing(), 0x800 - 3);
+    }
+
+    #[test]
+    fn the_player_is_forgotten_after_the_memory_time() {
+        let mut brain = watcher();
+        step(&mut brain, prey(0, -1000, false));
+        // Beyond the sense limit nothing refreshes the record.
+        let gone = prey(0, -20_000, false);
+        for _ in 0..300 {
+            step(&mut brain, gone);
+            assert!(brain.sensed().is_some(), "remembered for five seconds");
+        }
+        for _ in 0..3 {
+            step(&mut brain, gone);
+        }
+        assert!(brain.sensed().is_none());
+        assert_eq!(brain.state(), 2, "state 13 falls back to 2");
+    }
+
+    #[test]
+    fn a_monster_outside_its_zones_leaves_state_2_and_a_non_enemy_ignores_the_player() {
+        let mut brain = watcher();
+        brain.setup.zones = vec![7];
+        step(&mut brain, prey(0, -20_000, true));
+        assert_eq!(brain.state(), 1);
+
+        let mut villager = watcher();
+        villager.setup.variant.enemies = 2;
+        step(&mut villager, prey(0, -1000, false));
+        assert_eq!(villager.state(), 2);
     }
 
     #[test]

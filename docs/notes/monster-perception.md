@@ -121,12 +121,36 @@ its own unit drops out of state 2 at once.
 ## 6. The other plane (CONFIRMED time, INFERRED skip)
 
 Each realm has its own clock, and the one the player is not in advances by
-zero. Skipping the monsters of that plane completely gives the same outcome for
-turning and timers.
+zero. The engine skips the monsters of that plane completely, which is the
+same outcome for turning and timers.
 
 ## 7. In the engine
 
-The senses are decoded (`--actor-census`). No monster uses them yet.
+- `engine::perception`: the arctangent, the cone, one refresh and the turns.
+- `MonsterBrain::refresh_senses` and `MonsterBrain::think`: the record, state 2
+  and states 24 and 25.
+- `FrameState::tick_monsters`, at the end of the per-object stage.
+- `CollisionMesh::line_clear`: the line of sight against every room face.
+- `--input-script` runs print `monsters count=N states=... aware=N`.
+
+**Differences from the original:**
+- Monsters sense only Raziel, not each other.
+- The look-from bone uses the model's rest pose, and the monster's frame uses
+  only its facing. The original reads the animated bones.
+- The line of sight tests room faces only, not doors or objects.
+- The silent states known to the engine are standing still and crouching.
+- State 25 does not end: that needs the monster's clip lengths.
+- States other than 2, 24, 25 and the fallback of 13 do nothing yet.
+- Monster state is still not part of the determinism hash.
+
+**Measured** (10 s standing at the start):
+
+| Unit | Result |
+|---|---|
+| `fill1` | a `morlock` 1831 units away notices Raziel through state 24 and reaches 13; a soul takes 25 |
+| `cathy57` | two `hunter` hear Raziel and stay in state 2: he is not their enemy |
+| `city2` | a villager sees Raziel and stays in state 2 |
+| `aluka3` | a soul takes 25; an `aluka` in state 26 senses him, but 26 is not modelled |
 
 ## 8. UNKNOWN
 

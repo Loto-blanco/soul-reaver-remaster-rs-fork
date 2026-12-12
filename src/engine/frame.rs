@@ -141,6 +141,7 @@ use crate::engine::interaction::{
 };
 use crate::engine::live::{LiveArena, LiveId, LiveObject};
 use crate::engine::monster::{GROUND_PROBE_DEPTH, MonsterBrain, MonsterSetup};
+use crate::engine::perception::{Prey, SenseTurns};
 use crate::engine::player_health::HealthEvent;
 use crate::engine::realm::{self, Realm, RealmAnchor, TICK_TIME_MULT};
 use crate::engine::synthetic_locomotion::{self, SyntheticPatrol};
@@ -445,6 +446,11 @@ pub struct FrameState {
     anchors: BTreeMap<LiveId, RealmAnchor>,
     /// Live monsters' AI states (`docs/notes/monster-params.md`).
     monsters: BTreeMap<LiveId, MonsterBrain>,
+    /// Whose turn it is to refresh its senses, and the monster that took it.
+    sense_turns: SenseTurns,
+    sense_turn: Option<LiveId>,
+    /// The point of the player's model the monsters' line of sight aims at.
+    player_sight_point: [i32; 3],
     /// Player-driven open/closed state, closed-door collision and the activation
     /// log. See [`crate::engine::interaction`].
     interaction: InteractionLayer,
@@ -499,6 +505,9 @@ impl FrameState {
             patrols: BTreeMap::new(),
             anchors: BTreeMap::new(),
             monsters: BTreeMap::new(),
+            sense_turns: SenseTurns::default(),
+            sense_turn: None,
+            player_sight_point: [0; 3],
             interaction: InteractionLayer::new(true),
             spawn_queue: Vec::new(),
             despawn_queue: Vec::new(),
@@ -648,6 +657,8 @@ impl FrameState {
         self.patrols.clear();
         self.anchors.clear();
         self.monsters.clear();
+        self.sense_turns = SenseTurns::default();
+        self.sense_turn = None;
         self.interaction.enter_unit();
         self.spawn_queue.clear();
         self.despawn_queue.clear();
@@ -994,6 +1005,52 @@ impl FrameState {
             anchor: RealmAnchor::new(position, spectral_offset),
             monster,
         });
+    }
+
+    /// The model-space point of the player that monsters try to see.
+    pub fn set_player_sight_point(&mut self, point: [i32; 3]) {
+        self.player_sight_point = point;
+    }
+
+    /// One tick of the monsters: the monster whose turn came up last tick
+    /// refreshes its senses, then every monster of the player's plane runs its
+    /// state (`docs/notes/monster-perception.md`).
+    ///
+    /// Time stands still for the monsters of the other plane, so they are
+    /// skipped.
+    fn tick_monsters(&mut self) {
+        let Some(player) = self.player.and_then(|id| self.live.get(id).ok()) else {
+            return;
+        };
+        let position = player.position;
+        let still = self.player_grounded && !self.player_moving && self.player_jump.is_none();
+        let prey = Prey {
+            position,
+            sight_point: [0, 1, 2].map(|axis| position[axis] + self.player_sight_point[axis]),
+            silent: self.player_crouching || still,
+        };
+        let spectral = self.realm.player_plane() == crate::engine::realm::Plane::Spectral;
+        let zone = self.world.level.unit_id;
+        let awake: Vec<LiveId> = self
+            .monsters
+            .iter()
+            .filter(|(_, brain)| brain.setup.spectral == spectral)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in &awake {
+            let (Some(brain), Ok(object)) = (self.monsters.get_mut(id), self.live.get(*id)) else {
+                continue;
+            };
+            if self.sense_turn == Some(*id) {
+                brain.refresh_senses(object.position, &prey, &self.world.collision);
+            }
+        }
+        self.sense_turn = self.sense_turns.next(&awake);
+        for id in &awake {
+            if let (Some(brain), Ok(object)) = (self.monsters.get_mut(id), self.live.get(*id)) {
+                brain.think(object.position, prey.position, zone);
+            }
+        }
     }
 
     /// The live monsters' AI states, in id order.
@@ -1611,6 +1668,7 @@ impl FrameState {
                 hook(&mut self.world, &mut self.live, id, tick, &targeted);
             }
         }
+        self.tick_monsters();
     }
 
     /// Stage 13 - area/trigger query pass and the defined event delivery stage.
@@ -1874,6 +1932,7 @@ mod tests {
             room_offset: 0,
             count: 1,
             array_offset: 0,
+            unit_id: None,
             objects: vec![record("raziel", [0, 0, 0])],
         };
         World::from_report("test".to_string(), 1, &report)
@@ -1887,6 +1946,7 @@ mod tests {
                 room_offset: 0,
                 count: 0,
                 array_offset: 0,
+                unit_id: None,
                 objects: Vec::new(),
             },
         )
@@ -1985,6 +2045,7 @@ mod tests {
             room_offset: 0,
             count: 1,
             array_offset: 0,
+            unit_id: None,
             objects: vec![record("raziel", [0, 0, player_up])],
         };
         let mut world = World::from_report("test".to_string(), 1, &report);
@@ -2152,6 +2213,7 @@ mod tests {
                 room_offset: 0,
                 count: 1,
                 array_offset: 0,
+                unit_id: None,
                 objects: vec![record("monster_wallcr", [5, 0, 0])],
             },
         );
@@ -2599,6 +2661,7 @@ mod tests {
                 room_offset: 0,
                 count: 2,
                 array_offset: 0,
+                unit_id: None,
                 objects: vec![
                     record("raziel", [9000, -7000, 11510]),
                     record("monster_wallcr", [9600, -7000, 11510]),
@@ -2793,6 +2856,7 @@ mod tests {
             room_offset: 0,
             count: 1,
             array_offset: 0,
+            unit_id: None,
             objects: vec![record("raziel", [0, 0, 0])],
         };
         let mut world = World::from_report("test".to_string(), 1, &report);
@@ -2982,6 +3046,7 @@ mod tests {
             room_offset: 0,
             count: 2,
             array_offset: 0,
+            unit_id: None,
             objects: vec![record("raziel", [0, 0, 0]), record("portal", portal)],
         };
         let mut world = World::from_report(unit.to_string(), 1, &report);
@@ -3004,6 +3069,27 @@ mod tests {
         tick(&mut frame, 0);
         let states: Vec<(i32, i32)> = frame.monsters().map(|(_, brain)| (brain.state(), brain.previous())).collect();
         assert_eq!(states, vec![(2, NO_STATE), (4, NO_STATE), (2, NO_STATE)], "ground, air, soul kind");
+    }
+
+    #[test]
+    fn only_monsters_of_the_players_plane_notice_the_player() {
+        use crate::engine::monster::MonsterSetup;
+        use crate::monster_data::{MonsterAttributes, tests::synthetic_monster};
+        let model = |spectral| {
+            MonsterAttributes::parse(&synthetic_monster(0, &[(640, 240, 2, 11, spectral)])).unwrap()
+        };
+        let mut frame = FrameState::new(world_with_floor(0, 0));
+        for spectral in [false, true] {
+            let setup = MonsterSetup::new(&model(spectral), &[]).unwrap();
+            // Facing -y, with the player straight ahead.
+            frame.queue_spawn_monster("ronin", None, [0, 50, 0], [0; 3], None, Some(setup));
+        }
+        for index in 0..6 {
+            tick(&mut frame, index);
+        }
+        let states: Vec<(i32, bool)> =
+            frame.monsters().map(|(_, brain)| (brain.state(), brain.sensed().is_some())).collect();
+        assert_eq!(states, vec![(24, true), (2, false)], "material player, material then spectral monster");
     }
 
     #[test]
@@ -3220,6 +3306,7 @@ mod tests {
             room_offset: 0,
             count: 1,
             array_offset: 0,
+            unit_id: None,
             objects: vec![record("raziel", [0, 0, 0])],
         };
         let mut world = World::from_report("test".to_string(), 1, &report);
