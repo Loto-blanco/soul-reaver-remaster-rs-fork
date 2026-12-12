@@ -253,6 +253,8 @@ pub struct CollisionMesh {
     down_facing: usize,
     grid: BTreeMap<(i32, i32), Vec<u32>>,
     skipped_faces: usize,
+    /// Every face with an area, whatever its slope: what blocks a line of sight.
+    sight: Vec<[[i32; 3]; 3]>,
     /// Outer geometry fence, or `None` when the mesh was built without faces.
     bounds: Option<Bounds>,
 }
@@ -270,6 +272,7 @@ impl CollisionMesh {
         let mut up_facing = 0usize;
         let mut down_facing = 0usize;
         let mut skipped_faces = 0usize;
+        let mut sight = Vec::new();
         for face in faces {
             let (Some(a), Some(b), Some(c)) = (
                 vertices.get(face[0] as usize),
@@ -279,6 +282,9 @@ impl CollisionMesh {
                 skipped_faces += 1;
                 continue;
             };
+            if face_normal(*a, *b, *c) != [0; 3] {
+                sight.push([*a, *b, *c]);
+            }
             match classify_face(*a, *b, *c) {
                 FaceClass::Wall => {
                     let horizontal = [
@@ -364,6 +370,7 @@ impl CollisionMesh {
             down_facing,
             grid,
             skipped_faces,
+            sight,
             bounds: any_vertex.then_some(Bounds { min, max }),
         }
     }
@@ -440,6 +447,7 @@ impl CollisionMesh {
             }
         }
         CollisionMesh {
+            sight: self.sight.iter().chain(&other.sight).copied().collect(),
             walls,
             surfaces: self.surfaces.clone(),
             up_facing: self.up_facing,
@@ -482,6 +490,19 @@ impl CollisionMesh {
             BodySpan::at(from[UP]),
         )
         .is_some()
+    }
+
+    /// Whether no face lies between two points. Touching a face only at either
+    /// end does not block. The result does not depend on the face order.
+    pub fn line_clear(&self, from: [i32; 3], to: [i32; 3]) -> bool {
+        let min = [0, 1, 2].map(|axis| from[axis].min(to[axis]));
+        let max = [0, 1, 2].map(|axis| from[axis].max(to[axis]));
+        !self.sight.iter().any(|triangle| {
+            (0..3).all(|axis| {
+                triangle.iter().any(|vertex| vertex[axis] <= max[axis])
+                    && triangle.iter().any(|vertex| vertex[axis] >= min[axis])
+            }) && crosses(from, to, triangle)
+        })
     }
 
     /// Deterministic broad phase: wall indices whose projected bounding box can
@@ -996,6 +1017,22 @@ fn cell_of(value: i32) -> i32 {
 }
 
 /// Geometric face normal (not normalized), `ab x ac`, in integer units.
+/// Whether the open segment crosses a triangle, in exact integer arithmetic.
+fn crosses(from: [i32; 3], to: [i32; 3], triangle: &[[i32; 3]; 3]) -> bool {
+    // Six times the signed volume of the tetrahedron (a, b, c, d).
+    let volume = |a: [i32; 3], b: [i32; 3], c: [i32; 3], d: [i32; 3]| -> i128 {
+        let normal = face_normal(a, b, c);
+        (0..3).map(|i| i128::from(normal[i]) * (i128::from(d[i]) - i128::from(a[i]))).sum()
+    };
+    let [a, b, c] = *triangle;
+    let (start, end) = (volume(a, b, c, from), volume(a, b, c, to));
+    if start == 0 || end == 0 || (start > 0) == (end > 0) {
+        return false;
+    }
+    let sides = [volume(from, to, a, b), volume(from, to, b, c), volume(from, to, c, a)];
+    sides.iter().all(|&side| side >= 0) || sides.iter().all(|&side| side <= 0)
+}
+
 fn face_normal(a: [i32; 3], b: [i32; 3], c: [i32; 3]) -> [i64; 3] {
     let ab = [
         i64::from(b[0]) - i64::from(a[0]),

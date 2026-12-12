@@ -279,6 +279,5 @@ because shipped `sluagh` sit up to about 50 units under their floor.
 The `stone2` exception is a `skinner` 464 units above its floor.
 
 **Not yet:**
-- the state entries and processes;
-- the per-frame monster process;
+- most state entries and processes (done: `monster-perception.md` §7);
 - monster state in the determinism hash.

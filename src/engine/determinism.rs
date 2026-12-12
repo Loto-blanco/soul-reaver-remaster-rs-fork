@@ -1030,6 +1030,7 @@ mod tests {
             room_offset: 0,
             count: 1,
             array_offset: 0,
+            unit_id: None,
             objects: vec![frame_record("raziel", [0, 0, 0])],
         };
         World::from_report("test".to_string(), 1, &report)
