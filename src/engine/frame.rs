@@ -388,6 +388,36 @@ impl fmt::Display for FrameError {
 
 impl std::error::Error for FrameError {}
 
+/// A monster never gets closer to the player than this by its own step. The
+/// original keeps the bodies apart with their collision spheres.
+const MONSTER_BODY_GAP: i64 = 150;
+/// The height change a monster's step follows.
+const MONSTER_STEP_HEIGHT: i32 = 128;
+
+/// Move a monster by its clip's step: stopped by walls, by the player's body
+/// and at the edge of the floor.
+fn monster_step(walls: &CollisionMesh, from: [i32; 3], step: [i32; 2], player: [i32; 3]) -> [i32; 3] {
+    let mut delta = [0; 3];
+    delta[HORIZONTAL_A] = step[0];
+    delta[HORIZONTAL_B] = step[1];
+    let mut to = walls.sweep(from, delta, PLAYER_RADIUS_UNITS);
+    let gap = |point: [i32; 3]| {
+        let part = |axis: usize| i64::from(point[axis]) - i64::from(player[axis]);
+        crate::engine::player_health::approx_distance(part(HORIZONTAL_A), part(HORIZONTAL_B))
+    };
+    if gap(to) < MONSTER_BODY_GAP && gap(to) < gap(from) {
+        return from;
+    }
+    if walls.has_ground() {
+        let top = to[UP].saturating_add(MONSTER_STEP_HEIGHT);
+        match walls.ground_height(to[HORIZONTAL_A], to[HORIZONTAL_B], top) {
+            Some(ground) if ground >= from[UP].saturating_sub(MONSTER_STEP_HEIGHT) => to[UP] = ground,
+            _ => return from,
+        }
+    }
+    to
+}
+
 /// Milestone simulation state: authored world, live objects, tracker, clock and
 /// the input edge queue.
 ///
@@ -1047,8 +1077,12 @@ impl FrameState {
         }
         self.sense_turn = self.sense_turns.next(&awake);
         for id in &awake {
-            if let (Some(brain), Ok(object)) = (self.monsters.get_mut(id), self.live.get(*id)) {
-                brain.think(object.position, prey.position, zone);
+            let (Some(brain), Ok(object)) = (self.monsters.get_mut(id), self.live.get_mut(*id)) else {
+                continue;
+            };
+            let act = brain.think(object.position, &prey, zone);
+            if act.step != [0; 2] {
+                object.position = monster_step(&self.world.collision, object.position, act.step, prey.position);
             }
         }
     }
@@ -1739,6 +1773,10 @@ impl FrameState {
                 }
                 Err(_) => continue,
             };
+            // A monster that fights moves by its own clips.
+            if self.monsters.get(&id).is_some_and(MonsterBrain::engaged) {
+                continue;
+            }
             let patrol = match self.patrols.get_mut(&id) {
                 Some(patrol) => patrol,
                 None => {
@@ -1827,7 +1865,7 @@ impl FrameState {
             }
             if let Some(setup) = spawn.monster {
                 let on_ground = self.monster_on_ground(position, &setup);
-                let mut brain = MonsterBrain::new(setup);
+                let mut brain = MonsterBrain::new(setup).place(position);
                 brain.create(on_ground);
                 self.monsters.insert(id, brain);
             }

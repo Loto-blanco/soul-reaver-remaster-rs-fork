@@ -107,14 +107,49 @@ Lunges agree with the records: `wallcr` attack 2 is thrown from 1000 and travels
 run clips, or with the play speed of their animation records. There is no speed
 field to edit.
 
-## 5. In the engine
+## 5. State 1: the chase (CONFIRMED)
+
+In this order:
+1. Its own unit is not allowed: it goes back to the last allowed place.
+2. Behaviour 7 and farther than distance B from where it was placed: it goes
+   back there, then to state 2.
+3. No enemy: state 2.
+4. A projectile is possible: state 28.
+5. The enemy's unit is not allowed, or behaviour 7 and the enemy is farther than
+   distance B from the monster's home: state 2.
+6. Otherwise it goes to the enemy, around obstacles with a path of planner
+   nodes. Closer than reach - 200 it enters state 13.
+
+It runs (action 3), or walks (action 2) when one more pass of the walk clip
+reaches the goal. It turns at that gait's rate, or twice as fast when
+`(speed << 12) / rate > distance * 3`.
+
+**State 25** plays action `0x1D` once and ends with it. With allies around it
+plays `0x2A` and calls them.
+
+**State 13** goes back to state 1 at the reach or beyond (to 5 with
+behaviour 9).
+
+## 6. In the engine
 
 - `monster_moves`: attacks, combat blocks and clips, read when a model loads.
   The clips come from `OBJECT/<NAME>.SRA` beside the archive; without the file
   the monster has no clip data.
 - `--actor-census` prints them per model.
+- `monster_fight`: the clip that moves the body, and the chase.
+- `FrameState::tick_monsters` moves the body: walls stop it, the floor carries
+  it within 128 units per step, and it does not walk off an edge.
+- A monster in states 1, 13, 24 or 25 no longer follows the synthetic patrol.
 
-## 6. UNKNOWN
+**Differences from the original:**
+- It runs in a straight line. The planner's path around obstacles is not
+  modelled.
+- The bodies are kept 150 units apart, instead of by their collision spheres.
+- The way back into an allowed unit is not modelled: it waits.
+- It does not call its allies.
+- The soul lists no clip for its actions, so its state 25 still does not end.
+
+## 7. UNKNOWN
 
 - Attack `+0x04` and `+0x06`; chance entry 8.
 - Which grab messages set chance entries 6 and 7.
