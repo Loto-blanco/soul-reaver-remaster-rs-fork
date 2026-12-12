@@ -3,10 +3,12 @@
 //! initialiser's order (`docs/notes/monster-params.md` §2 and §7).
 
 use crate::engine::collision::CollisionMesh;
+use crate::engine::monster_fight::{Fight, MonsterAct};
 use crate::engine::perception::{self, PLAYER_TYPE, Prey, Sensed};
 use crate::engine::player_physics::{TIME_MULT_PER_TICK, approach};
 use crate::level::InstanceParam;
 use crate::monster_data::{MonsterAttributes, MonsterVariant};
+use crate::monster_moves::MonsterMoves;
 
 /// The default horizontal vision cone: `0x800` (180 degrees).
 pub const DEFAULT_CONE_HORIZONTAL: i16 = 0x800;
@@ -49,6 +51,8 @@ pub struct MonsterSetup {
     pub eye: [i32; 3],
     /// The authored facing (the placed record's rotation about z).
     pub facing: i64,
+    /// The model's attacks and clips.
+    pub moves: Option<std::sync::Arc<MonsterMoves>>,
 }
 
 /// `arg × 4096 / 360` truncated toward zero, as the initialiser converts
@@ -112,6 +116,7 @@ impl MonsterSetup {
             model_flags: attributes.flags,
             eye: attributes.eye,
             facing: 0,
+            moves: attributes.moves.clone(),
         };
         // Pass 3: the held commands. Distances and the radius apply only
         // when non-zero.
@@ -206,6 +211,9 @@ pub struct MonsterBrain {
     clock: u64,
     /// State 24 ends when the clock passes this.
     alert_until: u64,
+    /// Where it was placed: behaviour 7 stays near it.
+    home: [i32; 3],
+    pub(super) fight: Fight,
 }
 
 impl MonsterBrain {
@@ -222,7 +230,24 @@ impl MonsterBrain {
             sensed: None,
             clock: 0,
             alert_until: 0,
+            home: [0; 3],
+            fight: Fight::default(),
         }
+    }
+
+    /// Set where it was placed.
+    pub fn place(mut self, home: [i32; 3]) -> Self {
+        self.home = home;
+        self
+    }
+
+    pub fn home(&self) -> [i32; 3] {
+        self.home
+    }
+
+    /// Whether its state moves it on its own.
+    pub fn engaged(&self) -> bool {
+        matches!(self.state, 1 | 13 | 24 | 25)
     }
 
     /// The creation step: the ground probe sets the "on ground" flag, the
@@ -265,9 +290,17 @@ impl MonsterBrain {
         self.entry_pending = true;
     }
 
-    /// Run the pending entry. Only state 24's timer is modelled.
+    /// Run the pending entry of a modelled state.
     pub fn run_pending_entry(&mut self) {
-        if std::mem::take(&mut self.entry_pending) && self.state == 24 {
+        if !std::mem::take(&mut self.entry_pending) {
+            return;
+        }
+        match self.state {
+            25 => self.play_alert(),
+            13 => {}
+            _ => self.stand(),
+        }
+        if self.state == 24 {
             let alert = u64::try_from(self.setup.variant.alert_ms).unwrap_or(0);
             self.alert_until = self.clock + alert * TICKS_PER_SECOND / 1000;
         }
@@ -326,8 +359,11 @@ impl MonsterBrain {
     /// (`docs/notes/monster-perception.md` §4): report a newly noticed enemy,
     /// run the state, then the entry of a state it switched to.
     /// `zone` is the id of the unit both the monster and the player are in.
-    pub fn think(&mut self, position: [i32; 3], target: [i32; 3], zone: Option<i16>) {
+    /// Returns the step its clip takes.
+    pub fn think(&mut self, position: [i32; 3], prey: &Prey, zone: Option<i16>) -> MonsterAct {
         self.clock += 1;
+        let target = prey.position;
+        let act = MonsterAct { step: self.advance_clip() };
         let enemy = if self.is_enemy() { self.sensed } else { None };
         let notice = enemy.filter(|record| record.fresh).map(|record| {
             match self.setup.variant.notice_range {
@@ -363,24 +399,36 @@ impl MonsterBrain {
                 }
             }
             24 | 25 => {
-                if self.state == 24 && self.clock > self.alert_until {
+                let over = if self.state == 24 { self.clock > self.alert_until } else { self.alert_played() };
+                if over {
                     self.switch(if self.setup.behaviour == 8 { 20 } else { 13 });
                 }
                 if enemy.is_some() {
                     self.turn_toward(position, target);
                 }
             }
-            // State 13 gives up when the enemy is forgotten; the rest of it is
-            // not modelled.
+            1 => self.chase(position, prey, enemy, allowed),
             13 if enemy.is_none() => self.switch(2),
+            13 if !allowed => self.switch(1),
+            13 => {
+                if let Some(record) = enemy {
+                    self.decide(position, prey, record);
+                }
+            }
             _ => {}
         }
         self.run_pending_entry();
+        act
     }
 
     /// Turn toward a point at the variant's rate.
-    fn turn_toward(&mut self, position: [i32; 3], target: [i32; 3]) {
-        let step = (i64::from(self.setup.variant.turn_rate) * TIME_MULT_PER_TICK) >> 12;
+    pub(super) fn turn_toward(&mut self, position: [i32; 3], target: [i32; 3]) {
+        self.turn_at(position, target, i64::from(self.setup.variant.turn_rate));
+    }
+
+    /// Turn toward a point at a rate per 1/30 s.
+    pub(super) fn turn_at(&mut self, position: [i32; 3], target: [i32; 3], rate: i64) {
+        let step = (rate * TIME_MULT_PER_TICK) >> 12;
         self.facing = approach(self.facing, perception::facing_toward(position, target), step);
     }
 }
@@ -473,7 +521,7 @@ mod tests {
     /// One tick with the sense turn.
     fn step(brain: &mut MonsterBrain, prey: Prey) {
         brain.refresh_senses([0; 3], &prey, &CollisionMesh::default());
-        brain.think([0; 3], prey.position, Some(385));
+        brain.think([0; 3], &prey, Some(385));
     }
 
     fn prey(x: i32, y: i32, silent: bool) -> Prey {

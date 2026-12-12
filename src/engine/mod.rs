@@ -29,6 +29,7 @@ pub mod determinism;
 pub mod events;
 #[allow(dead_code)]
 pub mod monster;
+pub mod monster_fight;
 /// How monsters notice the player: senses, turns and line of sight.
 pub mod perception;
 #[allow(dead_code)]

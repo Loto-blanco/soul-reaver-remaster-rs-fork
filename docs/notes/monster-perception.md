@@ -102,8 +102,8 @@ runs. State 2 answers it after the steps above, so it wins over them:
 State 24 lasts the alert time; state 25 lasts one clip. Both go to state 13, or
 to 20 with behaviour 8.
 
-**State 13** returns to 2 when there is no enemy. Its attack decisions are the
-next slice.
+**State 13** returns to 2 when there is no enemy. The rest of it, and the chase,
+are in `monster-combat.md`.
 
 ## 5. The zone id is the unit id (CONFIRMED)
 
@@ -139,8 +139,7 @@ same outcome for turning and timers.
   only its facing. The original reads the animated bones.
 - The line of sight tests room faces only, not doors or objects.
 - The silent states known to the engine are standing still and crouching.
-- State 25 does not end: that needs the monster's clip lengths.
-- States other than 2, 24, 25 and the fallback of 13 do nothing yet.
+- States other than 1, 2, 13, 24 and 25 do nothing yet (`monster-combat.md`).
 - Monster state is still not part of the determinism hash.
 
 **Measured** (10 s standing at the start):

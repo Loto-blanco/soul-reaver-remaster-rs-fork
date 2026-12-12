@@ -93,6 +93,14 @@ fn to_local(vector: [i64; 3], yaw: i64) -> [i64; 3] {
     [(x * cos + y * sin) >> 12, (y * cos - x * sin) >> 12, z]
 }
 
+/// A model-space vector of a body facing `yaw`, in the world, in 1/4096 units.
+pub fn turned(local: [i32; 3], yaw: i64) -> [i64; 2] {
+    let angle = yaw as f64 / 4096.0 * std::f64::consts::TAU;
+    let (sin, cos) = ((angle.sin() * 4096.0).round() as i64, (angle.cos() * 4096.0).round() as i64);
+    let (x, y) = (i64::from(local[0]), i64::from(local[1]));
+    [x * cos - y * sin, y * cos + x * sin]
+}
+
 /// A model-space point of a body at `position` facing `yaw`, in the world.
 pub fn body_point(position: [i32; 3], local: [i32; 3], yaw: i64) -> [i32; 3] {
     // Rotating by the opposite angle undoes `to_local`.
