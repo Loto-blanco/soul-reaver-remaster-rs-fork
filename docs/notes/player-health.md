@@ -149,7 +149,7 @@ the effects.
 - `Health::hit`, `Health::tick`, which returns `HealthEvent::Dying` or
   `HealthEvent::Died`, and `FrameState::hit_player`.
 - The dying clip is reported by `FrameState::player_clip`.
-- Nothing hits Raziel yet; enemy attacks are the next slices.
+- Monsters hit him (`monster-combat.md` §7).
 
 ## 4. Units named `under*` (CONFIRMED)
 
