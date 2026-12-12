@@ -17,6 +17,11 @@
 !tools/**/*.py
 !tools/**/*.java
 
+# Our own changes to levels (docs/level-editor.md): text that names objects,
+# links and pages. The levels themselves stay in the installation.
+!experiences/**/*.txt
+!experiences/**/*.level
+
 # The measured clip-label store is our own data, not a game asset: it holds
 # only clip indices and `.SRA` file names. It is versioned so a lost home
 # directory cannot lose every measurement. See docs/notes/clip-label-store.md.

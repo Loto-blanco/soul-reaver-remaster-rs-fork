@@ -298,6 +298,9 @@ pub struct PlayOptions {
     ///
     /// Each live actor name resolves its own `<UPPERNAME>.SRA` case-insensitively.
     pub sra_dir: Option<PathBuf>,
+    /// The experience to play (`--experience <NAME or DIR>`); `None` is the
+    /// game as released.
+    pub experience: Option<std::sync::Arc<crate::level_edit::Experience>>,
     /// Persistent per-file label store (`--labels-store <FILE>`).
     ///
     /// Lookup order is documented on [`PlayOptions::labels_store_sources`]:
@@ -526,6 +529,7 @@ impl PlayOptions {
             camera: CameraMode::Fly,
             sra: None,
             sra_dir: None,
+            experience: None,
             labels_store: None,
             anim_fps: ANIMATION_FPS,
             anim_once: false,
@@ -581,6 +585,10 @@ impl PlayOptions {
                 }
                 "--sra" => {
                     options.sra = Some(PathBuf::from(value(args, index, "--sra")?));
+                }
+                "--experience" => {
+                    let loaded = crate::level_edit::Experience::open(value(args, index, "--experience")?);
+                    options.experience = Some(std::sync::Arc::new(loaded.map_err(PlayError::Experience)?));
                 }
                 "--sra-dir" => {
                     options.sra_dir = Some(PathBuf::from(value(args, index, "--sra-dir")?));
@@ -827,6 +835,7 @@ fn clip_value(
 /// Typed `--play` failures. `main` prints each one and exits 1.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlayError {
+    Experience(String),
     UnknownOption(String),
     MissingValue(&'static str),
     MissingArchive,
@@ -864,6 +873,7 @@ impl fmt::Display for PlayError {
         match self {
             Self::UnknownOption(option) => write!(f, "unknown option '{option}' for --play"),
             Self::MissingValue(option) => write!(f, "option '{option}' needs a value"),
+            Self::Experience(error) => write!(f, "the experience does not load: {error}"),
             Self::MissingArchive => write!(f, "--play requires --bigfile <BIGFILE.DAT>"),
             Self::UnitAndGroup => write!(
                 f,
@@ -1062,7 +1072,7 @@ pub fn run(options: &PlayOptions) -> Result<(), RunError> {
 
     let world = match &options.group {
         Some(prefix) => World::load_group(&options.bigfile, prefix),
-        None => World::load(&options.bigfile, &options.unit),
+        None => World::load_with(&options.bigfile, &options.unit, options.experience.clone()),
     }
     .map_err(RunError::World)?;
     let textures = if windowless {
@@ -1403,7 +1413,8 @@ pub fn swap_unit(
     reason: WarpReason,
 ) -> Result<WarpOutcome, RunError> {
     let from = frame.world().level.name.clone();
-    let world = match World::load(bigfile, target) {
+    let experience = frame.world().level.experience.clone();
+    let world = match World::load_with(bigfile, target, experience) {
         Ok(world) => world,
         Err(WorldError::UnitNotFound { name }) => {
             return Err(RunError::WarpUnitNotFound {

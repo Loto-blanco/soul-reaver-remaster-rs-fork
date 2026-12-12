@@ -153,6 +153,8 @@ fn error_tag(error: &PlayError) -> u8 {
         // Interaction options: appended, never renumbered.
         PlayError::InvalidInteractAt(_) => 25,
         PlayError::InteractAtRequiresHeadless => 26,
+        // Experiences: appended, never renumbered.
+        PlayError::Experience(_) => 27,
     }
 }
 

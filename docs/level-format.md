@@ -298,8 +298,10 @@ Evidence: `docs/notes/level-transitions.md`,
 
 - The link table sits between header slots `0x34` and `0x35`. Its records are
   40 bytes:
-  - five `i32` (a "prelude" `1, id, 18, id, value`, where `id` is the
-    connection id shared with the partner unit's link);
+  - five `i32` (a "prelude" `1, own, 18, own, unit`: `own` is this end's
+    connection number, which the partner's link names after the comma, and
+    `unit` is the **target unit's own id** (header slot `0x3E`; 875 of 875
+    released links agree);
   - a 12-byte name `"<target unit>,<number>"`;
   - two `u32` (UNKNOWN; copy them).
 - An ordinary portal's destination is the **target name string** in the link

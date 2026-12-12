@@ -303,6 +303,8 @@ pub enum LevelError {
     EntryIndexOutOfRange { index: usize, entries: usize },
     EntryOutsideFile { detail: String },
     EntryNotPcm { detail: String },
+    /// A change of an experience does not fit the unit.
+    BadEdit { detail: String },
     ArchiveWithoutEntry,
     EntryWithoutArchive,
     GroupEmptyPrefix,
@@ -325,6 +327,7 @@ impl LevelError {
             | LevelError::EntryIndexOutOfRange { .. }
             | LevelError::EntryOutsideFile { .. }
             | LevelError::EntryNotPcm { .. }
+            | LevelError::BadEdit { .. }
             | LevelError::ArchiveWithoutEntry
             | LevelError::EntryWithoutArchive
             | LevelError::GroupEmptyPrefix
@@ -393,6 +396,9 @@ impl fmt::Display for LevelError {
             }
             LevelError::EntryOutsideFile { detail } => {
                 return write!(f, "entry slice lies outside the archive file: {detail}");
+            }
+            LevelError::BadEdit { detail } => {
+                return write!(f, "the level changes do not fit: {detail}");
             }
             LevelError::EntryNotPcm { detail } => {
                 return write!(f, "entry does not parse as a .PCM: {detail}");
@@ -1221,17 +1227,10 @@ pub fn read_entry_objects(
     Ok(vec![(unit.name, report)])
 }
 
-/// Read one archive entry **once** and return the object array together with
-/// the integer room triangles for the collision mesh.
-///
-/// The entry bytes are read and parsed as a `.PCM` once; the arrays are then
-/// decoded by the existing `object_report` and `room_triangles` helpers. Callers
-/// that need both never read or parse the entry a second time.
-pub fn read_entry_world(
-    path: &Path,
-    index: usize,
-) -> Result<(String, ObjectReport, RoomTriangles, RoomMorph), LevelError> {
-    let (unit, bytes) = entry_unit(path, index)?;
+/// The object array of a unit's bytes together with the integer room triangles
+/// for the collision mesh and the morph, from one parse.
+pub fn unit_world(bytes: &[u8]) -> Result<(String, ObjectReport, RoomTriangles, RoomMorph), LevelError> {
+    let unit = parse_pcm_bytes(bytes)?;
     let data = &bytes[unit.structure.data_base..];
     let objects = object_report(data)?;
     let triangles = room_triangles(data)?;
@@ -1328,6 +1327,22 @@ pub fn read_group_world(
 /// Parse one archive entry with the same in-memory reader as a loose `.PCM`.
 /// One archive entry as a unit. A loose `.PCM` given as `path` is the whole
 /// unit, and `index` is then ignored.
+/// The bytes of a loose `.PCM` or of one archive entry.
+pub fn unit_bytes(path: &Path, index: usize) -> Result<Vec<u8>, LevelError> {
+    if is_pcm(path) { std::fs::read(path).map_err(|_| LevelError::Io) } else { entry_bytes(path, index) }
+}
+
+/// The room mesh of a unit's bytes: textured, or flat when it has no textures.
+pub fn unit_room_mesh(bytes: Vec<u8>) -> Result<RoomMesh, LevelError> {
+    let unit = parse_pcm_bytes(&bytes)?;
+    match textured_scene(vec![(unit, bytes.clone())], None, false, None) {
+        Err(LevelError::RoomTexturesMissing) => {
+            Ok(room_mesh_of(parse_pcm_bytes(&bytes)?, &bytes, false, None)?.1)
+        }
+        mesh => Ok(mesh?.1),
+    }
+}
+
 fn entry_unit(path: &Path, index: usize) -> Result<(LevelUnit, Vec<u8>), LevelError> {
     if is_pcm(path) {
         let bytes = std::fs::read(path).map_err(|_| LevelError::Io)?;
@@ -1886,19 +1901,22 @@ fn link_record_at(data: &[u8], at: usize) -> Option<TableLink> {
 /// record-shaped entry wins; an invalid name or prelude then ends the walk
 /// without error.
 fn link_table(data: &[u8]) -> Vec<TableLink> {
-    let Some(relative) = read_u32(data, 4 * SLOT_LINK_TABLE) else {
-        return Vec::new();
-    };
-    if relative == 0 {
-        return Vec::new();
+    link_records(data).1
+}
+
+/// The first record's place and the records.
+fn link_records(data: &[u8]) -> (usize, Vec<TableLink>) {
+    let start = read_u32(data, 4 * SLOT_LINK_TABLE).unwrap_or(0) as usize;
+    if start == 0 {
+        return (0, Vec::new());
     }
-    let start = relative as usize;
     let end = read_u32(data, 4 * SLOT_LINK_END).map_or(data.len(), |value| value as usize);
     let limit = if end > start && end <= data.len() { end } else { data.len() };
     let mut at = start;
     while at + LINK_RECORD_STRIDE <= limit && link_record_at(data, at).is_none() {
         at += 4;
     }
+    let first = at;
     let mut links = Vec::new();
     while at + LINK_RECORD_STRIDE <= limit {
         let Some(link) = link_record_at(data, at) else {
@@ -1907,7 +1925,13 @@ fn link_table(data: &[u8]) -> Vec<TableLink> {
         links.push(link);
         at += LINK_RECORD_STRIDE;
     }
-    links
+    (first, links)
+}
+
+/// Where the link records end, in the level data.
+pub fn link_records_end(data: &[u8]) -> Option<usize> {
+    let (start, links) = link_records(data);
+    (!links.is_empty()).then(|| start + links.len() * LINK_RECORD_STRIDE)
 }
 
 /// `<identifier>,<digits>` in one 12-byte field: a leading ASCII letter, then
@@ -3022,7 +3046,7 @@ mod tests {
         std::fs::write(&path, archive(&[named_geometry_pcm("under1", &vertices, &faces)]))
             .expect("synthetic archive must be writable");
 
-        let (name, report, triangles, morph) = read_entry_world(&path, 0).expect("must read");
+        let (name, report, triangles, morph) = unit_world(&unit_bytes(&path, 0).expect("must read")).expect("must decode");
         assert_eq!(name, "under1");
         assert!(morph.vertices.is_empty(), "the synthetic unit authors no morph list");
         assert_eq!(report.count, 0, "the synthetic unit places no objects");
