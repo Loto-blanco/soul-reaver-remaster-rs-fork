@@ -64,8 +64,6 @@ mod clip_metrics;
 #[allow(dead_code)]
 mod launcher_cli;
 mod dds;
-// Its window comes next; the tests use it until then.
-#[allow(dead_code)]
 mod editor;
 mod engine;
 mod gallery;
@@ -222,6 +220,9 @@ fn dispatch(args: &[String]) -> ExitCode {
     }
     if args.first().is_some_and(|a| a == "--level-reach") {
         return run_level_reach(&args[1..]);
+    }
+    if args.first().is_some_and(|a| a == "--level-edit") {
+        return run_level_edit(&args[1..]);
     }
     if args.first().is_some_and(|a| a == "--level-check") {
         return run_level_check(&args[1..]);
@@ -2578,6 +2579,42 @@ fn run_level_reach(args: &[String]) -> ExitCode {
         Err(error) => {
             eprintln!("error: {error}");
             ExitCode::from(error.exit_code())
+        }
+    }
+}
+
+/// `--level-edit`: the level editor window (`docs/level-editor.md`).
+fn run_level_edit(args: &[String]) -> ExitCode {
+    let usage = "expected --level-edit --bigfile <DAT> [--textures <BIG>] [--experience <NAME|DIR>] [--unit <NAME>]";
+    let (mut dat, mut textures, mut experience, mut unit) = (None, None, "plus", None);
+    for pair in args.chunks(2) {
+        match pair {
+            [flag, value] if flag == "--bigfile" => dat = Some(Path::new(value)),
+            [flag, value] if flag == "--textures" => textures = Some(PathBuf::from(value)),
+            [flag, value] if flag == "--experience" => experience = value.as_str(),
+            [flag, value] if flag == "--unit" => unit = Some(value.clone()),
+            _ => {
+                eprintln!("error: {usage}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+    let Some(dat) = dat else {
+        eprintln!("error: {usage}");
+        return ExitCode::from(1);
+    };
+    let options = editor::Options {
+        dat: dat.to_path_buf(),
+        // The game ships its textures beside the archive.
+        textures: textures.unwrap_or_else(|| dat.with_file_name("TEXTURES.BIG")),
+        folder: level_edit::Experience::folder(experience),
+        unit,
+    };
+    match editor::window::run(options) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::from(1)
         }
     }
 }

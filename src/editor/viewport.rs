@@ -1,0 +1,197 @@
+//! The level in the middle of the window: looking around, choosing and moving.
+
+use egui::{Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
+
+use super::panels::{ACCENT, WARM};
+use super::pick::Ray;
+use super::view::{Hit, View};
+use super::{Drag, Editor};
+use crate::engine::perception::turned;
+
+/// An object is not dragged farther than this in one go: near the horizon a
+/// small step of the pointer would send it out of the level.
+const LONGEST_DRAG: f32 = 20_000.0;
+/// How long the arrow of the facing is, in world units.
+const ARROW: f32 = 500.0;
+
+impl Editor {
+    pub(super) fn viewport(&mut self, ui: &mut Ui) -> Rect {
+        let area = ui.available_rect_before_wrap();
+        let response = ui.allocate_rect(area, Sense::click_and_drag());
+        let Some(open) = &mut self.open else {
+            let text = if self.loading.is_some() { "Leyendo los niveles del juego..." } else { "Elige un nivel a la izquierda" };
+            ui.painter().text(area.center(), Align2::CENTER_CENTER, text, FontId::proportional(20.0), Color32::GRAY);
+            return area;
+        };
+        open.view.aspect = area.width().max(1.0) / area.height().max(1.0);
+
+        let to_view = |at: Pos2| [
+            (at.x - area.center().x) / area.width() * 2.0,
+            (area.center().y - at.y) / area.height() * 2.0,
+        ];
+        let on_object = |view: &View, at: Pos2| {
+            let ray = view.ray(to_view(at))?;
+            match view.hit(&ray)? {
+                (Hit::Object(object), distance) => Some((object, ray.at(distance))),
+                (Hit::Room, _) => None,
+            }
+        };
+
+        self.hovered = match response.hover_pos() {
+            Some(at) if self.drag.is_none() => on_object(&open.view, at).map(|(object, _)| object),
+            _ => None,
+        };
+        if response.clicked() {
+            self.selected = self.hovered;
+        }
+        let pressed = ui.input(|input| input.pointer.press_origin());
+        if response.drag_started_by(egui::PointerButton::Primary)
+            && let Some((object, grip)) = pressed.and_then(|at| on_object(&open.view, at))
+        {
+            let from = open.level.facts.objects.objects[object].position;
+            self.drag = Some(Drag { object, from, grip, moved: false });
+            self.selected = Some(object);
+        }
+        if !response.dragged() {
+            self.drag = None;
+        }
+
+        match &mut self.drag {
+            Some(drag) => {
+                let shift = ui.input(|input| input.modifiers.shift);
+                let ray = response.interact_pointer_pos().and_then(|at| open.view.ray(to_view(at)));
+                let target = ray.and_then(|ray| match shift {
+                    true => lifted(drag, &ray),
+                    false => slid(drag, &ray, &open.view, self.follow_floor),
+                });
+                if let Some(target) = target {
+                    let outcome = open.level.place(drag.object, target, drag.moved);
+                    drag.moved |= outcome.is_ok() && target != drag.from;
+                    self.report(outcome, "");
+                }
+            }
+            // Whatever does not move an object looks around.
+            None if response.dragged() => {
+                let delta = response.drag_delta();
+                open.view.camera.look(delta.x, delta.y);
+            }
+            None => {}
+        }
+
+        self.fly(ui, response.hovered());
+        self.draw_marks(ui, area);
+        area
+    }
+
+    /// The keys and the wheel move the camera.
+    fn fly(&mut self, ui: &Ui, hovered: bool) {
+        let Some(open) = &mut self.open else { return };
+        let ctx = ui.ctx();
+        let (wheel, seconds) = ctx.input(|input| (input.smooth_scroll_delta().y, input.stable_dt));
+        if hovered && wheel != 0.0 {
+            open.view.fly(wheel / 25.0, 0.0, 0.0, 0.1, false);
+        }
+        if ctx.egui_wants_keyboard_input() || ctx.input(|input| input.modifiers.command) {
+            return;
+        }
+        let [forward, strafe, rise] = ctx.input(|input| {
+            let axis = |more, less| f32::from(u8::from(input.key_down(more))) - f32::from(u8::from(input.key_down(less)));
+            [axis(Key::W, Key::S), axis(Key::D, Key::A), axis(Key::E, Key::Q)]
+        });
+        if [forward, strafe, rise] != [0.0; 3] {
+            let fast = ctx.input(|input| input.modifiers.shift);
+            open.view.fly(forward, strafe, rise, seconds, fast);
+            ctx.request_repaint();
+        }
+    }
+
+    /// The box and the facing of the chosen object, and the names.
+    fn draw_marks(&self, ui: &Ui, area: Rect) {
+        let Some(open) = &self.open else { return };
+        let painter = ui.painter_at(area);
+        let at = |point: [f32; 3]| {
+            let [x, y] = open.view.project(point)?;
+            Some(area.center() + vec2(x * area.width() / 2.0, -y * area.height() / 2.0))
+        };
+        let line = |from: [f32; 3], to: [f32; 3], stroke: Stroke| {
+            if let (Some(from), Some(to)) = (at(from), at(to)) {
+                painter.line_segment([from, to], stroke);
+            }
+        };
+        for (index, object) in open.level.facts.objects.objects.iter().enumerate() {
+            let (chosen, hovered) = (self.selected == Some(index), self.hovered == Some(index));
+            let Some(corners) = open.view.corners(index) else { continue };
+            if chosen || hovered {
+                let stroke = if chosen { Stroke::new(2.0, ACCENT) } else { Stroke::new(1.0, Color32::LIGHT_GRAY) };
+                for (from, bit) in (0..8usize).flat_map(|from| [1, 2, 4].map(|bit| (from, bit))) {
+                    if from & bit == 0 {
+                        line(corners[from], corners[from | bit], stroke);
+                    }
+                }
+            }
+            if chosen {
+                let base = object.position.map(f32::from);
+                let [x, y] = turned([0, -1, 0], object.rotation[2].into()).map(|part| part as f32 / 4096.0 * ARROW);
+                let tip = [base[0] + x, base[1] + y, base[2]];
+                let wing = |side: f32| [base[0] + x * 0.8 - y * side, base[1] + y * 0.8 + x * side, base[2]];
+                for (from, to) in [(base, tip), (wing(0.1), tip), (wing(-0.1), tip)] {
+                    line(from, to, Stroke::new(3.0, WARM));
+                }
+            }
+            if chosen || hovered || self.names {
+                let top = [(corners[0][0] + corners[7][0]) / 2.0, (corners[0][1] + corners[7][1]) / 2.0, corners[7][2]];
+                if let Some(Pos2 { x, y }) = at(top) {
+                    let color = if chosen { ACCENT } else { Color32::WHITE };
+                    let text = painter.layout_no_wrap(object.name.clone(), FontId::proportional(13.0), color);
+                    let place = Rect::from_min_size(pos2(x - text.size().x / 2.0, y - 22.0), text.size());
+                    painter.rect_filled(place.expand(3.0), 3.0, Color32::from_black_alpha(170));
+                    painter.galley(place.min, text, color);
+                }
+            }
+        }
+    }
+}
+
+/// Along the ground, as high over the floor as it was when asked.
+fn slid(drag: &Drag, ray: &Ray, view: &View, follow_floor: bool) -> Option<[i16; 3]> {
+    let point = ray.at(ray.height(drag.grip[2])?);
+    let (x, y) = (point[0] - drag.grip[0], point[1] - drag.grip[1]);
+    if x.abs().max(y.abs()) > LONGEST_DRAG {
+        return None;
+    }
+    let from = drag.from.map(i32::from);
+    let mut to = [from[0] + x.round() as i32, from[1] + y.round() as i32, from[2]];
+    if follow_floor
+        && let (Some(old), Some(new)) = (view.floor(from), view.floor(to))
+    {
+        to[2] += new - old;
+    }
+    Some(to.map(|value| value.clamp(i16::MIN.into(), i16::MAX.into()) as i16))
+}
+
+/// Straight up and down: the height where the ray passes the object.
+fn lifted(drag: &Drag, ray: &Ray) -> Option<[i16; 3]> {
+    let (across, along) = (ray.step[0], ray.step[1]);
+    let flat = across * across + along * along;
+    let distance = (across * (drag.grip[0] - ray.from[0]) + along * (drag.grip[1] - ray.from[1])) / flat;
+    let up = ray.at(distance)[2] - drag.grip[2];
+    let [x, y, z] = drag.from;
+    // The cast keeps the height inside the field.
+    let seen = distance.is_finite() && distance > 0.0 && up.abs() <= LONGEST_DRAG;
+    seen.then(|| [x, y, (f32::from(z) + up).round() as i16])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Drag, lifted};
+    use crate::editor::pick::Ray;
+
+    #[test]
+    fn lifting_follows_the_pointer_up() {
+        let drag = Drag { object: 0, from: [0, 100, 10], grip: [0.0, 100.0, 50.0], moved: false };
+        let ray = Ray { from: [0.0, -100.0, 50.0], step: [0.0, 1.0, 0.5] };
+        assert_eq!(lifted(&drag, &ray), Some([0, 100, 110]));
+        assert_eq!(lifted(&drag, &Ray { step: [0.0, 0.0, 1.0], ..ray }), None, "straight up");
+        assert_eq!(lifted(&drag, &Ray { step: [0.0, -1.0, 0.0], ..ray }), None, "behind");
+    }
+}
