@@ -1,0 +1,6 @@
+# Soul Reaver 1 as it was first planned: the released game with the cut levels
+# back in it. Only changes are stored here; see docs/level-editor.md.
+title Original
+levels cut
+# The cut city4 is a lone forge without links. The released one joins the city.
+keep city4
