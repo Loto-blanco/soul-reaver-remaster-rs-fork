@@ -7,11 +7,12 @@
 //! queries it and never iterates it.
 
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::engine::collision::CollisionMesh;
 use crate::engine::placed::{PlacedDb, PlacedObject};
 use crate::level::{self, GroupWorldRoom, LevelError, RoomMorph, RoomTriangles};
+use crate::loose;
 
 /// Loaded unit identity. `rooms` is 1 for a single unit and the number of
 /// family members for a `--group` load.
@@ -22,6 +23,8 @@ pub struct LevelData {
     pub rooms: usize,
     /// The unit's own id; `None` for a `--group` world.
     pub unit_id: Option<i16>,
+    /// The loose `.PCM` this unit came from; `None` for an archive entry.
+    pub file: Option<PathBuf>,
 }
 
 /// The authored world: level identity, the placed-object database and the
@@ -69,16 +72,24 @@ impl fmt::Display for WorldError {
 impl std::error::Error for WorldError {}
 
 impl World {
-    /// Resolve `name` in the archive and build the world from that entry.
+    /// Resolve `name` in the archive, or among the loose levels beside it
+    /// ([`loose::level_file`]), and build the world from that unit.
     ///
     /// The entry is read once: `read_entry_world` returns both the placed-object
     /// report and the integer room triangles, so the collision mesh is built
     /// from the same parse that feeds placement.
     pub fn load(dat: &Path, name: &str) -> Result<Self, WorldError> {
-        let entry = level::resolve_unit_entry(dat, name)
-            .ok_or_else(|| WorldError::UnitNotFound { name: name.to_string() })?;
-        let (unit_name, report, triangles, morph) = level::read_entry_world(dat, entry)?;
+        let archived =
+            if loose::is_explicit(name) { None } else { level::resolve_unit_entry(dat, name) };
+        let file = if archived.is_some() { None } else { loose::level_file(dat, name) };
+        if archived.is_none() && file.is_none() {
+            return Err(WorldError::UnitNotFound { name: name.to_string() });
+        }
+        let entry = archived.unwrap_or(0);
+        let (unit_name, report, triangles, morph) =
+            level::read_entry_world(file.as_deref().unwrap_or(dat), entry)?;
         let mut world = Self::from_report(unit_name, entry, &report);
+        world.level.file = file;
         world.collision =
             CollisionMesh::from_room_triangles(&triangles.vertices, &triangles.faces);
         world.room = triangles;
@@ -95,7 +106,7 @@ impl World {
             report.objects.iter().map(PlacedObject::from_record).collect(),
         );
         Self {
-            level: LevelData { name, entry, rooms: 1, unit_id: report.unit_id },
+            level: LevelData { name, entry, rooms: 1, unit_id: report.unit_id, file: None },
             placed,
             collision: CollisionMesh::default(),
             room: RoomTriangles::default(),
@@ -157,6 +168,7 @@ impl World {
                 entry,
                 rooms: room_count,
                 unit_id: None,
+                file: None,
             },
             placed: PlacedDb::from_records(records),
             collision: CollisionMesh::from_room_triangles(&vertices, &faces),
@@ -208,7 +220,7 @@ mod tests {
         let world = World::from_report("under1".to_string(), 115, &report);
         assert_eq!(
             world.level,
-            LevelData { name: "under1".to_string(), entry: 115, rooms: 1, unit_id: None }
+            LevelData { name: "under1".to_string(), entry: 115, rooms: 1, unit_id: None, file: None }
         );
         assert_eq!(world.placed.len(), 3);
 
@@ -265,7 +277,8 @@ mod tests {
                 name: "group-under".to_string(),
                 entry: 0,
                 rooms: 2,
-                unit_id: None
+                unit_id: None,
+                file: None,
             }
         );
         assert_eq!(world.placed.len(), 2, "both rooms contribute records");

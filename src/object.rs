@@ -572,7 +572,12 @@ impl ModelResolver {
         self.monster_cache.get(name).and_then(Option::as_ref)
     }
 
+    /// The archived container called `name`, or the loose one.
     fn read_bytes(&self, name: &str) -> Option<Vec<u8>> {
+        self.archived_bytes(name).or_else(|| crate::loose::object_bytes(&self.path, name))
+    }
+
+    fn archived_bytes(&self, name: &str) -> Option<Vec<u8>> {
         for &index in self.by_suffix.get(&suffix_key(name)?)? {
             let Some(entry) = self.entries.get(index) else { continue };
             let Ok(bytes) = bigfile::read_entry(&self.path, entry) else { continue };
@@ -584,16 +589,7 @@ impl ModelResolver {
     }
 
     fn read_model(&self, name: &str) -> Option<ObjectModel> {
-        for &index in self.by_suffix.get(&suffix_key(name)?)? {
-            let Some(entry) = self.entries.get(index) else { continue };
-            let Ok(bytes) = bigfile::read_entry(&self.path, entry) else { continue };
-            if let Ok(model) = parse_object(&bytes)
-                && model.name.eq_ignore_ascii_case(name)
-            {
-                return Some(model);
-            }
-        }
-        None
+        parse_object(&self.read_bytes(name)?).ok()
     }
 }
 

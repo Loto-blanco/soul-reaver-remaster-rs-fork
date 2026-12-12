@@ -1071,7 +1071,7 @@ pub fn run(options: &PlayOptions) -> Result<(), RunError> {
         options.textures.as_deref()
     };
     let (mut assets, bank) =
-        SceneAssets::load(&options.bigfile, world.level.entry, textures).map_err(RunError::scene)?;
+        SceneAssets::load(&options.bigfile, &world.level, textures).map_err(RunError::scene)?;
     let mut frame = FrameState::new(world);
     frame.set_npc_motion(options.npc_motion);
     frame.set_interactions_enabled(options.interactions);
@@ -1414,10 +1414,10 @@ pub fn swap_unit(
         Err(error) => return Err(RunError::World(error)),
     };
     let (player, placed_at_spawn) = warp::placement(&world);
-    let entry = world.level.entry;
+    let unit = world.level.clone();
     let to = world.level.name.clone();
     frame.enter_unit(world, player);
-    assets.reload(bigfile, entry).map_err(RunError::scene)?;
+    assets.reload(bigfile, &unit).map_err(RunError::scene)?;
     let counts = boot_world(frame, bigfile)?;
     if frame.interactions_enabled() {
         // The swap released the old unit's door meshes; rebuild them for the new

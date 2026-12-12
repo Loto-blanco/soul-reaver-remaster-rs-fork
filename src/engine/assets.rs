@@ -155,25 +155,19 @@ impl ImmediateSource {
 
 impl AssetSource for ImmediateSource {
     fn load(&self, request: &AssetRequest) -> Result<AssetCompletion, AssetError> {
-        let Some(key) = suffix_key(&request.name) else {
-            return Ok(AssetCompletion::Unresolved(request.clone()));
-        };
-        let Some(candidates) = self.by_suffix.get(&key) else {
-            return Ok(AssetCompletion::Unresolved(request.clone()));
-        };
-        for &index in candidates {
-            let Some(entry) = self.entries.get(index) else {
-                continue;
-            };
-            let Ok(bytes) = bigfile::read_entry(&self.path, entry) else {
-                continue;
-            };
+        let candidates = suffix_key(&request.name).and_then(|key| self.by_suffix.get(&key));
+        let archived = candidates
+            .into_iter()
+            .flatten()
+            .filter_map(|&index| self.entries.get(index))
+            .filter_map(|entry| bigfile::read_entry(&self.path, entry).ok())
+            .filter(|bytes| object::parse_object(bytes).is_ok_and(|model| model.name.eq_ignore_ascii_case(&request.name)));
+        // The cut and the demo levels place models that only exist as files.
+        let loose = std::iter::once_with(|| crate::loose::object_bytes(&self.path, &request.name)).flatten();
+        for bytes in archived.chain(loose) {
             let Ok(model) = object::parse_object(&bytes) else {
                 continue;
             };
-            if !model.name.eq_ignore_ascii_case(&request.name) {
-                continue;
-            }
             // Class first: the captured flags word is only valid at
             // load-complete, before actor initialisation reuses the slot.
             let class = classify_loaded(model.class_flags, &model.prototype);

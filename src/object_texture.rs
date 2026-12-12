@@ -15,28 +15,60 @@ const FLAT_RGBA: [u8; 4] = [140, 191, 230, 255];
 const FLAT_NORMAL: [u8; 4] = [128, 128, 255, 255];
 const BLACK: [u8; 4] = [0, 0, 0, 255];
 
-/// An opened bank: only the verified header and the path are kept.
+/// Texture archives whose pages continue `TEXTURES.BIG`'s, in order.
+const CONTINUATIONS: [&str; 3] = ["MOVIES.BIG", "BONUS.BIG", "E3.BIG"];
+
+/// Slots a continuation reserves at its start; its own pages begin after them.
+const RESERVED_SLOTS: u16 = 2;
+
+/// An opened bank: only the verified headers and the paths are kept.
+///
+/// Page numbers are global. `TEXTURES.BIG` holds the first ones and the
+/// archives beside it continue them (`docs/notes/loose-levels.md`).
 pub struct PageBank {
     path: PathBuf,
     header: BigHeader,
+    continuations: Vec<(PathBuf, BigHeader)>,
 }
 
 impl PageBank {
     pub fn open(path: &Path) -> Result<Self, TexturesError> {
         let layout = textures::describe(path)?;
-        Ok(Self { path: path.to_path_buf(), header: layout.header })
+        let main = path.file_name().is_some_and(|name| name.eq_ignore_ascii_case("TEXTURES.BIG"));
+        // A missing archive ends the chain: later numbers depend on its size.
+        let continuations = CONTINUATIONS
+            .iter()
+            .map(|name| path.with_file_name(name))
+            .take_while(|file| main && file.is_file())
+            .map(|file| textures::describe(&file).map(|layout| (file, layout.header)))
+            .collect::<Result<_, _>>()?;
+        Ok(Self { path: path.to_path_buf(), header: layout.header, continuations })
     }
 
-    /// Decode one 256x256 page to RGBA8. A page outside the header count is a
+    /// The archive and slot of a global page number.
+    fn locate(&self, page: u16) -> Option<(&Path, &BigHeader, u16)> {
+        let mut slot = page;
+        let (mut path, mut header) = (&self.path, &self.header);
+        for (next_path, next_header) in &self.continuations {
+            if slot < header.entry_count {
+                break;
+            }
+            slot -= header.entry_count.saturating_sub(RESERVED_SLOTS);
+            (path, header) = (next_path, next_header);
+        }
+        (slot < header.entry_count).then_some((path.as_path(), header, slot))
+    }
+
+    /// Decode one 256x256 page to RGBA8. A page outside every archive is a
     /// distinct loud error; an `empty`/`zero` slot is refused by the decoder.
     pub fn decode_page(&self, page: u16) -> Result<DecodedImage, TexturesError> {
-        if page >= self.header.entry_count {
+        let Some((path, header, slot)) = self.locate(page) else {
             return Err(TexturesError::SlotIndexOutOfRange {
                 index: usize::from(page),
                 count: self.header.entry_count,
             });
-        }
-        let (_, rgba) = textures::decode_slot_at(&self.path, &self.header, page)?;
+        };
+        let (_, rgba) = textures::decode_slot_at(path, header, slot)?;
         Ok(DecodedImage { width: 256, height: 256, rgba8: rgba })
     }
 }
@@ -118,6 +150,21 @@ mod tests {
         assert_eq!(sample(&page.rgba8, 2, 3), [255, 0, 0, 255]);
         assert_eq!(sample(&page.rgba8, 0, 0), [0, 0, 8, 255], "bit-replicated 0x8001");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn later_archives_continue_the_page_numbers() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // 3 pages, then archives whose first two slots are reserved.
+        let files = [("TEXTURES.BIG", 3, 0), ("MOVIES.BIG", 4, 3), ("BONUS.BIG", 3, 2), ("E3.BIG", 3, 2)];
+        for (name, count, slot) in files {
+            std::fs::write(dir.path().join(name), bank_bytes(count, &[(slot, 0, 0, 0xFC00)])).expect("bank");
+        }
+        let bank = PageBank::open(&dir.path().join("TEXTURES.BIG")).expect("bank must open");
+        let red = |page| sample(&bank.decode_page(page).expect("page").rgba8, 0, 0)[0] == 255;
+        // Movies own 3..=4, bonus 5, the demo 6.
+        assert_eq!((0..=6).map(red).collect::<Vec<_>>(), [true, false, false, false, true, true, true]);
+        assert!(bank.decode_page(7).is_err());
     }
 
     #[test]
