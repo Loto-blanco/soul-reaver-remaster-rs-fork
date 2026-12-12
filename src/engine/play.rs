@@ -25,6 +25,7 @@ use winit::window::{Window, WindowId};
 
 use crate::cli_out::outln;
 use crate::engine::doorway::Doorway;
+use crate::engine::next_rooms::Sight;
 use crate::engine::actor::ActorProfile;
 use crate::engine::monster::MonsterSetup;
 use crate::monster_data::MonsterAttributes;
@@ -2086,6 +2087,7 @@ fn open_window(
             PathBuf::from(PlayOptions::REPO_LABELS_STORE),
         )
     });
+    assets.load_next_rooms(&options.bigfile, frame.world());
     let mut app = PlayApp {
         frame,
         assets,
@@ -2853,6 +2855,7 @@ impl PlayApp {
 
     /// Reset the presentation state that belonged to the unit we left.
     fn unit_changed(&mut self) {
+        self.assets.load_next_rooms(&self.bigfile, self.frame.world());
         // Block the per-actor reload until the new unit's boot actors are live,
         // then `load_actors_if_ready` rebuilds the set for the new live list.
         self.actors_loaded = true;
@@ -3104,12 +3107,14 @@ impl PlayApp {
         match self.mode {
             CameraMode::Orbit => {
                 self.orbit.tick(self.last_dt);
+                self.assets.set_sight(Sight::Closed);
                 CameraView {
                     mvp: self.orbit.mvp(aspect),
                 }
             }
             CameraMode::Fly => {
                 let (forward, strafe, rise) = self.keys.axes();
+                self.assets.set_sight(Sight::Free);
                 self.fly
                     .fly(forward, strafe, rise, self.last_dt, self.keys.fast);
                 CameraView {
@@ -3140,6 +3145,8 @@ impl PlayApp {
                     self.player_orbit_pitch,
                 );
                 let transform = self.assets.transform();
+                let whole = |point: [f32; 3]| point.map(|value| value.round() as i32);
+                self.assets.set_sight(Sight::Follow { player: whole(target_world), eye: whole(eye_world) });
                 CameraView {
                     mvp: third_person_mvp(
                         transform.apply(eye_world),

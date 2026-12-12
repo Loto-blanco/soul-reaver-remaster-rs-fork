@@ -19,6 +19,7 @@ use crate::engine::class::RenderClass;
 use crate::engine::collision::CollisionMesh;
 use crate::engine::interaction;
 use crate::engine::live::{LiveArena, LiveId};
+use crate::engine::next_rooms::{NextRooms, ScreenPart, Sight};
 use crate::engine::realm::{self, Realm};
 use crate::engine::world::World;
 use crate::level::{self, LevelError};
@@ -59,7 +60,7 @@ pub struct SourceMesh {
 }
 
 impl SourceMesh {
-    fn from_room(room: level::RoomMesh) -> Self {
+    pub(crate) fn from_room(room: level::RoomMesh) -> Self {
         let count = room.vertices.len();
         let uvs = if room.uvs.len() == count {
             room.uvs
@@ -115,6 +116,8 @@ pub struct DrawItem {
     pub world: [i32; 3],
     pub visible: bool,
     pub class: u8,
+    /// Draw only inside this part of the screen; `None` is all of it.
+    pub part: Option<ScreenPart>,
 }
 
 /// Uniform transform that normalises the merged scene into the same unit
@@ -295,6 +298,8 @@ pub struct SceneAssets {
     /// Morph weight the room positions were last evaluated at (`None` = never).
     realm_weight: Option<i32>,
     background: [u8; 3],
+    next: NextRooms,
+    sight: Sight,
 }
 
 impl SceneAssets {
@@ -335,6 +340,8 @@ impl SceneAssets {
                 cache: BTreeMap::new(),
                 realm_weight: None,
                 background: [0; 3],
+                next: NextRooms::default(),
+                sight: Sight::default(),
             },
             bank,
         ))
@@ -382,28 +389,18 @@ impl SceneAssets {
     pub fn apply_realm(&mut self, world: &World, realm: &Realm) {
         let morph = &world.morph;
         self.background = realm.back_color(morph.back_color, morph.spectral_back_color);
-        let weight = realm.vertex_weight();
-        if morph.vertices.is_empty() || self.realm_weight == Some(weight) {
-            return;
-        }
-        self.realm_weight = Some(weight);
-        let room = &world.room;
-        let mut moved: Vec<Option<[i16; 3]>> = vec![None; room.vertices.len()];
-        for record in &morph.vertices {
-            if let Some(slot) = moved.get_mut(usize::from(record.vertex)) {
-                *slot = Some(realm::morph_position(record, weight));
-            }
-        }
-        let flat = self.level.positions.len() == room.vertices.len();
-        if !flat && self.level.positions.len() != room.faces.len() * 3 {
-            return;
-        }
-        for (index, position) in self.level.positions.iter_mut().enumerate() {
-            let source = if flat { index } else { room.faces[index / 3][index % 3] as usize };
-            if let Some(Some(point)) = moved.get(source) {
-                *position = point.map(f32::from);
-            }
-        }
+        morph_room(&mut self.level, &mut self.realm_weight, world, realm);
+        self.next.apply_realm(realm);
+    }
+
+    /// Load the rooms behind `world`'s doorways, to draw them through.
+    pub fn load_next_rooms(&mut self, path: &Path, world: &World) {
+        self.next = NextRooms::load(path, world, std::mem::take(&mut self.next));
+    }
+
+    /// Choose the doorways the next scenes are looked through.
+    pub fn set_sight(&mut self, sight: Sight) {
+        self.sight = sight;
     }
 
     /// Bone count of `name`'s archived model, when it resolves.
@@ -548,7 +545,14 @@ impl SceneAssets {
             world: [0, 0, 0],
             visible: true,
             class: RenderClass::Unclassified.code(),
+            part: None,
         }];
+        for (room, world, part) in self.next.seen(&camera.mvp, &self.transform, self.sight) {
+            let mesh = MeshHandle(meshes.len() as u32);
+            meshes.push(remap_mesh(&self.next.room(room).mesh, &mut material_pages, &mut page_indices));
+            let class = RenderClass::Unclassified.code();
+            items.push(DrawItem { mesh, world, visible: true, class, part: Some(part) });
+        }
 
         let posed_by_id: HashMap<LiveId, &ActorPose> =
             poses.iter().map(|pose| (pose.actor, pose)).collect();
@@ -569,6 +573,7 @@ impl SceneAssets {
                     world: object.position,
                     visible: object.visible,
                     class: object.class.code(),
+                    part: None,
                 });
                 continue;
             }
@@ -592,6 +597,7 @@ impl SceneAssets {
                 world: object.position,
                 visible: object.visible,
                 class: object.class.code(),
+                part: None,
             });
         }
 
@@ -644,6 +650,8 @@ impl SceneAssets {
             cache,
             realm_weight: None,
             background: [0; 3],
+            next: NextRooms::default(),
+            sight: Sight::default(),
         }
     }
 }
@@ -653,8 +661,34 @@ impl SceneAssets {
 ///
 /// Shared by [`SceneAssets::load`] and [`SceneAssets::reload`] so the two cannot
 /// pick different room meshes for the same entry.
-fn load_room(path: &Path, unit: &LevelData) -> Result<level::RoomMesh, SceneError> {
+pub(crate) fn load_room(path: &Path, unit: &LevelData) -> Result<level::RoomMesh, SceneError> {
     Ok(level::unit_room_mesh(unit.source.bytes(path)?)?)
+}
+
+/// Move a room mesh to the realm's morph weight; see [`SceneAssets::apply_realm`].
+pub(crate) fn morph_room(mesh: &mut SourceMesh, at: &mut Option<i32>, world: &World, realm: &Realm) {
+    let weight = realm.vertex_weight();
+    if world.morph.vertices.is_empty() || *at == Some(weight) {
+        return;
+    }
+    *at = Some(weight);
+    let room = &world.room;
+    let mut moved: Vec<Option<[i16; 3]>> = vec![None; room.vertices.len()];
+    for record in &world.morph.vertices {
+        if let Some(slot) = moved.get_mut(usize::from(record.vertex)) {
+            *slot = Some(realm::morph_position(record, weight));
+        }
+    }
+    let flat = mesh.positions.len() == room.vertices.len();
+    if !flat && mesh.positions.len() != room.faces.len() * 3 {
+        return;
+    }
+    for (index, position) in mesh.positions.iter_mut().enumerate() {
+        let source = if flat { index } else { room.faces[index / 3][index % 3] as usize };
+        if let Some(Some(point)) = moved.get(source) {
+            *position = point.map(f32::from);
+        }
+    }
 }
 
 /// Remap one source mesh's local material indices into the scene-wide table.

@@ -766,11 +766,16 @@ fn initial_fly_camera(
 
 /// Remap a vector between the classic Y-up camera frame and the Z-up world.
 ///
-/// The map is the involution `[x, y, z] -> [x, z, y]`, which sends the classic
-/// camera up `+Y` to the world up `+Z` (see [`crate::engine::axis`]). It is its
-/// own inverse, so applying it once converts either way.
+/// The map turns the frame about `X`, `[x, y, z] -> [x, -z, y]`, which sends the
+/// classic camera up `+Y` to the world up `+Z` (see [`crate::engine::axis`]).
+/// Swapping the two axes instead would show the world mirrored.
 fn map3(v: [f32; 3], z_up: bool) -> [f32; 3] {
-    if z_up { [v[0], v[2], v[1]] } else { v }
+    if z_up { [v[0], -v[2], v[1]] } else { v }
+}
+
+/// The inverse of [`map3`].
+fn unmap3(v: [f32; 3], z_up: bool) -> [f32; 3] {
+    if z_up { [v[0], v[2], -v[1]] } else { v }
 }
 
 fn mul4(a: &[[f32; 4]; 4], b: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
@@ -883,7 +888,7 @@ impl OrbitCamera {
     pub(crate) fn mvp(&self, aspect: f32) -> [[f32; 4]; 4] {
         let (sy, cy) = self.yaw.sin_cos();
         let (sp, cp) = self.pitch.sin_cos();
-        let target = map3(self.target, self.z_up);
+        let target = unmap3(self.target, self.z_up);
         let eye = map3(
             [
                 target[0] + self.distance * cp * sy,
@@ -964,7 +969,7 @@ impl FlyCamera {
     /// classic Y-up frame and the basis is mapped to the world. If the direction
     /// is degenerate the camera keeps its default yaw/pitch.
     pub fn looking_at_with_up(position: [f32; 3], target: [f32; 3], z_up: bool) -> Self {
-        let dir = map3(
+        let dir = unmap3(
             [
                 target[0] - position[0],
                 target[1] - position[1],
@@ -2579,6 +2584,25 @@ mod mesh_tests {
         let orbit = OrbitCamera::new().z_up();
         let (_, up) = orbit.basis();
         assert!((up[2] - 1.0).abs() < 1e-6, "orbit camera up is world +Z");
+    }
+
+    #[test]
+    fn no_camera_shows_the_world_mirrored() {
+        // Looking along +Y with +Z up, +X is on the right.
+        let side = |mvp: [[f32; 4]; 4], point: [f32; 3]| {
+            let row = |row: usize| (0..3).map(|axis| mvp[axis][row] * point[axis]).sum::<f32>() + mvp[3][row];
+            row(0) / row(3)
+        };
+        let fly = FlyCamera::looking_at_with_up([0.0, -2.0, 0.0], [0.0; 3], true);
+        assert!(side(fly.mvp(1.0), [0.5, 0.0, 0.0]) > 0.0);
+        let classic = FlyCamera::looking_at_with_up([0.0, 0.0, 2.0], [0.0; 3], false);
+        assert!(side(classic.mvp(1.0), [0.5, 0.0, 0.0]) > 0.0);
+        let mut orbit = OrbitCamera::new().z_up();
+        orbit.yaw = 0.0;
+        let (right, up) = orbit.basis();
+        assert_eq!((right, up[2] > 0.0), ([1.0, 0.0, 0.0], true));
+        assert!(side(orbit.mvp(1.0), [0.5, 0.0, 0.0]) > 0.0);
+        assert!(side(orbit.mvp(1.0), [0.5, 2.0, 0.0]) < side(orbit.mvp(1.0), [0.5, 0.0, 0.0]), "+Y is farther");
     }
 
     #[test]
