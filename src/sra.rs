@@ -1105,6 +1105,12 @@ impl SraAnimation {
         self.clip_at(clip).map(|clip| clip.header.divisor)
     }
 
+    /// Time units the clip holds after its last key (container byte `+1`).
+    pub fn tail_of(&self, clip: usize) -> Option<i64> {
+        let table = self.bytes.get(self.clip_at(clip).ok()?.table.clone())?;
+        table.get(1).map(|&tail| i64::from(tail))
+    }
+
     /// Number of value streams one clip declares.
     pub fn channel_count_of(&self, clip: usize) -> Result<usize, ClipError> {
         self.clip_at(clip).map(|clip| usize::from(clip.header.table_count))

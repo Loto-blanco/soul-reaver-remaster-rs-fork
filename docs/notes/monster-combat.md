@@ -1,0 +1,120 @@
+# monster-combat - how monsters chase and attack (2026-12-12)
+
+Read-only static pass on the shipped module, the archive's monster records and
+the `.SRA` clips. Role names, constants, runtime field offsets and file offsets
+only. No addresses, no listings, no game bytes.
+
+Reproduce the tables with `python monster_attacks.py <BIGFILE.DAT>`
+(run it inside `tools/py`) and with `--actor-census --bigfile <BIGFILE.DAT>`,
+which adds the speeds.
+
+## 1. The attack record (CONFIRMED)
+
+The monster record's `+0x38` points to a list of 32-byte attacks.
+
+| File | Field |
+|---|---|
+| `+0x00` i16 | distance it is thrown from, scaled by the variant's scale |
+| `+0x02` i16 | height it aims at, above the monster |
+| `+0x04` i16, `+0x06` u8 | passed on with the hit; meaning UNKNOWN |
+| `+0x07` i8 | damage × `0x100`. `0x1000` is one unit, a fifth of a health bar |
+| `+0x08` u8 | the bone whose collision sphere hits |
+| `+0x09`, `+0x0A` | the hit starts at this frame, of this clip of the chain |
+| `+0x0B`, `+0x0C` | the hit ends at this frame, of this clip. Past the clip's end, it lasts until the attack ends |
+| `+0x0D` i8 | × 33 ms: how long it surely keeps turning toward the enemy |
+| `+0x0E` u8 | clips in the chain |
+| `+0x0F` i8[12] | chance in percent, one per thing the enemy is doing (§3) |
+| `+0x1B` i8[5] | the chain, as animation records |
+
+Frames count the clip's tail byte (§4), 100 or 150 time units, so one is usually
+1/30 s. They are not key numbers.
+
+Higher variants hit harder: `skinner` 3..5 → 5..10, `morlock` 7..15 → 15..25,
+`wallcr` 5..7 → 5..15 (in `0x100`).
+
+## 2. The combat block (CONFIRMED)
+
+A variant's third pointer. `vlgra`, `vlgrb` and `vlgrc` have one without
+attacks; the soul has none.
+
+| File | Field | Values |
+|---|---|---|
+| `+0x0A` i16 | reach: closer it fights, farther it chases | 1200..2000, 5000 (`walboss`). `0` is replaced at load by the longest attack distance + 200 |
+| `+0x0E` i16 | distance kept behind an ally while low on health | 700, 3000 or 9600 |
+| `+0x14` i16 | crowded: closer it steps back | 500 |
+| `+0x1D` u8 | attack count | 0..7 |
+| `+0x1E` i8 | projectile record, `-1` = none | |
+| `+0x20` i8[12] | dodge chances (§3) | |
+| `+0x2C` i8[] | attack indices | |
+
+The variant itself has the turn rates: `+0x1C` standing, `+0x1E` walking,
+`+0x20` running.
+
+## 3. Chances (CONFIRMED)
+
+Every monster holds a number from 0 to 99, rolled again once per second. An
+attack or a dodge happens when the number is below the combined chance of what
+the enemy is doing. Positive entries combine as independent chances
+(`1 - product of (1 - p)`); a negative entry lowers the total by its percent.
+
+| Entry | The enemy |
+|---|---|
+| 0 | is moving |
+| 1 | has its back turned (beyond 90°) |
+| 2 | stopped attacking without hitting |
+| 3 | is inside the reach |
+| 4 | has stood still for 4.95 s |
+| 5 | attacks while moving, close and facing the monster |
+| 6, 7 | escaped a grab (INFERRED) |
+| 9 | was just missed by this monster |
+| 10 | hit something |
+| 11 | attacks, close and facing the monster |
+
+So a `skinner` (close 70, back turned 50) attacks 70% of the seconds Raziel
+stands in front of it, and 85% when he turns his back. Attacking or dodging
+clears what the enemy was doing until the next sense refresh.
+
+## 4. Speed is the clip's root travel (CONFIRMED)
+
+The animation records leave their first two fields at `0` in the file. The
+loader fills them: `+0` ground speed, `+2` travel of one pass. They come from
+the root bone (bone 0) of the record's first clip.
+
+- A root key holds the **travel of the interval it opens**, not a position. The
+  travel is spread evenly over the interval. The last key covers the tail.
+- A clip lasts `(keys - 1) × key time + tail` units. The tail is byte `+1` of
+  the clip (100 or 150). At speed `0x1000` a section plays 100 units per 1/30 s.
+- Speed = `play speed × travel × 100 / (duration << 12)`.
+
+While a clip with root travel plays, that travel moves the body, turned by its
+facing. Units per 1/30 s:
+
+| Monster | Walk | Run |
+|---|---:|---:|
+| `skinner` | 14 | 37 |
+| `sluagh` | 10 | 36 |
+| `ronin` | 13 | 51 |
+| `wallcr` | 17 | 29 |
+| `morlock` | 15 | 68 |
+| `hunter`, `vlgra` | 10 | 47 |
+| `vwraith` | 18 | 18 |
+| `aluka` on land | 6 | 6 |
+
+Lunges agree with the records: `wallcr` attack 2 is thrown from 1000 and travels
+1056; `vwraith` attack 1 from 950 and travels 750.
+
+**For a level editor or a modder.** A monster's speed is changed in its walk and
+run clips, or with the play speed of their animation records. There is no speed
+field to edit.
+
+## 5. In the engine
+
+- `monster_moves`: attacks, combat blocks and clips, read when a model loads.
+  The clips come from `OBJECT/<NAME>.SRA` beside the archive; without the file
+  the monster has no clip data.
+- `--actor-census` prints them per model.
+
+## 6. UNKNOWN
+
+- Attack `+0x04` and `+0x06`; chance entry 8.
+- Which grab messages set chance entries 6 and 7.

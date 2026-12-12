@@ -1,0 +1,318 @@
+//! How a monster model moves and attacks (`docs/notes/monster-combat.md`).
+//!
+//! The model lists its attacks once; each variant picks some of them and adds
+//! its combat distances. Nothing in the files says how fast a monster walks:
+//! the bodies move by the root bone's travel in the clip they play, so the
+//! clips are read from the model's `.SRA` file.
+
+use crate::object;
+use crate::sra::SraAnimation;
+
+const ATTACK_LIST: usize = 0x38;
+const ANIM_LIST: usize = 0x40;
+const VARIANT_LIST: usize = 0x30;
+const ATTACK_STRIDE: usize = 0x20;
+const ANIM_STRIDE: usize = 0x10;
+/// Enum entries read from a variant's map; the largest one used is `0x2D`.
+const ENUM_SPAN: usize = 0x30;
+/// Clips the attack record can chain.
+const MAX_CHAIN: usize = 5;
+
+/// `(clip of the chain, frame)`. A frame is the clip's tail in time units,
+/// usually 1/30 s.
+pub type ClipFrame = (usize, i64);
+
+/// One 32-byte attack record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MonsterAttack {
+    /// `+0x00`: the distance it is thrown from, before the variant's scale.
+    pub distance: i16,
+    /// `+0x02`: the height above the monster it aims at.
+    pub height: i16,
+    /// `+0x07`, `0x100` per count: the damage in `0x1000` units.
+    pub damage: i64,
+    /// `+0x08`: the bone whose sphere hits.
+    pub bone: u8,
+    /// When the hit starts (`+0x0A`, `+0x09`) and ends (`+0x0C`, `+0x0B`).
+    pub opens: ClipFrame,
+    pub closes: ClipFrame,
+    /// `+0x0F`: percent chance per thing the enemy is doing.
+    pub chances: [i8; 12],
+    /// `+0x1B`, count at `+0x0E`: the animation records it plays in a row.
+    pub chain: Vec<usize>,
+}
+
+/// The combat block of a variant (its third pointer).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MonsterCombat {
+    /// `+0x0A`: closer than this it fights, farther it chases. Stored as `0` it
+    /// becomes the longest attack distance plus 200.
+    pub reach: i16,
+    /// `+0x14`: closer than this it steps back when it has no attack.
+    pub crowded: i16,
+    /// `+0x20`: percent chance of a dodge per thing the enemy is doing.
+    pub dodge: [i8; 12],
+    /// `+0x2C`, count at `+0x1D`: the attacks it chooses from.
+    pub attacks: Vec<usize>,
+}
+
+/// One variant: the turn rates while walking (`+0x1E`) and running (`+0x20`),
+/// the animation of every action and the combat block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VariantMoves {
+    pub walk_turn: i16,
+    pub run_turn: i16,
+    pub enums: Vec<i8>,
+    pub combat: Option<MonsterCombat>,
+}
+
+/// One animation record with the timing and root travel of its first clip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MonsterClip {
+    /// Play speed, `0x1000` = 100 time units per 1/30 s.
+    pub speed: i64,
+    /// Blend-in length in 1/30 s; the clip's time stands still meanwhile.
+    pub blend: i64,
+    pub start_key: i64,
+    /// Time units between keys, and after the last one.
+    pub key_time: i64,
+    pub tail: i64,
+    /// The root's travel up to every key and up to the end, in the model's
+    /// frame: one entry more than the clip has keys.
+    pub root: Vec<[i32; 3]>,
+}
+
+impl MonsterClip {
+    pub fn duration(&self) -> i64 {
+        self.keys() as i64 * self.key_time - self.key_time + self.tail
+    }
+
+    fn keys(&self) -> usize {
+        self.root.len().saturating_sub(1)
+    }
+
+    /// Where the root has got to at a clip time, at an even pace inside each
+    /// interval.
+    pub fn root_at(&self, time: i64) -> [i32; 3] {
+        let time = time.clamp(0, self.duration().max(0));
+        let Some(last) = self.keys().checked_sub(1) else {
+            return [0; 3];
+        };
+        let key = usize::try_from(time / self.key_time.max(1)).unwrap_or(0).min(last);
+        let length = if key == last { self.tail } else { self.key_time }.max(1);
+        let part = time - key as i64 * self.key_time;
+        [0, 1, 2].map(|axis| {
+            let (from, to) = (i64::from(self.root[key][axis]), i64::from(self.root[key + 1][axis]));
+            (from + (to - from) * part / length) as i32
+        })
+    }
+
+    /// How far one pass moves the body, along the floor.
+    pub fn travel(&self) -> i64 {
+        let end = self.root_at(self.duration());
+        let start = self.root_at(0);
+        let part = |axis: usize| f64::from(end[axis]) - f64::from(start[axis]);
+        part(0).hypot(part(1)) as i64
+    }
+
+    /// The ground speed the original derives at load, per 1/30 s.
+    pub fn ground_speed(&self) -> i64 {
+        (self.speed * self.travel() * 100) / (self.duration().max(1) << 12)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MonsterMoves {
+    pub attacks: Vec<MonsterAttack>,
+    pub variants: Vec<VariantMoves>,
+    /// Indexed by animation record; `None` without a readable clip.
+    pub clips: Vec<Option<MonsterClip>>,
+}
+
+fn u32_at(data: &[u8], at: usize) -> Option<usize> {
+    Some(u32::from_le_bytes(data.get(at..at.checked_add(4)?)?.try_into().ok()?) as usize)
+}
+
+fn i16_at(data: &[u8], at: usize) -> Option<i16> {
+    Some(i16::from_le_bytes(data.get(at..at.checked_add(2)?)?.try_into().ok()?))
+}
+
+fn signed<const N: usize>(data: &[u8], at: usize) -> Option<[i8; N]> {
+    let bytes: [u8; N] = data.get(at..at.checked_add(N)?)?.try_into().ok()?;
+    Some(bytes.map(|byte| byte as i8))
+}
+
+impl MonsterAttack {
+    fn parse(data: &[u8], at: usize) -> Option<Self> {
+        let byte = |offset: usize| data.get(at + offset).copied();
+        let count = usize::from(byte(0x0E)?).min(MAX_CHAIN);
+        let chain = signed::<MAX_CHAIN>(data, at + 0x1B)?;
+        Some(Self {
+            distance: i16_at(data, at)?,
+            height: i16_at(data, at + 2)?,
+            damage: i64::from(byte(7)? as i8) << 8,
+            bone: byte(8)?,
+            opens: (usize::from(byte(0x0A)?), i64::from(byte(9)?)),
+            closes: (usize::from(byte(0x0C)?), i64::from(byte(0x0B)?)),
+            chances: signed(data, at + 0x0F)?,
+            chain: chain[..count].iter().filter_map(|&anim| usize::try_from(anim).ok()).collect(),
+        })
+    }
+}
+
+impl MonsterMoves {
+    /// Parse a monster model. `clips` is the model's `.SRA`; without it every
+    /// clip is `None` and the monster stays where it is.
+    pub fn parse(bytes: &[u8], clips: Option<&SraAnimation>) -> Option<Self> {
+        let (data, _) = object::object_view(bytes)?;
+        let record = u32_at(data, 0x1C)?;
+        if record == 0 || u32_at(data, record)? != crate::monster_data::MONSTER_SIGNATURE as usize {
+            return None;
+        }
+        let array = u32_at(data, record + VARIANT_LIST)?;
+        let variants = (0..usize::from(*data.get(record + 0x28)?))
+            .map(|index| {
+                let at = u32_at(data, array + 4 * index)?;
+                let (map, combat) = (u32_at(data, at)?, u32_at(data, at + 8)?);
+                let end = (map + ENUM_SPAN).min(data.len());
+                let combat = if combat == 0 { None } else { Some(parse_combat(data, combat)?) };
+                Some(VariantMoves {
+                    walk_turn: i16_at(data, at + 0x1E)?,
+                    run_turn: i16_at(data, at + 0x20)?,
+                    enums: data.get(map..end)?.iter().map(|&byte| byte as i8).collect(),
+                    combat,
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        // The record has no attack count of its own in use here: read as many
+        // as the variants name.
+        let listed = variants.iter().filter_map(|variant| variant.combat.as_ref());
+        let count = listed.flat_map(|combat| &combat.attacks).max().map_or(0, |last| last + 1);
+        let list = u32_at(data, record + ATTACK_LIST)?;
+        let attacks = (0..count)
+            .map(|index| MonsterAttack::parse(data, list + index * ATTACK_STRIDE))
+            .collect::<Option<Vec<_>>>()?;
+        let list = u32_at(data, record + ANIM_LIST)?;
+        let variants = fill_reach(variants, &attacks);
+        let clips = (0..usize::from(*data.get(record + 0x2C)?))
+            .map(|index| parse_clip(data.get(list + index * ANIM_STRIDE..)?.get(..ANIM_STRIDE)?, clips?))
+            .collect();
+        Some(Self { attacks, variants, clips })
+    }
+
+    pub fn clip(&self, anim: usize) -> Option<&MonsterClip> {
+        self.clips.get(anim)?.as_ref()
+    }
+
+    /// The `--monster-moves` report of one model.
+    pub fn lines(&self, name: &str) -> Vec<String> {
+        let mut lines = vec![format!("moves {name} attacks={} clips={}", self.attacks.len(), self.clips.iter().flatten().count())];
+        for (index, variant) in self.variants.iter().enumerate() {
+            let gait = |number: usize| {
+                let anim = variant.enums.get(number).and_then(|&anim| usize::try_from(anim).ok());
+                anim.and_then(|anim| self.clip(anim)).map_or(0, MonsterClip::ground_speed)
+            };
+            let combat = variant.combat.as_ref().map_or_else(
+                || "-".to_string(),
+                |combat| format!("reach={} crowded={} attacks={:?}", combat.reach, combat.crowded, combat.attacks),
+            );
+            lines.push(format!(
+                "  variant {index} walk={}/{} run={}/{} {combat}",
+                gait(2), variant.walk_turn, gait(3), variant.run_turn
+            ));
+        }
+        for (index, attack) in self.attacks.iter().enumerate() {
+            let chain = attack.chain.iter().filter_map(|&anim| self.clip(anim));
+            let (time, travel) = chain.fold((0, 0), |(time, travel), clip| {
+                (time + clip.duration() * 0x1000 / clip.speed.max(1), travel + clip.travel())
+            });
+            lines.push(format!(
+                "  attack {index} distance={} height={} damage=0x{:x} bone={} hit={:?}..{:?} ms={} travel={travel}",
+                attack.distance, attack.height, attack.damage, attack.bone, attack.opens, attack.closes, time / 3
+            ));
+        }
+        lines
+    }
+}
+
+fn fill_reach(mut variants: Vec<VariantMoves>, attacks: &[MonsterAttack]) -> Vec<VariantMoves> {
+    for combat in variants.iter_mut().filter_map(|variant| variant.combat.as_mut()) {
+        if combat.reach == 0 {
+            let longest = combat.attacks.iter().map(|&index| attacks[index].distance).max();
+            combat.reach = longest.unwrap_or(0).max(0).saturating_add(200);
+        }
+    }
+    variants
+}
+
+fn parse_combat(data: &[u8], at: usize) -> Option<MonsterCombat> {
+    let count = usize::from(*data.get(at + 0x1D)?);
+    let attacks = data.get(at + 0x2C..at + 0x2C + count)?;
+    Some(MonsterCombat {
+        reach: i16_at(data, at + 0x0A)?,
+        crowded: i16_at(data, at + 0x14)?,
+        dodge: signed(data, at + 0x20)?,
+        attacks: attacks.iter().map(|&index| usize::from(index)).collect(),
+    })
+}
+
+fn parse_clip(record: &[u8], animation: &SraAnimation) -> Option<MonsterClip> {
+    let clip = usize::try_from(record[0x0C] as i8).ok()?;
+    let keys = animation.frame_count_of(clip).ok()?;
+    // A root key holds the travel of the interval it opens, not a position.
+    let mut travelled = [0.0f32; 3];
+    let mut root = vec![[0; 3]];
+    for key in 0..keys {
+        let lanes = *animation.decode_clip_lanes(clip, key).ok()?.first()?;
+        for (axis, sum) in travelled.iter_mut().enumerate() {
+            *sum += lanes[8 + axis];
+        }
+        root.push(travelled.map(|sum| sum as i32));
+    }
+    let key_time = i64::from(animation.divisor_of(clip).ok()?);
+    Some(MonsterClip {
+        speed: i64::from(u16::from_le_bytes([record[4], record[5]])),
+        blend: i64::from(record[6]),
+        // A start past the end falls back to the last key.
+        start_key: i64::from(record[7]).min(keys as i64 - 1).max(0),
+        key_time,
+        tail: animation.tail_of(clip).unwrap_or(100),
+        root,
+    })
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// A clip of two intervals of 100 units that moves 30 and then 10 ahead.
+    pub(crate) fn clip() -> MonsterClip {
+        let root = vec![[0, 0, 0], [0, -30, 0], [0, -40, 0]];
+        MonsterClip { speed: 0x1000, blend: 0, start_key: 0, key_time: 100, tail: 50, root }
+    }
+
+    #[test]
+    fn the_root_moves_evenly_inside_each_interval_and_the_tail_is_shorter() {
+        let clip = clip();
+        assert_eq!(clip.duration(), 150);
+        assert_eq!(clip.root_at(50), [0, -15, 0]);
+        assert_eq!(clip.root_at(125), [0, -35, 0]);
+        assert_eq!(clip.root_at(900), [0, -40, 0], "it stays at the end");
+        assert_eq!(clip.travel(), 40);
+        assert_eq!(clip.ground_speed(), 26);
+    }
+
+    #[test]
+    fn attacks_and_combat_distances_parse_from_the_model() {
+        let bytes = crate::monster_data::tests::synthetic_monster(0, &[(640, 240, 2, 6, false)]);
+        let moves = MonsterMoves::parse(&bytes, None).expect("moves");
+        let combat = moves.variants[0].combat.as_ref().expect("combat");
+        assert_eq!((combat.reach, combat.crowded), (600, 500), "a stored 0 reaches past the longest attack");
+        assert_eq!((combat.attacks.as_slice(), combat.dodge[5]), ([0].as_slice(), 100));
+        let attack = &moves.attacks[0];
+        assert_eq!((attack.distance, attack.height, attack.damage, attack.bone), (400, 300, 0x500, 18));
+        assert_eq!((attack.opens, attack.closes), ((0, 2), (0, 7)));
+        assert_eq!((attack.chances[3], attack.chain.as_slice()), (70, [1].as_slice()));
+        assert_eq!(moves.variants[0].enums[3], 4);
+    }
+}

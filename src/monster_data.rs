@@ -6,9 +6,10 @@
 //! file by subtracting 4 per preceding pointer (`docs/notes/monster-params.md`
 //! §6). Read-only; fields and small values only.
 
+use crate::monster_moves::MonsterMoves;
 use crate::object;
 
-const MONSTER_SIGNATURE: u32 = 0xACE0_0065;
+pub const MONSTER_SIGNATURE: u32 = 0xACE0_0065;
 /// Most variants one record may list; the shipped maximum is 3.
 const MAX_VARIANTS: usize = 16;
 
@@ -25,6 +26,8 @@ pub struct MonsterAttributes {
     pub eye: [i32; 3],
     /// The variant sub-records (count at `+0x28`, pointer array at `+0x30`).
     pub variants: Vec<MonsterVariant>,
+    /// Its attacks and clips, once [`Self::with_moves`] has read them.
+    pub moves: Option<std::sync::Arc<MonsterMoves>>,
 }
 
 /// A variant's senses: the block behind its second pointer. Angles are half
@@ -144,12 +147,24 @@ impl MonsterAttributes {
                 MonsterVariant::parse(data, variant)
             })
             .collect::<Option<Vec<_>>>()?;
-        Some(Self { flags: read_u32(data, at + 0x10)?, default_variant: *data.get(at + 0x16)?, eye_bone: *data.get(at + 0x19)?, eye: [0; 3], variants })
+        Some(Self { flags: read_u32(data, at + 0x10)?, default_variant: *data.get(at + 0x16)?, eye_bone: *data.get(at + 0x19)?, eye: [0; 3], variants, moves: None })
     }
 
     /// Fill [`Self::eye`] from the model's bones.
     pub fn with_eye(mut self, model: &object::ObjectModel) -> Self {
         self.eye = object::bone_rest_position(model, usize::from(self.eye_bone)).unwrap_or([0; 3]);
+        self
+    }
+
+    /// Read the attacks, and the clips from the `.SRA` that ships beside the
+    /// archive as `OBJECT/<NAME>.SRA`. Without that file the monster has no
+    /// clip data and never moves.
+    pub fn with_moves(mut self, dat: &std::path::Path, bytes: &[u8], model: &object::ObjectModel) -> Self {
+        let file = dat.with_file_name("OBJECT").join(format!("{}.SRA", model.name.to_uppercase()));
+        let clips = std::fs::read(&file)
+            .ok()
+            .and_then(|sra| crate::sra::SraAnimation::load_beside(&file, sra, model.bones.len()).ok());
+        self.moves = MonsterMoves::parse(bytes, clips.as_ref()).map(std::sync::Arc::new);
         self
     }
 
@@ -192,6 +207,9 @@ impl MonsterAttributes {
                 v.enemies
             )
         }));
+        if let Some(moves) = &self.moves {
+            lines.extend(moves.lines(name));
+        }
         lines
     }
 }
@@ -210,8 +228,10 @@ pub(crate) mod tests {
         let first = array + 0x40;
         let senses = first + 0x80 * variants.len();
         let combat = senses + 0x20;
-        let masks = combat + 0x20;
-        bytes.resize(base + masks + 0x40, 0);
+        let masks = combat + 0x40;
+        let enums = masks + 0x20;
+        let attack = enums + 0x40;
+        bytes.resize(base + attack + 0x40, 0);
         let data = &mut bytes[base..];
         data[0x1C..0x20].copy_from_slice(&(record as u32).to_le_bytes());
         data[record..record + 4].copy_from_slice(&MONSTER_SIGNATURE.to_le_bytes());
@@ -224,10 +244,23 @@ pub(crate) mod tests {
         }
         data[combat + 6..combat + 8].copy_from_slice(&500i16.to_le_bytes());
         data[combat + 12..combat + 14].copy_from_slice(&1920i16.to_le_bytes());
+        // One attack: thrown from 400, hits between frames 2 and 7.
+        data[combat + 0x14..combat + 0x16].copy_from_slice(&500i16.to_le_bytes());
+        data[combat + 0x1D] = 1;
+        data[combat + 0x25] = 100;
+        data[record + 0x38..record + 0x3C].copy_from_slice(&(attack as u32).to_le_bytes());
+        data[attack..attack + 2].copy_from_slice(&400i16.to_le_bytes());
+        data[attack + 2..attack + 4].copy_from_slice(&300i16.to_le_bytes());
+        data[attack + 7..attack + 16].copy_from_slice(&[5, 18, 2, 0, 7, 0, 3, 1, 0]);
+        data[attack + 0x12] = 70;
+        data[attack + 0x1B] = 1;
+        for number in 0..0x30u8 {
+            data[enums + usize::from(number)] = number + 1;
+        }
         data[masks] = 1;
         for (index, &(sense, turn, initial, triggered, spectral)) in variants.iter().enumerate() {
             let at = first + 0x80 * index;
-            for (slot, block) in [(1, senses), (2, combat), (3, masks)] {
+            for (slot, block) in [(0, enums), (1, senses), (2, combat), (3, masks)] {
                 data[at + 4 * slot..at + 4 * slot + 4].copy_from_slice(&(block as u32).to_le_bytes());
             }
             data[at + 0x24..at + 0x26].copy_from_slice(&5i16.to_le_bytes());
