@@ -150,7 +150,7 @@ Evidence: `docs/notes/level-geometry.md`, `docs/notes/realm-morph.md`,
 | Offset | Meaning |
 |---|---|
 | `+0, +2, +4` | `u16` vertex indices, each `< vertex count` (139,877 of 139,877 shipped faces) |
-| `+6, +8` | attributes (UNKNOWN; copy them) |
+| `+6, +8` | attributes (UNKNOWN; copy them), except bit `0x40` of the byte at `+6`: a trigger face, neither drawn nor solid (`notes/unit-doorways.md`) |
 | `+A` | `u16` byte offset into the texture records, a multiple of 12, or `0xFFFF` = untextured |
 
 ### 4.3 Texture record (12 bytes)
@@ -383,8 +383,9 @@ result.
 - The archive name-hash algorithm.
 - The face attribute words, the room's 8-byte array, the `0x3C`-byte header
   records, the 36-byte table, and the BSP group records' exact meaning. A tool
-  can rebuild BSP groups only once those are decoded. Until then, editing
-  geometry in place (same counts) is safe, while adding faces is not.
+  can rebuild BSP groups only once those are decoded. Until then, added faces
+  work in this engine, which reads the face array and not the BSP, but not in
+  the original.
 - The two tail words of a link record.
 - The placed record's `0x10`, `0x14`, `0x26` fields, the sub-object block, and
   the roles of several parameter commands (`docs/notes/monster-params.md` §5).

@@ -98,6 +98,8 @@ comment.
 | `link <unit> <number> <own> <id>` | one more link: the partner's connection number, this end's, and the partner's unit id (`level-format.md` §7) |
 | `texture <from> <to>` | every face that shows one texture shows another, from any of the sets |
 | `paint <face> <texture>` | one face shows another texture; faces count from 0, as they are stored |
+| `piece <unit> <faces> <x> <y> <z> <facing>` | copy faces of a level, a wall or a whole corridor, with their textures and colours. The middle of their underside goes to the point. `lost:` and `e3:` pick the set |
+| `erase <faces>` | these faces are neither drawn nor solid any more. They keep their numbers |
 | `page <from> <to>` | every face on one texture page uses another page. It fits only pages with the same layout |
 
 A **texture** is a rectangle of a page, written `page:u,v,u,v` with the low
@@ -105,13 +107,20 @@ corner first, such as `1026:64,0,126,62`. A page is 256 by 256 texels and holds
 several: in the released game 93% of the faces show one of 64 by 64
 (`level-format.md` §4.3). A face keeps its way round when its texture changes.
 
+**Faces** are written `3,8-12`. A piece comes from the level as it shipped. Its
+faces get the numbers after those that are there, so later lines can paint or
+erase them. When both levels change in the spectral realm the piece does too; in
+a level with one realm it keeps its material shape.
+
 The changes are applied in memory. The result is a whole unit in the original
 format: when an array grows it moves to the end of the data, and the relocation
 directory follows it. A change that does not fit is an error, never skipped.
 
 **Limits for now:** an added object has no parameters, type or archetype, so it
 suits the player's start and scenery, not a monster that needs settings. A unit
-without any link cannot get its first one. Geometry cannot be changed.
+without any link cannot get its first one. Pieces are not in the original
+game's BSP tree, which this engine does not use: an edited unit is for this
+engine only.
 
 ## 6. The window
 
@@ -172,6 +181,6 @@ those units with `--unit` or `--warp-to`.
 1. Doorways for added links: a `link` line adds the record, but a way through also
    needs a doorway and trigger faces (`docs/notes/unit-doorways.md`).
 2. Joining Turel's fortress, Kain's Retreat and the forges.
-3. Changing geometry, and settings for added monsters.
-4. In the window: links and the checker.
+3. Settings for added monsters.
+4. In the window: pieces, links and the checker.
 5. The Plus experience.
