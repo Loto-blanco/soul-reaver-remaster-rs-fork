@@ -20,6 +20,8 @@ pub struct Document {
     /// The edited level and what is in it.
     pub bytes: Vec<u8>,
     pub facts: UnitFacts,
+    /// Goes up with every change, so a view knows when it is old.
+    pub revision: u64,
 }
 
 impl Document {
@@ -35,11 +37,28 @@ impl Document {
         Self::new(unit.to_string(), file, source.bytes(dat).map_err(text)?, edit)
     }
 
+    /// Start the level `unit` as a copy of `base`. It exists once it is saved.
+    ///
+    /// The copy is of the level as it shipped: it stands alone and does not
+    /// follow the changes to the other.
+    pub fn create(dat: &Path, folder: &Path, base: &str, unit: &str) -> Result<Self, String> {
+        let file = folder.join(format!("{unit}.level"));
+        if file.exists() {
+            return Err(format!("{} is there already", file.display()));
+        }
+        let source = level_edit::resolve(dat, base, None).ok_or(format!("there is no level {base}"))?;
+        let source = source.bytes(dat).map_err(|error| error.to_string())?;
+        let edit = LevelEdit { base: Some(base.to_string()), ..LevelEdit::default() };
+        let mut level = Self::new(unit.to_string(), file, source, edit)?;
+        level.saved = LevelEdit::default();
+        Ok(level)
+    }
+
     fn new(unit: String, file: PathBuf, source: Vec<u8>, edit: LevelEdit) -> Result<Self, String> {
         let source_objects = level::unit_facts(&source).map_err(|error| error.to_string())?.objects.objects.len();
         let (bytes, facts) = applied(&source, &edit)?;
         let (undo, redo) = (Vec::new(), Vec::new());
-        Ok(Self { unit, file, source, source_objects, saved: edit.clone(), edit, undo, redo, bytes, facts })
+        Ok(Self { unit, file, source, source_objects, saved: edit.clone(), edit, undo, redo, bytes, facts, revision: 0 })
     }
 
     pub fn changes(&self) -> &[Change] {
@@ -104,10 +123,12 @@ impl Document {
 
     fn apply(&mut self) -> Result<(), String> {
         (self.bytes, self.facts) = applied(&self.source, &self.edit)?;
+        self.revision += 1;
         Ok(())
     }
 
     /// Place one more object. The result is its number.
+    #[allow(dead_code)] // The window offers it in the next step.
     pub fn add(&mut self, name: &str, position: [i16; 3], facing: i16) -> Result<usize, String> {
         let add = Change::Add { name: name.to_ascii_lowercase(), position, facing };
         // The file must read back.
@@ -159,6 +180,7 @@ impl Document {
     }
 
     /// Give every face on one texture page another page.
+    #[allow(dead_code)] // The window offers it in the next step.
     pub fn repaint(&mut self, from: u16, to: u16) -> Result<(), String> {
         if from == to {
             return Ok(());

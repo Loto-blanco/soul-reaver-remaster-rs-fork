@@ -84,7 +84,7 @@ impl SourceMesh {
         }
     }
 
-    fn from_textured(mesh: object::TexturedMesh) -> Self {
+    pub(crate) fn from_textured(mesh: object::TexturedMesh) -> Self {
         Self {
             positions: mesh.positions,
             uvs: mesh.uvs,
@@ -696,7 +696,7 @@ pub(crate) fn morph_room(mesh: &mut SourceMesh, at: &mut Option<i32>, world: &Wo
 /// First use wins, so the flat fallback is always material 1 and pages follow
 /// in mesh-order first-use order. `BTreeMap` lookup is fine; its iteration is
 /// never used.
-fn remap_mesh(
+pub(crate) fn remap_mesh(
     source: &SourceMesh,
     material_pages: &mut Vec<Option<u16>>,
     page_indices: &mut BTreeMap<u16, u16>,

@@ -932,7 +932,7 @@ pub(crate) fn view_proj(
 // --- fly camera ---
 
 const FLY_LOOK_SENSITIVITY: f32 = 0.003;
-const FLY_SPEED: f32 = 0.8;
+pub(crate) const FLY_SPEED: f32 = 0.8;
 const FLY_FAST_MULTIPLIER: f32 = 3.0;
 /// Frame-time ceiling: a stalled frame cannot teleport the eye through walls.
 const FLY_MAX_STEP: f32 = 0.1;
