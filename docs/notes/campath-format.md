@@ -73,7 +73,7 @@ bytes were enumerated over the full corpus. For a campath record they are:
 | `+0x12` | 2 | unused | zero |
 | `+0x14` | 2 | globally unique authored id | 1,976/1,976 distinct in the whole corpus |
 | `+0x16` | 2 | unused | zero |
-| `+0x18` | 6 | cross-level offset `(x,y,z)` | zero in most; 1,024/2,048-grid values otherwise |
+| `+0x18` | 6 | rotation `(x,y,z)`, 4096 per turn (corrected, `object-rotation-field.md`) | zero in most; quarter turns otherwise |
 | `+0x1E` | 2 | unused | zero |
 | `+0x20` | 6 | world position `(x,y,z)` | in use |
 | `+0x26` | 2 | archetype code | 23 distinct values |

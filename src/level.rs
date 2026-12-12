@@ -148,7 +148,7 @@ pub struct RoomMesh {
 /// One placed object behind header slot `0x00`. `object_type` is the high 16
 /// bits of the record's `+0x28` dword, `instance_id` is its low 16 bits,
 /// `archetype` is the `u16` at `+0x26`, and `flags` is the raw `+0x2C` dword.
-/// The record carries no rotation.
+/// The rotation is the `i16` triple at `+0x18`.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ObjectRecord {
     pub name: String,
@@ -157,6 +157,9 @@ pub struct ObjectRecord {
     pub archetype: u16,
     pub instance_id: u16,
     pub flags: u32,
+    /// Rotation about x, y and z, 4096 units per turn; the third component is
+    /// the facing (`docs/notes/object-rotation-field.md`).
+    pub rotation: [i16; 3],
     /// Offset from `position` to the spectral-realm position; zero for an
     /// object that does not move with the realm shift.
     pub spectral_offset: [i16; 3],
@@ -447,6 +450,8 @@ const OBJECT_COUNT: usize = 0x08;
 const OBJECT_OFFSET: usize = 0x0C;
 const OBJECT_STRIDE: usize = 0x4C;
 const OBJECT_NAME_LEN: usize = 12;
+/// Rotation `x, y, z` (`i16`, 4096 units per turn).
+const OBJECT_ROTATION: usize = 0x18;
 const OBJECT_X: usize = 0x20;
 const OBJECT_ARCHETYPE: usize = 0x26;
 const OBJECT_TYPE: usize = 0x28;
@@ -821,6 +826,9 @@ fn object_report(data: &[u8]) -> Result<ObjectReport, LevelError> {
                 .ok_or(LevelError::ObjectArrayOutOfRange)?,
             instance_id: (type_word & 0xFFFF) as u16,
             flags: read_u32(data, at + OBJECT_FLAGS).ok_or(LevelError::ObjectArrayOutOfRange)?,
+            rotation: [0, 2, 4].map(|step| {
+                read_i16(data, at + OBJECT_ROTATION + step).unwrap_or(0)
+            }),
             spectral_offset: [0, 2, 4].map(|step| {
                 read_i16(data, at + OBJECT_SPECTRAL_OFFSET + step).unwrap_or(0)
             }),
@@ -836,7 +844,8 @@ fn object_report(data: &[u8]) -> Result<ObjectReport, LevelError> {
 
 /// First object named `raziel`, if the room places one: the fly camera's
 /// optional start point. Names compare case-insensitively; the record carries
-/// no facing, so the camera starts looking along -Z.
+/// a facing (`rotation[2]`) that is not used here: the camera starts looking
+/// along -Z.
 pub fn spawn_position(data: &[u8]) -> Option<[f32; 3]> {
     object_report(data).ok()?.objects.iter()
         .find(|object| object.name.eq_ignore_ascii_case("raziel"))
@@ -894,7 +903,7 @@ fn append_markers(mesh: &mut RoomMesh, objects: &[ObjectRecord]) -> Result<(), L
 
 /// Append one real model per placed object and a cube for every name that does
 /// not resolve. Model vertices are translated by the record's world position;
-/// the record carries no rotation and no scale.
+/// the record's rotation is not applied yet, and it carries no scale.
 fn append_objects(
     mesh: &mut RoomMesh,
     objects: &[ObjectRecord],
@@ -2136,6 +2145,10 @@ pub fn object_lines(name: &str, report: &ObjectReport) -> Vec<String> {
             object.object_type,
             object.flags
         );
+        if object.rotation != [0; 3] {
+            let [x, y, z] = object.rotation;
+            line.push_str(&format!(" rot={x},{y},{z}"));
+        }
         if !object.params.is_empty() {
             line.push_str(&format!(" params={}", params_text(&object.params)));
         }
@@ -3228,6 +3241,21 @@ mod tests {
         let report = object_report(&bytes[data_base(2)..]).expect("must decode");
         assert_eq!(report.objects[0].spectral_offset, [-235, 197, -6]);
         assert_eq!(report.objects[1].spectral_offset, [0; 3]);
+    }
+
+    #[test]
+    fn object_array_reads_the_rotation_before_the_position() {
+        let mut bytes = object_pcm(&[("ronin", [100, 0, 0], 0), ("marker", [0, 0, 0], 0)]);
+        let first = bytes.len() - 2 * OBJECT_STRIDE + OBJECT_ROTATION;
+        for (axis, value) in [-1024i16, 12, 2048].iter().enumerate() {
+            bytes[first + 2 * axis..first + 2 * axis + 2].copy_from_slice(&value.to_le_bytes());
+        }
+        let report = object_report(&bytes[data_base(2)..]).expect("must decode");
+        assert_eq!(report.objects[0].rotation, [-1024, 12, 2048]);
+        assert_eq!(report.objects[0].position, [100, 0, 0]);
+        let lines = object_lines("unit", &report);
+        assert_eq!(lines[1], "  object ronin pos=100,0,0 type=0 flags=0 rot=-1024,12,2048");
+        assert_eq!(lines[2], "  object marker pos=0,0,0 type=0 flags=0", "no rotation, same line");
     }
 
     #[test]

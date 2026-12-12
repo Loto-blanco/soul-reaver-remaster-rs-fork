@@ -24,9 +24,9 @@ bytes agree), **INFERRED** (one side only), **UNKNOWN**.
 - **Object placement is data-driven and CONFIRMED at the field level.** The room
   record's object array (`+0x08` count, `+0x0C` offset, `0x4C`-byte source
   records) becomes the level's `0x60`-byte runtime object array. Each record
-  carries a 12-byte name and a **3 x `i16` world position at `+0x20`**. **No
-  rotation matrix, quaternion or angle pair exists in the record**; the
-  `+0x18` triple is a cross-level offset, not orientation.
+  carries a 12-byte name, a **3 x `i16` rotation at `+0x18`** and a **3 x `i16`
+  world position at `+0x20`**. (Corrected 2026-12-12: the `+0x18` triple was
+  first read as a cross-level offset; see `object-rotation-field.md`.)
 - **The 40-byte class is not reused for objects.** Objects are `0x4C` source ->
   `0x60` runtime. Two unrelated 40-byte record families exist (link records at
   slot `0x34` and the 36 -> 40 runtime records at slot `0x3A/0x3B`).
@@ -51,7 +51,7 @@ bytes agree), **INFERRED** (one side only), **UNKNOWN**.
 | P2 | Object source record layout: name[12] at `+0x00`, `+0x0C` always 0, `+0x10` small index, `+0x14` serial, `+0x18` 3 x `i16` offset, `+0x20` 3 x `i16` position, `+0x26` name code, `+0x28` type/id word, `+0x2C` flags | CONFIRMED (shape/position) |
 | P3 | 838 objects across 89 units, 80 distinct names; `+0x20` positions are signed world units and `+0x0C` is zero in all 838 | CONFIRMED |
 | P4 | The runtime object pass matches each name against a 48-entry registry and sets or clears bit `0x4000` at record `+0x2C`; a second pass uses name ordinals and the `+0x18` triple to compute cross-level offsets | CONFIRMED |
-| P5 | No rotation field exists in the 76-byte object record. The `+0x18` triple is consumed as a 3-vector in cross-level subtraction, not as angles | CONFIRMED (absence) / UNKNOWN (where orientation is applied) |
+| P5 | **Corrected 2026-12-12.** The `+0x18` triple is the object's rotation: instance creation copies it into the live rotation (`object-rotation-field.md`). The earlier "no rotation field" finding was wrong | CONFIRMED |
 | B1 | Link records at slot `0x34` are 40 bytes: five `u32`, a 12-byte `<target>,<index>` name, two `u32`; all 89 units carry the slot | CONFIRMED (prior pass re-checked) |
 | B2 | Slot `0x3A/0x3B` is a 36-byte source -> 40-byte runtime table in 7 units. Source: blob offset, sequential index, three constant colour-lane masks, then variable/zero words | CONFIRMED (shape) / UNKNOWN (meaning) |
 | B3 | Objects are not 40-byte records: source stride is `0x4C`, runtime stride is `0x60`, and each record starts with a name | CONFIRMED |
@@ -194,8 +194,8 @@ sets/clears bit `0x4000` at `+0x2C`; a second pass uses a name ordinal and the
 | `0x0C` | 4 | always zero in 838/838 objects | CONFIRMED |
 | `0x10` | 4 | small name/link ordinal (0..13 typical) | INFERRED |
 | `0x14` | 4 | per-unit instance serial | INFERRED |
-| `0x18` | 6 | 3 x `i16` cross-level offset (often zero) | CONFIRMED (use) |
-| `0x1E` | 2 | padding/continuation of the offset triple | UNKNOWN |
+| `0x18` | 6 | 3 x `i16` rotation x, y, z; 4096 units per turn (`object-rotation-field.md`) | CONFIRMED |
+| `0x1E` | 2 | fourth `i16` of the rotation group: 0 in 6025 of 6142 records, else 1..7 | UNKNOWN |
 | `0x20` | 6 | **3 x `i16` world position: x, y, z** | CONFIRMED |
 | `0x26` | 2 | per-name code (e.g. `raziel` 512, `steam` 567) | INFERRED |
 | `0x28` | 4 | low 16 = per-name/instance id; high 16 = type 0..8 | CONFIRMED (split) |
