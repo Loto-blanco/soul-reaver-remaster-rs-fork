@@ -1747,6 +1747,12 @@ fn print_interaction_lines(frame: &mut FrameState) {
     }
 }
 
+/// The installed `OBJECT` folder next to the archive, when there is one.
+fn clips_beside(bigfile: &Path) -> Option<PathBuf> {
+    let folder = bigfile.parent()?.join("OBJECT");
+    folder.is_dir().then_some(folder)
+}
+
 /// Resolve the per-actor animation set for the current live list.
 ///
 /// Without `--sra-dir` this is an empty set and performs no I/O. The labels
@@ -1987,7 +1993,8 @@ fn open_window(
     let unit = options.unit.as_str();
     // The boot spawns land on the first tick, so per-actor animation is resolved
     // lazily then (one pass, never per frame) instead of seeing only the player.
-    let actor_dir = options.sra_dir.clone();
+    // The clips ship beside the archive, so the window finds them by itself.
+    let actor_dir = options.sra_dir.clone().or_else(|| clips_beside(&options.bigfile));
     let actor_store = options.labels_store_sources();
     let actor_exclude = options.sra.is_some().then(|| frame.player()).flatten();
     // The initial scene is the complete set of pages the first frame draws.
@@ -2884,6 +2891,7 @@ impl PlayApp {
                 player_yaw,
             );
         }
+        self.actors.follow_monsters(self.frame.monsters());
         let mut poses = self.actors.poses(
             self.frame.live(),
             tick,
@@ -2892,6 +2900,17 @@ impl PlayApp {
             player,
             player_yaw,
         );
+        // A monster without a clip file still turns.
+        for (&id, brain) in self.frame.monsters() {
+            if !poses.iter().any(|pose| pose.actor == id) {
+                poses.push(ActorPose {
+                    actor: id,
+                    yaw_binary: brain.facing() as f32,
+                    animation: None,
+                    events: Vec::new(),
+                });
+            }
+        }
         if let Some(facing) = self.player_facing()
             && !poses.iter().any(|pose| pose.actor == facing.player)
         {

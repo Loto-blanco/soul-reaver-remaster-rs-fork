@@ -65,12 +65,28 @@ pub struct Play {
     /// Blend-in and clip time in 1/4096 time units.
     blend: i64,
     time: i64,
+    /// Which of this monster's clips it is, counted from 1, and its ticks.
+    serial: u64,
+    ticks: u64,
+}
+
+/// The clip a fighting monster shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shown {
+    /// The animation record.
+    pub anim: usize,
+    pub looping: bool,
+    /// Different for every clip it starts, also when the record repeats.
+    pub serial: u64,
+    /// Ticks since it started.
+    pub ticks: u64,
 }
 
 impl Play {
-    fn new(anim: usize, clip: &MonsterClip, looping: bool) -> Self {
+    fn new(anim: usize, clip: &MonsterClip, looping: bool, serial: u64) -> Self {
         let blend = (clip.blend * 100) << 12;
-        Self { anim, looping, ended: false, blend, time: (clip.start_key * clip.key_time) << 12 }
+        let time = clip.start.min(clip.duration()) << 12;
+        Self { anim, looping, ended: false, blend, time, serial, ticks: 0 }
     }
 
     /// Whole time units played.
@@ -80,6 +96,7 @@ impl Play {
 
     /// One tick: the root's travel in the model's frame.
     fn advance(&mut self, clip: &MonsterClip) -> [i32; 3] {
+        self.ticks += 1;
         let mut passed = clip.speed * 100 * TIME_MULT_PER_TICK >> 12;
         // The clip waits while the old pose blends into it.
         let blended = passed.min(self.blend);
@@ -107,6 +124,8 @@ impl Play {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Fight {
     pub play: Option<Play>,
+    /// Clips started so far.
+    plays: u64,
     /// What the enemy is doing.
     pub doing: u16,
     /// The number from 0 to 99 the chances are compared with.
@@ -217,9 +236,10 @@ impl MonsterBrain {
 
     fn play(&mut self, anim: Option<usize>, looping: bool) -> bool {
         let moves = self.moves();
-        let started = anim.zip(moves).and_then(|(anim, moves)| Some(Play::new(anim, moves.clip(anim)?, looping)));
+        let started = anim.zip(moves).and_then(|(anim, moves)| Some(Play::new(anim, moves.clip(anim)?, looping, self.fight.plays + 1)));
         if started.is_some() {
             self.fight.play = started;
+            self.fight.plays += 1;
         }
         started.is_some()
     }
@@ -239,6 +259,12 @@ impl MonsterBrain {
             self.fight.carry[axis] = total.rem_euclid(0x1000);
             total.div_euclid(0x1000) as i32
         })
+    }
+
+    /// The clip its state plays, or `None` when it stands idle.
+    pub fn shown(&self) -> Option<Shown> {
+        let play = self.fight.play?;
+        Some(Shown { anim: play.anim, looping: play.looping, serial: play.serial, ticks: play.ticks })
     }
 
     /// State 25's entry: the alert clip, once.
@@ -543,6 +569,18 @@ mod tests {
     fn enter(brain: &mut MonsterBrain, state: i32) {
         brain.switch(state);
         brain.run_pending_entry();
+    }
+
+    #[test]
+    fn a_repeated_clip_is_told_apart_by_its_serial() {
+        let mut brain = fighter(2);
+        assert_eq!(brain.shown(), None, "it stands");
+        enter(&mut brain, 25);
+        let first = brain.shown().expect("the alert clip");
+        enter(&mut brain, 25);
+        let second = brain.shown().expect("the alert clip");
+        assert_eq!((first.anim, first.looping, first.ticks), (second.anim, false, 0));
+        assert_ne!(first.serial, second.serial);
     }
 
     fn prey(y: i32) -> Prey {

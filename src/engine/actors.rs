@@ -21,6 +21,8 @@ use std::path::{Path, PathBuf};
 use crate::engine::class::RenderClass;
 use crate::engine::frame::FrameState;
 use crate::engine::live::{LiveArena, LiveId};
+use crate::engine::monster::MonsterBrain;
+use crate::engine::monster_fight::Shown;
 use crate::engine::scene::{ActorPose, SceneAssets};
 use crate::monster_anim::MonsterAnim;
 use crate::pose::SlotPose;
@@ -855,6 +857,12 @@ pub struct ActorAnimation {
     /// A state clip that overrides the motion map (the player's jump, fall
     /// and glide states): `(clip, interpolation frames, mode)` and its start.
     forced: Option<((usize, u8, PlaybackLoop), u64)>,
+    /// The monster model's animation records with the clip of every section.
+    records: Vec<Option<([usize; 3], MonsterAnim)>>,
+    /// The clip this monster's state plays, which overrides everything else.
+    acting: Option<Shown>,
+    /// Where this monster faces (`0` along the model's `-y`).
+    facing: Option<f32>,
 }
 
 impl ActorAnimation {
@@ -870,6 +878,30 @@ impl ActorAnimation {
             (_, Some(next)) => Some((next, tick)),
             (_, None) => None,
         };
+    }
+
+    /// Name the records the monster's states play.
+    pub fn with_records(mut self, records: Vec<Option<([usize; 3], MonsterAnim)>>) -> Self {
+        self.records = records;
+        self
+    }
+
+    /// Show what the monster's AI is doing: the clip of its state and the
+    /// direction it faces.
+    pub fn follow(&mut self, brain: &MonsterBrain) {
+        self.acting = brain.shown();
+        self.facing = Some(brain.facing() as f32);
+    }
+
+    /// The pose of the clip the monster's state plays.
+    fn acting_pose(&mut self, fps: u32) -> Option<Vec<SlotPose>> {
+        let shown = self.acting.filter(|_| !self.selector.is_fixed())?;
+        let (clips, record) = (*self.records.get(shown.anim)?)?;
+        let mode = if shown.looping { PlaybackLoop::Loop } else { PlaybackLoop::Once };
+        // The clip runs on the monster's own clock. Starting each one far past
+        // any real tick keeps it apart from the other clips and from a repeat.
+        let start = shown.serial << 32;
+        self.pose_clip(start + shown.ticks, fps, clips, Some(record), start, mode)
     }
 
     /// `true` when the actor plays a section plan (Raziel's 66-slot plan for
@@ -930,6 +962,9 @@ impl ActorAnimation {
             rotation: None,
             seed: id.index,
             forced: None,
+            records: Vec::new(),
+            acting: None,
+            facing: None,
             event_clock: None,
             fired: Vec::new(),
         }
@@ -1012,6 +1047,9 @@ impl ActorAnimation {
     ///   the new clip only starts advancing once that interpolation ends;
     /// - sections after the first play their own clip on their bone range.
     pub fn poses(&mut self, tick: u64, fps: u32, policy: PlaybackLoop) -> Option<Vec<SlotPose>> {
+        if let Some(poses) = self.acting_pose(fps) {
+            return Some(poses);
+        }
         if let Some(((clip, interp_frames, mode), start)) = self.forced {
             let record = MonsterAnim {
                 speed: 0x1000,
@@ -1289,9 +1327,13 @@ impl ActorAnimations {
             // data the original's idle and wander states play; they replace any
             // stored visual guess (`docs/notes/monster-animation.md`).
             let mut sections = None;
+            let mut records = Vec::new();
             if let Some(table) = assets.monster_anims(&object.name) {
                 labels.idle = table.idle_clip().or(labels.idle);
                 labels.walk = table.walk_clip().or(labels.walk);
+                records = (0..table.anims.len())
+                    .map(|index| Some((table.clips(index)?, table.anims[index])))
+                    .collect();
                 sections = Some(SectionPlan {
                     ranges: table.section_ranges(slots),
                     idle: table.idle_clips(),
@@ -1310,7 +1352,8 @@ impl ActorAnimations {
                 file_name.to_string(),
                 animation,
                 labels,
-            );
+            )
+            .with_records(records);
             resolved.push(match sections {
                 Some(plan) => actor.with_sections(plan),
                 None => actor,
@@ -1369,10 +1412,20 @@ impl ActorAnimations {
         lines
     }
 
+    /// Pass every monster's state on to the actor that draws it.
+    pub fn follow_monsters<'a>(&mut self, monsters: impl Iterator<Item = (&'a LiveId, &'a MonsterBrain)>) {
+        let monsters: BTreeMap<_, _> = monsters.collect();
+        for actor in &mut self.resolved {
+            if let Some(brain) = monsters.get(&actor.id) {
+                actor.follow(brain);
+            }
+        }
+    }
+
     /// Observe each resolved actor and return the poses the scene should apply.
     ///
-    /// The player's own yaw is used for its pose so movement still turns the
-    /// body; every other actor has no authored rotation and keeps yaw zero.
+    /// The player turns on its own yaw and a monster on its facing; every other
+    /// actor keeps yaw zero.
     pub fn poses(
         &mut self,
         live: &LiveArena,
@@ -1393,9 +1446,9 @@ impl ActorAnimations {
             let yaw = if is_player {
                 player_yaw.unwrap_or(0.0)
             } else {
-                0.0
+                actor.facing.unwrap_or(0.0)
             };
-            if animation.is_some() || (is_player && player_yaw.is_some()) {
+            if animation.is_some() || actor.facing.is_some() || (is_player && player_yaw.is_some()) {
                 poses.push(ActorPose {
                     actor: actor.id,
                     yaw_binary: yaw,
@@ -2358,6 +2411,49 @@ mod tests {
         assert_eq!(actor.forced, None, "a clip outside the file is ignored");
         actor.poses(10, fps, loop_);
         assert_eq!(actor.playing.map(|(clip, _)| clip), Some(55), "back on the map");
+    }
+
+    #[test]
+    fn a_monster_shows_the_clip_of_its_state_and_hands_back() {
+        let mut actor = ActorAnimation::new(
+            LiveId { index: 0, generation: 0 },
+            "morlock".to_string(),
+            "MORLOCK.SRA".to_string(),
+            multi_clip_animation(&[(2, 100); 9]),
+            ClipLabels { idle: Some(8), walk: Some(0), jump_up: None, fall: None, land: None },
+        )
+        .with_records(vec![None, Some(([4; 3], super::MonsterAnim {
+            speed: 0x1000, interp_frames: 2, start_frame: 0, alpha: 0, out_interp: 0, out_alpha: 0, clips: [4, -1, -1],
+        }))]);
+        let (fps, loop_) = (crate::sra::ANIMATION_FPS, crate::sra::PlaybackLoop::Loop);
+        actor.selector.observe(0, crate::sra::MotionState::Idle);
+        actor.poses(0, fps, loop_);
+        let attack = |serial, ticks| Some(super::Shown { anim: 1, looping: false, serial, ticks });
+        actor.acting = attack(1, 1);
+        actor.poses(1, fps, loop_);
+        let first = actor.playing;
+        assert_eq!(first.map(|(clip, _)| clip), Some(4));
+        assert!(actor.blend.is_some(), "it blends from the idle pose");
+        // Time stands still for it: the same clip goes on.
+        actor.poses(50, fps, loop_);
+        assert_eq!(actor.playing, first);
+        actor.acting = attack(2, 1);
+        actor.poses(51, fps, loop_);
+        assert_ne!(actor.playing, first, "the same attack again starts over");
+        actor.acting = None;
+        actor.poses(52, fps, loop_);
+        assert_eq!(actor.playing.map(|(clip, _)| clip), Some(8));
+    }
+
+    #[test]
+    fn a_monster_is_drawn_looking_where_it_walks() {
+        for facing in [0, 0x400, 0x800, 0x123] {
+            let turn = crate::pose::rotation_from_binary_angles(0.0, 0.0, facing as f32);
+            // The model looks along -y.
+            let drawn = [-turn[0][1], -turn[1][1]];
+            let walked = crate::engine::perception::turned([0, -1, 0], facing).map(|part| part as f32 / 4096.0);
+            assert!(drawn.iter().zip(walked).all(|(a, b)| (a - b).abs() < 1e-3), "{facing}: {drawn:?} {walked:?}");
+        }
     }
 
     #[test]

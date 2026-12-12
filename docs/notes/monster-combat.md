@@ -172,6 +172,9 @@ After the chain it returns to state 13.
 - `--actor-census` prints them per model.
 - `monster_fight`: the clip that moves the body, the chase, the decision and the
   attack.
+- `actors`: a monster is drawn facing where its AI faces, with the clip its
+  state plays, on the monster's own clock. The window reads the clips from the
+  `OBJECT` folder beside the archive unless `--sra-dir` names another.
 - A hit goes to Raziel's health (`player-health.md` §3b), with its pause of one
   second without further hits.
 - `FrameState::tick_monsters` moves the body: walls stop it, the floor carries
