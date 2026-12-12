@@ -561,7 +561,7 @@ fn run_warp_plan(path: &Path, options: &PlayOptions) -> (super::WarpRunReport, F
     let world = World::load(path, &options.unit).expect("the start unit must load");
     let mut frame = FrameState::new(world);
     let (mut assets, _bank) =
-        SceneAssets::load(path, frame.world().level.entry, None).expect("start assets");
+        SceneAssets::load(path, &frame.world().level, None).expect("start assets");
     let report = headless_warp_plan(&mut frame, ticks, options, &mut assets)
         .expect("the warp schedule must run");
     (report, frame)
@@ -633,7 +633,7 @@ fn an_unknown_warp_target_is_a_typed_error_with_examples() {
     let world = World::load(&path, "under1").expect("the start unit must load");
     let mut frame = FrameState::new(world);
     let (mut assets, _bank) =
-        SceneAssets::load(&path, frame.world().level.entry, None).expect("start assets");
+        SceneAssets::load(&path, &frame.world().level, None).expect("start assets");
     let error = swap_unit(&mut frame, &mut assets, &path, "does-not-exist", WarpReason::Script)
         .expect_err("an unknown unit must be refused");
     match &error {

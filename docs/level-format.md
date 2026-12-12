@@ -349,8 +349,16 @@ result.
     The read queue falls back to loose files after the archive (CONFIRMED
     order; that a loose-only unit loads end to end is INFERRED and untested).
   - Option 2: add an entry to `BIGFILE.DAT`, which needs the UNKNOWN name hash.
-- This engine loads units only from `BIGFILE.DAT` today (`--bigfile`); loose
-  areas are a follow-up.
+- This engine loads a unit from `BIGFILE.DAT` first and then from the loose
+  files under `AREA` and `AREA_E3` beside it (`notes/loose-levels.md`).
+- **The Lost Levels and the 1998 demo.** 89 cut units and 74 demo units ship as
+  loose files in this same format, with 51 models of their own. They are the
+  museum's levels. Read them like any archived unit.
+- **Materials are shared by all levels.** The page number in a texture word is
+  global over `TEXTURES.BIG`, `MOVIES.BIG`, `BONUS.BIG` and `E3.BIG`
+  (`notes/loose-levels.md` §2). A face of any unit can use a page of any other,
+  so reusing a cut level's material in a released level only means writing its
+  page number and UVs.
 
 ## 10. Still UNKNOWN (worth a probe before a full editor)
 

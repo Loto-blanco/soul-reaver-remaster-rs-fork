@@ -67,6 +67,7 @@ mod dds;
 mod engine;
 mod gallery;
 mod level;
+mod loose;
 mod menu;
 mod mesh_entry;
 mod monster_anim;

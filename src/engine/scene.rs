@@ -22,6 +22,7 @@ use crate::engine::live::{LiveArena, LiveId};
 use crate::engine::realm::{self, Realm};
 use crate::engine::world::World;
 use crate::level::{self, LevelError};
+use crate::engine::world::LevelData;
 use crate::object::{self, ModelResolver, ObjectError};
 use crate::object_texture::{self, PageBank};
 use crate::render;
@@ -304,10 +305,10 @@ impl SceneAssets {
     /// bank is moved to the wgpu backend once the window opens.
     pub fn load(
         path: &Path,
-        entry: usize,
+        unit: &LevelData,
         textures: Option<&Path>,
     ) -> Result<(Self, Option<PageBank>), SceneError> {
-        let room = load_room(path, entry)?;
+        let room = load_room(path, unit)?;
         let spawn = room.spawn;
         let level = SourceMesh::from_room(room);
         if level.positions.is_empty() || level.indices.is_empty() {
@@ -347,8 +348,8 @@ impl SceneAssets {
     /// archive-wide [`ModelResolver`] is reused because object models are keyed
     /// by name, not by unit; nothing unit-specific is cached in it. Texture pages
     /// are decoded lazily by the backend, so no page bank is touched here.
-    pub fn reload(&mut self, path: &Path, entry: usize) -> Result<(), SceneError> {
-        let room = load_room(path, entry)?;
+    pub fn reload(&mut self, path: &Path, unit: &LevelData) -> Result<(), SceneError> {
+        let room = load_room(path, unit)?;
         let spawn = room.spawn;
         let level = SourceMesh::from_room(room);
         if level.positions.is_empty() || level.indices.is_empty() {
@@ -652,7 +653,8 @@ impl SceneAssets {
 ///
 /// Shared by [`SceneAssets::load`] and [`SceneAssets::reload`] so the two cannot
 /// pick different room meshes for the same entry.
-fn load_room(path: &Path, entry: usize) -> Result<level::RoomMesh, SceneError> {
+fn load_room(path: &Path, unit: &LevelData) -> Result<level::RoomMesh, SceneError> {
+    let (path, entry) = (unit.file.as_deref().unwrap_or(path), unit.entry);
     match level::read_entry_room_mesh_textured(path, entry, false, None) {
         Ok((_, room)) => Ok(room),
         Err(LevelError::RoomTexturesMissing) => {

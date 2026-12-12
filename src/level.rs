@@ -1295,7 +1295,14 @@ pub fn read_group_world(
 }
 
 /// Parse one archive entry with the same in-memory reader as a loose `.PCM`.
+/// One archive entry as a unit. A loose `.PCM` given as `path` is the whole
+/// unit, and `index` is then ignored.
 fn entry_unit(path: &Path, index: usize) -> Result<(LevelUnit, Vec<u8>), LevelError> {
+    if is_pcm(path) {
+        let bytes = std::fs::read(path).map_err(|_| LevelError::Io)?;
+        let unit = parse_pcm_bytes(&bytes)?;
+        return Ok((unit, bytes));
+    }
     let bytes = entry_bytes(path, index)?;
     let unit = parse_pcm_bytes(&bytes).map_err(|error| LevelError::EntryNotPcm {
         detail: error.to_string(),

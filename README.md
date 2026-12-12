@@ -138,6 +138,8 @@ Windowed mode needs `--textures` and a display:
 ```text
 cargo run -- --play --bigfile <BIGFILE.DAT> --textures <TEXTURES.BIG>
 cargo run -- --play --bigfile <BIGFILE.DAT> --textures <TEXTURES.BIG> --camera player
+cargo run -- --play --bigfile <BIGFILE.DAT> --textures <TEXTURES.BIG> --unit lost:undrct17
+cargo run -- --play --bigfile <BIGFILE.DAT> --textures <TEXTURES.BIG> --unit e3:tower1
 ```
 
 The window draws the unit's room geometry and the player's live model. The
@@ -347,7 +349,7 @@ rules) and §6.1 (object offsets).
 ## Reverse-engineering toolkit
 
 `docs/tools/reverse-engineering.md` documents how the game's behaviour is worked out. The tools themselves are committed:
-- `tools/py/`: the Python research scripts (`level_params.py`, `param_census.py`, `monster_variants.py`, `pe_va_read.py`, `pe_find_refs.py`, `placed_rotation.py`, `unit_ids.py`), standard library only, read-only, run with `python -I`;
+- `tools/py/`: the Python research scripts (`level_params.py`, `param_census.py`, `monster_variants.py`, `pe_va_read.py`, `pe_find_refs.py`, `placed_rotation.py`, `unit_ids.py`, `loose_levels.py`), standard library only, read-only, run with `python -I`;
 - `tools/ghidra/`: generic `DumpAll.java` and `Refs.java`.
 
 The guide covers:
