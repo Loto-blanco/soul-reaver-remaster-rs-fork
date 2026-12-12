@@ -110,6 +110,7 @@ Header fields are dwords, often called "slots" (slot `k` is byte `4k`).
 | `0x4C` | | water fog `far, near` (not used by this engine) | CONFIRMED |
 | `0x78` | `0x1E` | placed-object count (equals the room's count) | CONFIRMED |
 | `0x98` | `0x26` | pointer to the unit's own NUL-terminated name | CONFIRMED |
+| `0xF8` | `0x3E` | the unit's own **id**, different in all 375 units (compared as `i16`). Monsters' allowed-zone lists name it (`notes/monster-perception.md` §5) | CONFIRMED |
 | `0xD0` / `0xD4` | `0x34` / `0x35` | start / end of the **link table** (§7) | CONFIRMED |
 | `0xE8` / `0xEC` | `0x3A` / `0x3B` | count / pointer of the 36-byte colour/parameter table (7 units only; meaning UNKNOWN) | CONFIRMED shape |
 

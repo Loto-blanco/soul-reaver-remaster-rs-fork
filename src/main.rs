@@ -3312,7 +3312,8 @@ fn push_actor(bytes: &[u8], index: Option<usize>, rows: &mut Vec<Row>) -> Result
         return Ok(());
     }
     let model = object::parse_object(bytes)?;
-    rows.push((index, model.name, block, monster_data::MonsterAttributes::parse(bytes)));
+    let monster = monster_data::MonsterAttributes::parse(bytes).map(|monster| monster.with_eye(&model));
+    rows.push((index, model.name, block, monster));
     Ok(())
 }
 

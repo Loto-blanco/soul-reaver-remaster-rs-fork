@@ -9,6 +9,8 @@ per variant (docs/notes/monster-params.md section 6). The file keeps the
 original 32-bit layout; the runtime widens pointers, so runtime offsets map
 back by removing 4 bytes per preceding pointer. `--dump` adds a hex dump of
 the record and each variant, which is how the layout was found.
+Under each variant it prints the senses block, the notice fields and the type
+masks (docs/notes/monster-perception.md section 1).
 The Rust equivalent is the `variant` lines of `--actor-census`. Read-only.
 """
 import struct
@@ -68,6 +70,12 @@ def main(argv):
                   'behaviour=%d,%d spectral=%d collision=%d' % (
                       index, h16(0x14), h16(0x18), h16(0x1A), h16(0x1C), h16(0x30), h16(0x32),
                       region[at + 0x34], region[at + 0x35], region[at + 0x37], region[at + 0x26]))
+            senses, combat, masks = struct.unpack_from('<3I', region, at + 4)
+            print('    senses=%s memory=%d' % (struct.unpack_from('<9h', region, senses), h16(0x24)))
+            if combat:
+                print('    alert_ms=%d notice_range=%d' % struct.unpack_from('<h4xh', region, combat + 6))
+            if masks:
+                print('    enemies=0x%x allies=0x%x prey=0x%x fourth=0x%x' % struct.unpack_from('<4I', region, masks))
             if dump:
                 hexdump(region, at, 0x50)
     return 0

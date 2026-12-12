@@ -179,6 +179,8 @@ impl AssetSource for ImmediateSource {
             let class = classify_loaded(model.class_flags, &model.prototype);
             let actor = ActorProfile::parse(&bytes)?;
             let textured = object::textured_mesh(&model);
+            let monster = crate::monster_data::MonsterAttributes::parse(&bytes)
+                .map(|monster| monster.with_eye(&model));
             return Ok(AssetCompletion::Loaded(
                 request.clone(),
                 ModelAsset {
@@ -186,7 +188,7 @@ impl AssetSource for ImmediateSource {
                     textured,
                     class,
                     actor,
-                    monster: crate::monster_data::MonsterAttributes::parse(&bytes),
+                    monster,
                 },
             ));
         }
