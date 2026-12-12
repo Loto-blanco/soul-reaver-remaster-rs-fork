@@ -119,12 +119,14 @@ changes the cut set has no unit without a start, and the Undercity is joined to
 the released game. Still open: `lair34`, which was never shipped, the two other
 large groups, and the forges.
 
-This engine does not follow links while playing yet, so the joins only show in
-the checker. Reach a unit with `--unit` or `--warp-to`.
+Raziel walks through every doorway whose other side has one too. The three added
+links have no doorway of their own yet, so they only show in the checker: reach
+those units with `--unit` or `--warp-to`.
 
 ## 7. Next steps
 
-1. Walking from one unit to the next through its links.
+1. Doorways for added links: a `link` line adds the record, but a way through also
+   needs a doorway and trigger faces (`docs/notes/unit-doorways.md`).
 2. Joining Turel's fortress, Kain's Retreat and the forges.
 3. Changing geometry, removing objects, and settings for added monsters.
 4. An editing window.

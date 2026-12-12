@@ -1,8 +1,8 @@
 # Unit warp: swapping the loaded room at runtime
 
-This note records the world-swap machinery that level transitions will eventually
-drive. The swap itself is built and verified; **the trigger that decides when to
-swap is still UNKNOWN** and is deliberately not guessed.
+This note records the world-swap machinery behind the `--warp-*` flags. Walking
+from one unit to the next uses the same loading step but keeps the player moving;
+its trigger and arrival are in `unit-doorways.md`.
 
 ## What exists
 
@@ -70,24 +70,17 @@ are functions of the global tick. That is expected, not a defect: the pair
 
 ## What is still UNKNOWN
 
-**No trigger is known.** The evidence so far:
+The trigger of the **warp gates**. The evidence so far:
 
 - `portal` objects are **realm-shift** portals (material to spectral), not level
   warps. Their `type` field takes only four values (`0`, `3`, `6`, `12`), which is
   an enum of portal kinds, not a unit reference. Crossing one changes realm, not
   room.
-- A unit link graph is decoded (855 edges, every one resolving to a real unit),
-  but it has no per-object binding: only 15 of 136 units have a 1:1 portal-to-link
-  cardinality, so ordering does not explain the mapping.
 - The level-transition object appears to be `warpg`: exactly two per unit, present
   in only nine units (`cathy58`, `cathy62`, `under3`, `city6`, `oracle1`,
   `aluka43`, `out10`, `chrono17`, `stone15`). **None of those units is reachable
   from the game's debug level menu**, so the runtime trace of a `warpg` crossing
   cannot be performed without progressing the game first.
-
-When that binding is found, the only change required is to call the existing swap
-seam with the resolved target unit; placement, determinism, digest reporting and
-the console contract are already in place.
 
 ## Limits
 

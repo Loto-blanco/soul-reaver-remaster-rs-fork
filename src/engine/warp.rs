@@ -6,15 +6,14 @@
 //! a value, the trigger reason token, the schedule entry an argv flag parses to,
 //! and the deterministic rule that picks where the player appears.
 //!
-//! # The object-driven trigger is UNKNOWN
+//! # Triggers
 //!
-//! `warpg` objects exist in only nine units (`cathy58 cathy62 under3 city6
-//! oracle1 aluka43 out10 chrono17 stone15`), two per unit, and none are reachable
-//! from the game's debug level menu. The decoded unit link graph (855 edges)
-//! carries no per-object binding, so which `warpg` instance points at which unit
-//! is **UNKNOWN**. Nothing here guesses that binding: a warp target is always
-//! supplied explicitly by a flag (today) or by a real trigger (later), and the
-//! future trigger would call the same seam with the unit it resolved.
+//! Walking through a doorway changes the unit ([`crate::engine::doorway`]); that
+//! swap does not use the placement rule, because the player keeps walking.
+//!
+//! The other way between units, the warp gates, is not implemented. Their
+//! doorways name `warpgate` instead of a unit, and `warpg` objects stand in nine
+//! units (`cathy58 cathy62 under3 city6 oracle1 aluka43 out10 chrono17 stone15`).
 
 use std::path::Path;
 
@@ -37,6 +36,8 @@ pub enum WarpReason {
     Script,
     /// The target places no `raziel`, so the fallback placement was used.
     SpawnMissing,
+    /// The player walked through a doorway.
+    Walk,
 }
 
 impl WarpReason {
@@ -47,6 +48,7 @@ impl WarpReason {
             Self::Key => "key",
             Self::Script => "script",
             Self::SpawnMissing => "spawn-missing",
+            Self::Walk => "walk",
         }
     }
 }

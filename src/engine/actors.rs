@@ -1365,6 +1365,22 @@ impl ActorAnimations {
         })
     }
 
+    /// Drop every actor but this one.
+    pub fn keep_only(&mut self, id: Option<LiveId>) {
+        self.resolved.retain(|actor| Some(actor.id) == id);
+        self.unresolved.clear();
+    }
+
+    /// Go on with the actors of `before` that are still in this set, so their
+    /// clips do not start again.
+    pub fn take_playing(&mut self, before: Self) {
+        for actor in before.resolved {
+            if let Some(slot) = self.resolved.iter_mut().find(|slot| slot.id == actor.id) {
+                *slot = actor;
+            }
+        }
+    }
+
     pub fn resolved(&self) -> &[ActorAnimation] {
         &self.resolved
     }

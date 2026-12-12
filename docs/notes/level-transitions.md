@@ -9,6 +9,9 @@ directory and the archive was opened read-only.
 Date: 2026-11-24. Evidence class per claim: **CONFIRMED** (code/bytes agree, or
 two independent observations agree), **INFERRED** (one side only), **UNKNOWN**.
 
+> Superseded for level changes: the way between units is in the room record, not
+> in placed objects. See `unit-doorways.md`. The census below still holds.
+
 ## Verdict
 
 **UNKNOWN. No portal object carries a resolvable target unit, so no level

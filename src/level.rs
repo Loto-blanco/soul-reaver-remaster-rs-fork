@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use crate::bigfile;
 
@@ -426,10 +427,10 @@ impl fmt::Display for LevelError {
 fn read_u16(bytes: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_le_bytes(bytes.get(at..at.checked_add(2)?)?.try_into().ok()?))
 }
-fn read_u32(bytes: &[u8], at: usize) -> Option<u32> {
+pub(crate) fn read_u32(bytes: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(bytes.get(at..at.checked_add(4)?)?.try_into().ok()?))
 }
-fn read_i16(bytes: &[u8], at: usize) -> Option<i16> {
+pub(crate) fn read_i16(bytes: &[u8], at: usize) -> Option<i16> {
     Some(i16::from_le_bytes(bytes.get(at..at.checked_add(2)?)?.try_into().ok()?))
 }
 
@@ -454,6 +455,10 @@ const TEXTURE_STRIDE: usize = 12;
 const FACE_TEXTURE_OFFSET: usize = 0x0A;
 const VERTEX_STRIDE: usize = 12;
 const FACE_STRIDE: usize = 12;
+/// Face byte `+6`, bit `0x40`: an invisible trigger face. It has no texture and
+/// no collision (`docs/notes/unit-doorways.md`).
+const FACE_ATTRIBUTES: usize = 6;
+const FACE_TRIGGER: u8 = 0x40;
 
 /// Object array in the same room record: count at `+0x08`, data-base-relative
 /// array offset at `+0x0C`, records of `0x4C` bytes.
@@ -555,11 +560,34 @@ pub struct RoomTriangles {
 /// Room triangles as integers. This is the single parse step shared by the
 /// renderer mesh and the collision mesh: [`room_mesh`] widens these positions
 /// 1:1 to `f32` instead of reading the arrays a second time.
+///
+/// Trigger faces are left out: the original neither draws them nor collides
+/// with them. [`trigger_faces`] gives them.
 fn room_triangles(data: &[u8]) -> Result<RoomTriangles, LevelError> {
+    Ok(all_room_triangles(data)?.0)
+}
+
+fn is_trigger(data: &[u8], face: usize) -> bool {
+    data.get(face + FACE_ATTRIBUTES).is_some_and(|bits| bits & FACE_TRIGGER != 0)
+}
+
+/// The room's trigger faces: the byte offset of their signal record and their
+/// three points. A face without a signal is left out.
+pub(crate) fn trigger_faces(data: &[u8]) -> Result<Vec<(u16, [[i32; 3]; 3])>, LevelError> {
+    let (room, triggers) = all_room_triangles(data)?;
+    Ok(triggers
+        .into_iter()
+        .filter(|(signal, _)| *signal != u16::MAX)
+        .map(|(signal, face)| (signal, face.map(|vertex| room.vertices[vertex as usize])))
+        .collect())
+}
+
+/// The room's faces, and its trigger faces with their last field.
+fn all_room_triangles(data: &[u8]) -> Result<(RoomTriangles, Vec<(u16, [u32; 3])>), LevelError> {
     let room_offset =
         read_u32(data, 4 * SLOT_ROOM_RECORD).ok_or(LevelError::GeometryRecordOutOfRange)?;
     if room_offset == 0 {
-        return Ok(RoomTriangles::default());
+        return Ok(Default::default());
     }
     let record = room_offset as usize;
     if record.checked_add(ROOM_FACE_OFFSET + 4).is_none_or(|end| end > data.len()) {
@@ -575,6 +603,7 @@ fn room_triangles(data: &[u8]) -> Result<RoomTriangles, LevelError> {
         array_range(data.len(), field(ROOM_FACE_OFFSET), faces, FACE_STRIDE)
             .ok_or(LevelError::GeometryArrayOutOfRange)?;
     let mut triangles = RoomTriangles::default();
+    let mut triggers = Vec::new();
     for at in (vertex_start..vertex_end).step_by(VERTEX_STRIDE) {
         let mut xyz = [0i32; 3];
         for (axis, value) in xyz.iter_mut().enumerate() {
@@ -592,9 +621,13 @@ fn room_triangles(data: &[u8]) -> Result<RoomTriangles, LevelError> {
             }
             *value = u32::from(index);
         }
-        triangles.faces.push(face);
+        if is_trigger(data, at) {
+            triggers.push((read_u16(data, at + FACE_TEXTURE_OFFSET).unwrap_or(u16::MAX), face));
+        } else {
+            triangles.faces.push(face);
+        }
     }
-    Ok(triangles)
+    Ok((triangles, triggers))
 }
 
 /// Room record `+0x3C`: data-base-relative offset of the spectral morph list
@@ -727,7 +760,8 @@ pub struct RoomTextureFaces {
 
 /// Resolve every room face's `+0x0A` byte offset into the `+0x34` record array.
 /// The offset is relative to that array, not the data base; `0xFFFF` and
-/// non-12-aligned or out-of-span offsets are counted, never clamped.
+/// non-12-aligned or out-of-span offsets are counted, never clamped. Trigger
+/// faces are left out, as in [`room_triangles`].
 fn room_texture_faces(data: &[u8]) -> Result<RoomTextureFaces, LevelError> {
     let room_offset =
         read_u32(data, 4 * SLOT_ROOM_RECORD).ok_or(LevelError::GeometryRecordOutOfRange)?;
@@ -753,7 +787,7 @@ fn room_texture_faces(data: &[u8]) -> Result<RoomTextureFaces, LevelError> {
         .ok_or(LevelError::GeometryArrayOutOfRange)?;
     let mut out =
         RoomTextureFaces { faces: Vec::with_capacity(faces as usize), ..RoomTextureFaces::default() };
-    for at in (face_start..face_end).step_by(FACE_STRIDE) {
+    for at in (face_start..face_end).step_by(FACE_STRIDE).filter(|&at| !is_trigger(data, at)) {
         let offset = read_u16(data, at + FACE_TEXTURE_OFFSET)
             .ok_or(LevelError::GeometryArrayOutOfRange)?;
         let resolved = (offset != u16::MAX)
@@ -1227,15 +1261,18 @@ pub fn read_entry_objects(
     Ok(vec![(unit.name, report)])
 }
 
-/// The object array of a unit's bytes together with the integer room triangles
-/// for the collision mesh and the morph, from one parse.
-pub fn unit_world(bytes: &[u8]) -> Result<(String, ObjectReport, RoomTriangles, RoomMorph), LevelError> {
+/// What a unit's bytes hold for the world, from one parse: the name, the
+/// objects, the room triangles of the collision mesh, the morph and the doorways.
+pub fn unit_world(
+    bytes: &[u8],
+) -> Result<(String, ObjectReport, RoomTriangles, RoomMorph, Vec<crate::engine::doorway::Doorway>), LevelError> {
     let unit = parse_pcm_bytes(bytes)?;
     let data = &bytes[unit.structure.data_base..];
     let objects = object_report(data)?;
     let triangles = room_triangles(data)?;
     let morph = room_morph(data)?;
-    Ok((unit.name, objects, triangles, morph))
+    let doorways = crate::engine::doorway::doorways(data)?;
+    Ok((unit.name, objects, triangles, morph, doorways))
 }
 
 /// Everything a validity check needs from one unit's bytes.
@@ -1539,12 +1576,29 @@ pub fn scan_archive_objects(path: &Path) -> Result<Vec<(String, ObjectReport)>, 
 /// BIGFILE suffix fallback) stay in one place. The match is case-insensitive;
 /// `None` means no entry carries that name.
 pub fn resolve_unit_entry(path: &Path, name: &str) -> Option<usize> {
-    scan_archive_levels(path)
-        .ok()?
-        .units
-        .into_iter()
-        .find(|unit| unit.name.eq_ignore_ascii_case(name))
-        .map(|unit| unit.entry)
+    archived_names(path)?.get(&name.to_ascii_lowercase()).copied()
+}
+
+/// Unit names by archive entry. Reading them takes the whole archive, so the
+/// last one read is kept for as long as the file does not change.
+fn archived_names(path: &Path) -> Option<Arc<BTreeMap<String, usize>>> {
+    type Kept = (PathBuf, u64, Option<std::time::SystemTime>, Arc<BTreeMap<String, usize>>);
+    static LAST: Mutex<Option<Kept>> = Mutex::new(None);
+    let file = std::fs::metadata(path).ok()?;
+    let (size, changed) = (file.len(), file.modified().ok());
+    let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((of, len, at, names)) = last.as_ref()
+        && (of.as_path(), *len, *at) == (path, size, changed)
+    {
+        return Some(names.clone());
+    }
+    let mut names = BTreeMap::new();
+    for unit in scan_archive_levels(path).ok()?.units {
+        names.entry(unit.name.to_ascii_lowercase()).or_insert(unit.entry);
+    }
+    let names = Arc::new(names);
+    *last = Some((path.to_path_buf(), size, changed, names.clone()));
+    Some(names)
 }
 
 /// Reachability summary for one start unit.
@@ -3046,12 +3100,29 @@ mod tests {
         std::fs::write(&path, archive(&[named_geometry_pcm("under1", &vertices, &faces)]))
             .expect("synthetic archive must be writable");
 
-        let (name, report, triangles, morph) = unit_world(&unit_bytes(&path, 0).expect("must read")).expect("must decode");
+        let (name, report, triangles, morph, doorways) = unit_world(&unit_bytes(&path, 0).expect("must read")).expect("must decode");
         assert_eq!(name, "under1");
         assert!(morph.vertices.is_empty(), "the synthetic unit authors no morph list");
         assert_eq!(report.count, 0, "the synthetic unit places no objects");
         assert_eq!(triangles.vertices, vec![[-3, 4, 5], [7, -8, 9], [0, 1, 2]]);
         assert_eq!(triangles.faces, vec![[0, 1, 2]]);
+        assert!(doorways.is_empty());
+    }
+
+    #[test]
+    fn trigger_faces_are_neither_drawn_nor_solid() {
+        let mut bytes = textured_pcm(&[[0, 1, 2], [2, 1, 0], [1, 2, 0]], &[0, 40, 0xFFFF], &[7]);
+        let base = data_base(2);
+        let faces = read_u32(&bytes, base + 16 + ROOM_FACE_OFFSET).unwrap() as usize;
+        for face in [1, 2] {
+            bytes[base + faces + face * FACE_STRIDE + FACE_ATTRIBUTES] = 0x44;
+        }
+        let data = &bytes[base..];
+        assert_eq!(room_triangles(data).expect("must decode").faces, [[0, 1, 2]]);
+        assert_eq!(textured_room_mesh(data).expect("must expand").vertices.len(), 3);
+        let triggers = trigger_faces(data).expect("must decode");
+        assert_eq!(triggers.len(), 1, "the one with a signal");
+        assert_eq!(triggers[0].0, 40);
     }
 
     #[test]

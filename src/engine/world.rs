@@ -11,6 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::engine::collision::CollisionMesh;
+use crate::engine::doorway::Doorway;
 use crate::engine::placed::{PlacedDb, PlacedObject};
 use crate::level::{self, GroupWorldRoom, LevelError, RoomMorph, RoomTriangles};
 use crate::level_edit::{self, Experience, UnitSource};
@@ -44,6 +45,8 @@ pub struct World {
     pub collision: CollisionMesh,
     pub room: RoomTriangles,
     pub morph: RoomMorph,
+    /// The ways into the next units; none in a `--group` world.
+    pub doorways: Vec<Doorway>,
 }
 
 /// Why a world could not be built.
@@ -90,13 +93,14 @@ impl World {
         let Some(source) = level_edit::resolve(dat, name, experience.as_deref()) else {
             return Err(WorldError::UnitNotFound { name: name.to_string() });
         };
-        let (unit_name, report, triangles, morph) = level::unit_world(&source.bytes(dat)?)?;
+        let (unit_name, report, triangles, morph, doorways) = level::unit_world(&source.bytes(dat)?)?;
         let mut world = Self::from_report(unit_name, source.entry, &report);
         (world.level.source, world.level.experience) = (source, experience);
         world.collision =
             CollisionMesh::from_room_triangles(&triangles.vertices, &triangles.faces);
         world.room = triangles;
         world.morph = morph;
+        world.doorways = doorways;
         Ok(world)
     }
 
@@ -114,6 +118,7 @@ impl World {
             collision: CollisionMesh::default(),
             room: RoomTriangles::default(),
             morph: RoomMorph::default(),
+            doorways: Vec::new(),
         }
     }
 
@@ -178,6 +183,7 @@ impl World {
             collision: CollisionMesh::from_room_triangles(&vertices, &faces),
             room: RoomTriangles::default(),
             morph: RoomMorph::default(),
+            doorways: Vec::new(),
         }
     }
 }

@@ -24,6 +24,7 @@ use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
 
 use crate::cli_out::outln;
+use crate::engine::doorway::Doorway;
 use crate::engine::actor::ActorProfile;
 use crate::engine::monster::MonsterSetup;
 use crate::monster_data::MonsterAttributes;
@@ -1396,15 +1397,8 @@ fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedCounts, RunE
 /// first tick after the swap (exactly like a fresh boot). Headless rebuilds them
 /// after that tick; the window resets `actors_loaded` so its next tick reloads.
 ///
-/// # Future trigger (the named seam)
-///
-/// A real object-driven transition would call this same function with the unit
-/// name its trigger resolves and a [`WarpReason`]. No such trigger is wired, and
-/// none is invented here: the `warpg` placed-object binding to a unit link is
-/// **UNKNOWN**. `warpg` appears in only nine units (`cathy58 cathy62 under3 city6
-/// oracle1 aluka43 out10 chrono17 stone15`), none reachable from the debug level
-/// menu, and the decoded 855-edge link graph carries no per-object binding. The
-/// caller must always supply the target; this seam never invents one.
+/// Walking through a doorway uses [`walk_through`] instead: there the player
+/// keeps moving rather than being placed.
 pub fn swap_unit(
     frame: &mut FrameState,
     assets: &mut SceneAssets,
@@ -1425,9 +1419,64 @@ pub fn swap_unit(
         Err(error) => return Err(RunError::World(error)),
     };
     let (player, placed_at_spawn) = warp::placement(&world);
-    let unit = world.level.clone();
-    let to = world.level.name.clone();
     frame.enter_unit(world, player);
+    let reason = if placed_at_spawn {
+        reason
+    } else {
+        WarpReason::SpawnMissing
+    };
+    boot_entered_unit(frame, assets, bigfile, from, reason)
+}
+
+/// Follow the player through `door` into the next unit, when there is one.
+///
+/// The two units meet at the same doorway, so the player's place in the new one
+/// is the old place plus the difference between the twins' corners
+/// (`docs/notes/unit-doorways.md`). A doorway whose unit or twin does not exist
+/// stays shut: the player steps back and the result is `None`.
+fn walk_through(
+    frame: &mut FrameState,
+    assets: &mut SceneAssets,
+    bigfile: &Path,
+    door: &Doorway,
+) -> Result<Option<WarpOutcome>, RunError> {
+    let from = frame.world().level.name.clone();
+    let experience = frame.world().level.experience.clone();
+    let world = match World::load_with(bigfile, &door.target, experience) {
+        Ok(world) => Some(world),
+        Err(WorldError::UnitNotFound { .. }) => None,
+        Err(error) => return Err(RunError::World(error)),
+    };
+    let twin = world.and_then(|world| {
+        let twin = world.doorways.iter().find(|twin| twin.number == door.target_number)?;
+        let shift = std::array::from_fn(|axis| twin.corner[axis] - door.corner[axis]);
+        Some((world, shift))
+    });
+    let Some((world, shift)) = twin else {
+        frame.step_back();
+        return Ok(None);
+    };
+    frame.walk_into_unit(world, shift);
+    boot_entered_unit(frame, assets, bigfile, from, WarpReason::Walk).map(Some)
+}
+
+/// The console line for one doorway: the swap, or that it leads nowhere.
+fn crossing_line(door: &Doorway, outcome: Option<&WarpOutcome>) -> String {
+    match outcome {
+        Some(outcome) => outcome.line(),
+        None => format!("doorway to={},{} closed: no such unit or doorway", door.target, door.target_number),
+    }
+}
+
+/// Load what the unit the frame just entered needs, and describe the change.
+fn boot_entered_unit(
+    frame: &mut FrameState,
+    assets: &mut SceneAssets,
+    bigfile: &Path,
+    from: String,
+    reason: WarpReason,
+) -> Result<WarpOutcome, RunError> {
+    let unit = frame.world().level.clone();
     assets.reload(bigfile, &unit).map_err(RunError::scene)?;
     let counts = boot_world(frame, bigfile)?;
     if frame.interactions_enabled() {
@@ -1436,15 +1485,10 @@ pub fn swap_unit(
         let base = assets.interaction_collision(frame.world());
         frame.install_interaction_base(base);
     }
-    let reason = if placed_at_spawn {
-        reason
-    } else {
-        WarpReason::SpawnMissing
-    };
     Ok(WarpOutcome {
         from,
-        to,
-        player,
+        to: unit.name,
+        player: frame.player_position().unwrap_or([0; 3]),
         reason,
         placed: counts.placed,
         admitted: counts.admitted,
@@ -1853,12 +1897,13 @@ fn apply_script_tick(frame: &mut FrameState, script: &InputScript, tick: u64) {
 }
 
 /// Run `ticks` fixed steps with `script` applied from tick 0 and measure the
-/// player's committed movement. Pure with respect to I/O: tests can call it on
-/// a synthetic [`FrameState`] without an archive or a window.
+/// player's committed movement. `cross` follows the player through a doorway;
+/// the function itself does no I/O.
 pub fn run_script_ticks(
     frame: &mut FrameState,
     script: &InputScript,
     ticks: u64,
+    cross: &mut dyn FnMut(&mut FrameState, &Doorway) -> Result<(), RunError>,
 ) -> Result<MovementReport, RunError> {
     let start = frame.player_position().unwrap_or([0; 3]);
     let mut blocked_ticks = 0u64;
@@ -1877,6 +1922,9 @@ pub fn run_script_ticks(
             && after[1] == before[1]
         {
             blocked_ticks = blocked_ticks.saturating_add(1);
+        }
+        if let Some(door) = frame.take_crossing() {
+            cross(frame, &door)?;
         }
     }
     Ok(MovementReport {
@@ -1897,7 +1945,11 @@ fn run_scripted(
     assets: &mut SceneAssets,
 ) -> Result<(), RunError> {
     let _counts = boot_world(&mut frame, &options.bigfile)?;
-    let report = run_script_ticks(&mut frame, script, u64::from(ticks))?;
+    let report = run_script_ticks(&mut frame, script, u64::from(ticks), &mut |frame, door| {
+        let outcome = walk_through(frame, assets, &options.bigfile, door)?;
+        outln!("{}", crossing_line(door, outcome.as_ref()));
+        Ok(())
+    })?;
     if !options.clip_assign.is_empty() {
         apply_clip_assign(
             options,
@@ -2778,26 +2830,41 @@ impl PlayApp {
             reason,
         )?;
         outln!("{}", outcome.line());
-        // The per-actor set and the inspector file list belong to the unit we
-        // left. Block the reload until the new unit's boot actors are live, then
-        // `load_actors_if_ready` rebuilds them for the new live list.
         self.actors = ActorAnimations::default();
-        self.actors_loaded = true;
-        self.actor_reload_after = Some(self.frame.ticks());
-        if let Some(inspect) = self.inspect.as_mut() {
-            inspect.clear();
-        }
+        self.unit_changed();
         if let Some(spawn) = self.assets.render_spawn() {
             let camera = FlyCamera::looking_at_with_up(spawn, [0.0; 3], true);
             self.fly = camera;
             self.start = camera;
+        }
+        Ok(())
+    }
+
+    /// Follow the player through a doorway. Raziel's animation goes on.
+    fn walk_through(&mut self, door: &Doorway) -> Result<(), RunError> {
+        let outcome = walk_through(&mut self.frame, &mut self.assets, &self.bigfile, door)?;
+        outln!("{}", crossing_line(door, outcome.as_ref()));
+        if outcome.is_some() {
+            self.actors.keep_only(self.frame.player());
+            self.unit_changed();
+        }
+        Ok(())
+    }
+
+    /// Reset the presentation state that belonged to the unit we left.
+    fn unit_changed(&mut self) {
+        // Block the per-actor reload until the new unit's boot actors are live,
+        // then `load_actors_if_ready` rebuilds the set for the new live list.
+        self.actors_loaded = true;
+        self.actor_reload_after = Some(self.frame.ticks());
+        if let Some(inspect) = self.inspect.as_mut() {
+            inspect.clear();
         }
         self.base_title = format!("soul reaver - {}", self.frame.world().level.name);
         self.title = self.base_title.clone();
         if let Some(window) = &self.window {
             window.set_title(&self.title);
         }
-        Ok(())
     }
 
     /// Advance the `--warp-cycle` list by one unit. Returns `true` when the
@@ -2945,13 +3012,14 @@ impl PlayApp {
         let Some(directory) = self.actor_dir.as_deref() else {
             return Ok(());
         };
-        let actors = ActorAnimations::load(
+        let mut actors = ActorAnimations::load(
             &self.frame,
             &mut self.assets,
             Some(directory),
             &self.actor_store,
             self.actor_exclude,
         )?;
+        actors.take_playing(std::mem::take(&mut self.actors));
         for line in actors.diagnostic_lines() {
             outln!("{line}");
         }
@@ -3343,6 +3411,13 @@ impl ApplicationHandler for PlayApp {
             return;
         }
         print_interaction_lines(&mut self.frame);
+        if let Some(door) = self.frame.take_crossing()
+            && let Err(error) = self.walk_through(&door)
+        {
+            self.init_error = Some(error.to_string());
+            event_loop.exit();
+            return;
+        }
         // One-shot `--warp-to`: swap after the first completed tick, so the
         // normal boot path runs first instead of being bypassed.
         if self.warp_to.is_some() && self.frame.ticks() >= 1 {
@@ -4159,7 +4234,7 @@ mod tests {
     fn blocked_ticks_counts_a_sweep_that_cannot_commit_any_delta() {
         let script = InputScript::parse("forward:30").expect("script must parse");
         let mut frame = FrameState::new(wall_world());
-        let report = run_script_ticks(&mut frame, &script, 30).expect("scripted run");
+        let report = run_script_ticks(&mut frame, &script, 30, &mut |_, _| Ok(())).expect("scripted run");
 
         assert_eq!(report.ticks, 30);
         assert_eq!(report.start, [0, 0, 0]);
@@ -4172,7 +4247,7 @@ mod tests {
     fn blocked_ticks_is_zero_when_the_player_moves() {
         let script = InputScript::parse("forward:30").expect("script must parse");
         let mut frame = FrameState::new(free_world());
-        let report = run_script_ticks(&mut frame, &script, 30).expect("scripted run");
+        let report = run_script_ticks(&mut frame, &script, 30, &mut |_, _| Ok(())).expect("scripted run");
 
         assert_eq!(report.blocked_ticks, 0);
         assert_eq!(report.start, [0, 0, 0]);
@@ -4189,12 +4264,12 @@ mod tests {
         let script = InputScript::parse("forward:1").expect("script must parse");
 
         let mut bound = FrameState::new(free_world());
-        assert!(run_script_ticks(&mut bound, &script, 1)
+        assert!(run_script_ticks(&mut bound, &script, 1, &mut |_, _| Ok(()))
             .expect("scripted run")
             .player_bound);
 
         let mut unbound = FrameState::new(playerless_world());
-        let report = run_script_ticks(&mut unbound, &script, 1).expect("scripted run");
+        let report = run_script_ticks(&mut unbound, &script, 1, &mut |_, _| Ok(())).expect("scripted run");
         assert!(!report.player_bound, "no raziel record means no bound player");
     }
 
@@ -4391,7 +4466,7 @@ mod tests {
         let mut frame = FrameState::new(offset_world());
         frame.queue_spawn("monster_wallcr", [9600, -7000, 11510]);
         let report =
-            run_script_ticks(&mut frame, &InputScript::default(), 2).expect("script ticks");
+            run_script_ticks(&mut frame, &InputScript::default(), 2, &mut |_, _| Ok(())).expect("script ticks");
         assert!(report.player_bound);
         assert_eq!(
             frame.view().eye,
