@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use document::Document;
-use library::{Entry, Origin};
+use library::{Entry, Models, Origin, Part};
 use view::View;
 
 use crate::level_edit::Experience;
@@ -45,6 +45,13 @@ enum Leave {
     New { base: String, unit: String },
 }
 
+/// What the right panel shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Level,
+    Add,
+}
+
 /// An object on its way with the pointer.
 struct Drag {
     object: usize,
@@ -54,18 +61,28 @@ struct Drag {
     moved: bool,
 }
 
+/// How far from an object its copy appears, in world units.
+const BESIDE: i16 = 400;
+
 pub struct Editor {
     options: Options,
     title: String,
     models: ModelResolver,
     levels: Vec<Entry>,
-    loading: Option<Receiver<Result<Vec<Entry>, String>>>,
+    /// What can be added to a level.
+    placeable: Models,
+    loading: Option<Receiver<Result<Part, String>>>,
     open: Option<Open>,
     selected: Option<usize>,
     hovered: Option<usize>,
     drag: Option<Drag>,
     search: String,
     only: Option<Origin>,
+    page: Page,
+    model_search: String,
+    models_of: Option<Origin>,
+    /// The model that the next click places.
+    adding: Option<String>,
     /// Keep a moved object as high over the floor as it was.
     follow_floor: bool,
     names: bool,
@@ -89,6 +106,7 @@ impl Editor {
             title: experience.title.clone(),
             models,
             levels: Vec::new(),
+            placeable: Models::new(),
             loading: Some(library::load(options.dat.clone(), experience)),
             options,
             open: None,
@@ -97,6 +115,10 @@ impl Editor {
             drag: None,
             search: String::new(),
             only: None,
+            page: Page::Level,
+            model_search: String::new(),
+            models_of: None,
+            adding: None,
             follow_floor: true,
             names: false,
             help: false,
@@ -132,7 +154,7 @@ impl Editor {
         let objects = level.facts.objects.objects.len();
         self.message = (format!("{}: {objects} objetos.", level.unit), false);
         self.open = Some(Open { shown: level.revision, level, view });
-        (self.selected, self.hovered, self.drag) = (None, None, None);
+        (self.selected, self.hovered, self.drag, self.adding) = (None, None, None, None);
         Ok(())
     }
 
@@ -181,6 +203,24 @@ impl Editor {
         saved
     }
 
+    /// Place an object and choose it.
+    fn add(&mut self, name: &str, position: [i16; 3], facing: i16) {
+        if let Some(open) = &mut self.open {
+            let added = open.level.add(name, position, facing);
+            self.selected = added.as_ref().ok().copied().or(self.selected);
+            self.report(added.map(drop), &format!("{name} añadido."));
+        }
+    }
+
+    /// One more of the chosen object, beside it.
+    fn duplicate(&mut self) {
+        let Some(open) = &self.open else { return };
+        let Some(object) = self.selected.and_then(|object| open.level.facts.objects.objects.get(object)) else { return };
+        let [x, y, z] = object.position;
+        let (name, facing) = (object.name.clone(), object.rotation[2]);
+        self.add(&name, [x.saturating_add(BESIDE), y, z], facing);
+    }
+
     fn remove_selected(&mut self) {
         if let Some(object) = self.selected.take() {
             self.change(|level| level.remove(object));
@@ -213,12 +253,14 @@ impl Editor {
 
     /// Bring the window up to date before a frame is drawn.
     fn refresh(&mut self) {
-        let found = self.loading.as_ref().map(Receiver::try_recv);
-        match found {
-            Some(Ok(Ok(levels))) => (self.levels, self.loading) = (levels, None),
-            Some(Ok(Err(error))) => (self.message, self.loading) = ((error, true), None),
-            Some(Err(TryRecvError::Disconnected)) => self.loading = None,
-            Some(Err(TryRecvError::Empty)) | None => {}
+        while let Some(found) = self.loading.as_ref().map(Receiver::try_recv) {
+            match found {
+                Ok(Ok(Part::Levels(levels))) => self.levels = levels,
+                Ok(Ok(Part::Models(models))) => self.placeable = models,
+                Ok(Err(error)) => self.message = (error, true),
+                Err(TryRecvError::Disconnected) => self.loading = None,
+                Err(TryRecvError::Empty) => break,
+            }
         }
         if let Some(open) = &mut self.open
             && open.shown != open.level.revision
@@ -283,6 +325,28 @@ mod tests {
             let open = self.editor.open.as_ref().expect("a level");
             open.level.facts.objects.objects.first().map(|object| object.position)
         }
+    }
+
+    #[test]
+    fn a_chosen_model_goes_where_the_ground_is_clicked() {
+        let mut desk = Desk::new();
+        desk.editor.adding = Some("marker".to_string());
+        let ground = TORCH + vec2(150.0, 100.0);
+        desk.button(ground, true);
+        desk.button(ground, false);
+        let objects = &desk.editor.open.as_ref().expect("a level").level.facts.objects.objects;
+        let [x, y, z] = objects[1].position;
+        assert!(objects[1].name == "marker" && x > 50 && y < -50 && z == 0, "nearer and to the right: {x} {y} {z}");
+        assert_eq!((desk.editor.selected, desk.editor.adding.clone()), (Some(1), None));
+
+        desk.key(Key::D, Modifiers::COMMAND);
+        let objects = &desk.editor.open.as_ref().expect("a level").level.facts.objects.objects;
+        assert_eq!((objects.len(), objects[2].position), (3, [x + super::BESIDE, y, z]));
+        assert_eq!(desk.editor.selected, Some(2));
+
+        desk.editor.adding = Some("marker".to_string());
+        desk.key(Key::Escape, Modifiers::NONE);
+        assert_eq!((desk.editor.adding.clone(), desk.editor.selected), (None, Some(2)), "escape stops adding first");
     }
 
     /// The middle of the level's part of the window, where the torch is.

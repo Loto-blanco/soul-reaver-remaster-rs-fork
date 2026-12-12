@@ -39,6 +39,10 @@ pub struct View {
     floors: CollisionMesh,
     objects: Vec<Shown>,
     models: BTreeMap<String, Option<SourceMesh>>,
+    /// Where each texture page is in the scene's list.
+    known: BTreeMap<u16, u16>,
+    /// The model that is about to be placed.
+    ghost: Option<String>,
 }
 
 /// What the pointer is on.
@@ -72,6 +76,8 @@ impl View {
             floors: CollisionMesh::from_room_triangles(&triangles.vertices, &triangles.faces),
             objects: Vec::new(),
             models: BTreeMap::new(),
+            known: BTreeMap::new(),
+            ghost: None,
         };
         view.update(open, models)?;
         if let Some([x, y, z]) = start {
@@ -101,6 +107,8 @@ impl View {
             floors: CollisionMesh::from_room_triangles(&[], &[]),
             objects: Vec::new(),
             models: BTreeMap::new(),
+            known: BTreeMap::new(),
+            ghost: None,
         };
         view.update(open, models).expect("the same room");
         view
@@ -113,12 +121,7 @@ impl View {
             self.room = room(open)?;
             self.pages = open.facts.pages.clone();
         }
-        self.objects = open.facts.objects.objects.iter().map(|object| {
-            let model = self.models.entry(object.name.clone()).or_insert_with(|| {
-                models.textured(&object.name).filter(|mesh| !mesh.indices.is_empty()).map(SourceMesh::from_textured)
-            });
-            shown(object, model.as_ref())
-        }).collect();
+        self.objects = open.facts.objects.objects.iter().map(|object| shown(object, self.model(&object.name, models))).collect();
 
         let (mut pages, mut known) = (vec![None], BTreeMap::new());
         let mut meshes: Vec<MeshData> = vec![remap_mesh(&self.room, &mut pages, &mut known)];
@@ -128,7 +131,36 @@ impl View {
             DrawItem { mesh: MeshHandle(mesh), world, visible: true, class: 0, part: None }
         }).collect();
         (self.scene.meshes, self.scene.material_pages) = (meshes, pages);
+        (self.known, self.ghost) = (known, None);
         Ok(())
+    }
+
+    fn model(&mut self, name: &str, models: &mut ModelResolver) -> Option<&SourceMesh> {
+        if !self.models.contains_key(name) {
+            let mesh = models.textured(name).filter(|mesh| !mesh.indices.is_empty()).map(SourceMesh::from_textured);
+            self.models.insert(name.to_string(), mesh);
+        }
+        self.models.get(name).and_then(Option::as_ref)
+    }
+
+    /// Draw the model `name` at a point although it is not in the level, or
+    /// stop doing so.
+    pub fn show_ghost(&mut self, ghost: Option<(&str, [i16; 3])>, models: &mut ModelResolver) {
+        let own = self.objects.len() + 1;
+        let name = ghost.map(|(name, _)| name.to_string());
+        if self.ghost != name {
+            self.scene.meshes.truncate(own);
+            self.scene.items.truncate(own);
+            if let Some(name) = &name {
+                let mesh = shown(&ObjectRecord::default(), self.model(name, models)).mesh;
+                self.scene.meshes.push(remap_mesh(&mesh, &mut self.scene.material_pages, &mut self.known));
+                self.scene.items.push(DrawItem { mesh: MeshHandle(own as u32), world: [0; 3], visible: true, class: 0, part: None });
+            }
+            self.ghost = name;
+        }
+        if let (Some(item), Some((_, place))) = (self.scene.items.get_mut(own), ghost) {
+            item.world = place.map(i32::from);
+        }
     }
 
     pub fn mvp(&self) -> [[f32; 4]; 4] {
@@ -151,12 +183,17 @@ impl View {
 
     /// The nearest thing on the ray, and how far it is.
     pub fn hit(&self, ray: &Ray) -> Option<(Hit, f32)> {
-        let room = ray.mesh(&self.room.positions, &self.room.indices, [0.0; 3]).map(|at| (Hit::Room, at));
+        let room = self.hit_room(ray).map(|at| (Hit::Room, at));
         let objects = self.objects.iter().enumerate().filter_map(|(index, object)| {
             let mesh = &object.mesh;
             Some((Hit::Object(index), ray.mesh(&mesh.positions, &mesh.indices, object.place)?))
         });
         objects.chain(room).min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    /// Where the ray meets the room itself.
+    pub fn hit_room(&self, ray: &Ray) -> Option<f32> {
+        ray.mesh(&self.room.positions, &self.room.indices, [0.0; 3])
     }
 
     /// The highest floor under a point, looked for from a step above it.

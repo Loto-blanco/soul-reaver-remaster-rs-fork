@@ -78,9 +78,13 @@ objects. The window's text is in Spanish.
 | `W` `A` `S` `D`, `Q` `E`, wheel | fly; `Shift` is faster |
 | `F` | go to the chosen object |
 | `R`, `Shift`+`R` | turn it by 45 degrees |
-| `Del` | remove it |
+| `Ctrl`+`D`, `Del` | duplicate it, remove it |
 | `Ctrl`+`Z`, `Ctrl`+`Y`, `Ctrl`+`S` | undo, redo, save |
 | `F5` | save and play the level in the game |
+
+**Adding objects:** the `Añadir` tab lists every object of the released game, the
+cut levels and the demo. Choose one and click on the ground; with `Shift` you
+place several, `Esc` stops.
 
 **A new level:** right-click a level in the list, or click one of the demo, and
 give it a name. It starts as a copy; the original stays as it is.

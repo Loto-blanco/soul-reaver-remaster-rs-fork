@@ -46,6 +46,19 @@ pub fn level_files(dat: &Path, area: &str) -> Vec<(String, PathBuf)> {
     files
 }
 
+/// Every model of one loose set, `OBJECT` or `OBJECT_E3`, by lower-case name.
+pub fn object_names(dat: &Path, folder: &str) -> Vec<String> {
+    let Some(root) = dat.parent() else { return Vec::new() };
+    let entries = std::fs::read_dir(root.join(folder)).into_iter().flatten().flatten();
+    let mut names: Vec<String> = entries
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| root.join(folder).join(name).join(format!("{name}.PCM")).is_file())
+        .map(|name| name.to_ascii_lowercase())
+        .collect();
+    names.sort();
+    names
+}
+
 /// Whether `name` asks for a loose set explicitly.
 pub fn is_explicit(name: &str) -> bool {
     name.starts_with(LOST_PREFIX) || name.starts_with(DEMO_PREFIX)

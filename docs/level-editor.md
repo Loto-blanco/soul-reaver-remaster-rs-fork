@@ -120,6 +120,10 @@ The controls are in the README. How it behaves:
   written.
 - Moving the same object again rewrites its line, so a file stays short. A whole
   drag is one undo step. Comments in a file are kept.
+- `Añadir` offers the names that the levels of the three sets place and the
+  loose models. The model follows the pointer until it is placed. An added
+  object has no parameters (§5), a duplicate neither: a monster then acts with
+  the defaults of its kind.
 - A moved object keeps its height over the floor. `Seguir el suelo` turns that
   off.
 - A level made from another one has a `base` line. It copies the level as it
@@ -158,5 +162,5 @@ those units with `--unit` or `--warp-to`.
    needs a doorway and trigger faces (`docs/notes/unit-doorways.md`).
 2. Joining Turel's fortress, Kain's Retreat and the forges.
 3. Changing geometry, and settings for added monsters.
-4. In the window: adding objects, materials, links and the checker.
+4. In the window: materials, links and the checker.
 5. The Plus experience.

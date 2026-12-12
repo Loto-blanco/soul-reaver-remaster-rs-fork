@@ -4,7 +4,7 @@
 use egui::{Align, Button, Color32, DragValue, Key, KeyboardShortcut, Layout, Modifiers, Panel, Rect, RichText, ScrollArea, TextEdit, Ui};
 
 use super::library::Origin;
-use super::{Editor, Leave};
+use super::{Editor, Leave, Page};
 
 /// The spectral blue of the chosen thing, and the warm one of its facing.
 pub(super) const ACCENT: Color32 = Color32::from_rgb(88, 214, 196);
@@ -14,12 +14,13 @@ const FAULT: Color32 = Color32::from_rgb(255, 120, 110);
 const SAVE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::S);
 const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
 const REDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Y);
+const COPY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::D);
 const PLAY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F5);
 
 /// The longest name a new level can have: a link stores it with a number.
 const LONGEST_NAME: usize = 8;
 
-const HELP: [(&str, &str); 12] = [
+const HELP: [(&str, &str); 13] = [
     ("Clic", "elegir un objeto"),
     ("Arrastrar un objeto", "moverlo por el suelo"),
     ("Mayús + arrastrar", "subirlo o bajarlo"),
@@ -28,6 +29,7 @@ const HELP: [(&str, &str); 12] = [
     ("Rueda", "acercarse o alejarse"),
     ("F", "ir al objeto elegido"),
     ("R / Mayús + R", "girarlo 45 grados"),
+    ("Ctrl+D", "duplicarlo"),
     ("Supr", "quitarlo"),
     ("Ctrl+Z / Ctrl+Y", "deshacer / rehacer"),
     ("Ctrl+S", "guardar"),
@@ -82,11 +84,14 @@ impl Editor {
         if hit(&REDO) {
             self.change(|level| level.redo());
         }
+        if hit(&COPY) {
+            self.duplicate();
+        }
         let key = |modifiers, key| ctx.input_mut(|input| input.consume_key(modifiers, key));
         if key(Modifiers::NONE, Key::Delete) {
             self.remove_selected();
         }
-        if key(Modifiers::NONE, Key::Escape) {
+        if key(Modifiers::NONE, Key::Escape) && self.adding.take().is_none() {
             self.selected = None;
         }
         if key(Modifiers::NONE, Key::F)
@@ -148,6 +153,7 @@ impl Editor {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.weak(match (&self.open, self.selected, self.drag.is_some()) {
                     (None, ..) => "",
+                    _ if self.adding.is_some() => "Clic en el suelo para colocarlo · Mayús: colocar varios · Esc cancela",
                     (_, _, true) => "Mayús: subir o bajar",
                     (_, Some(_), _) => "Arrastra para mover · R gira · F enfoca · Supr quita",
                     _ => "Clic en un objeto para elegirlo · arrastra el fondo para mirar · W A S D para volar",
@@ -221,9 +227,18 @@ impl Editor {
     }
 
     fn inspector(&mut self, ui: &mut Ui) {
-        ui.add_space(6.0);
-        ui.heading("Objeto");
         ui.set_min_width(ui.available_width());
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            for (page, name) in [(Page::Level, "Objetos"), (Page::Add, "Añadir")] {
+                ui.selectable_value(&mut self.page, page, RichText::new(name).size(15.0));
+            }
+        });
+        ui.separator();
+        if self.page == Page::Add {
+            self.palette(ui);
+            return;
+        }
         let Some(open) = &self.open else { return };
         match self.selected.and_then(|object| Some((object, open.level.facts.objects.objects.get(object)?.clone()))) {
             None => {
@@ -261,13 +276,14 @@ impl Editor {
             ui.label("Mira a");
             ui.add(egui::Slider::new(&mut degrees, 0.0..=360.0).suffix("°").fixed_decimals(0))
         }).inner;
-        let mut remove = false;
+        let (mut copy, mut remove) = (false, false);
         ui.horizontal(|ui| {
             let down = ui.add_enabled(floor.is_some(), Button::new("Al suelo")).on_hover_text("Lo apoya en el suelo que tiene debajo");
             if let (true, Some(floor)) = (down.clicked(), floor) {
                 position[2] = floor.clamp(i16::MIN.into(), i16::MAX.into()) as i16;
                 moved = Some(false);
             }
+            copy = ui.button("Duplicar").on_hover_text("Ctrl+D").clicked();
             remove = ui.button("Quitar").on_hover_text("Supr").clicked();
         });
         if floor.is_none() {
@@ -280,9 +296,56 @@ impl Editor {
             let facing = ((degrees * 4096.0 / 360.0).round() as i32).rem_euclid(4096) as i16;
             self.change(|level| level.turn(object, facing, turned.dragged() && !turned.drag_started()));
         }
+        if copy {
+            self.duplicate();
+        }
         if remove {
             self.remove_selected();
         }
+    }
+
+    /// Everything that can be placed, from the three sets.
+    fn palette(&mut self, ui: &mut Ui) {
+        if self.open.is_none() {
+            ui.weak("Abre un nivel para añadirle objetos.");
+            return;
+        }
+        ui.add(TextEdit::singleline(&mut self.model_search).hint_text("Buscar...").desired_width(f32::INFINITY));
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut self.models_of, None, "Todos");
+            for origin in [Origin::Released, Origin::Cut, Origin::Demo] {
+                ui.selectable_value(&mut self.models_of, Some(origin), origin_name(origin));
+            }
+        });
+        ui.separator();
+        if self.placeable.is_empty() && self.loading.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Leyendo los objetos...");
+            });
+        }
+        let wanted = self.model_search.trim().to_ascii_lowercase();
+        let rows: Vec<(&String, &Origin)> = self
+            .placeable
+            .iter()
+            .filter(|(name, origin)| self.models_of.is_none_or(|only| **origin == only) && name.contains(&wanted))
+            .collect();
+        let height = ui.spacing().interact_size.y;
+        ScrollArea::vertical().id_salt("models").auto_shrink(false).show_rows(ui, height, rows.len(), |ui, range| {
+            for (name, origin) in &rows[range] {
+                ui.horizontal(|ui| {
+                    let chosen = self.adding.as_ref() == Some(*name);
+                    if ui.selectable_label(chosen, *name).clicked() {
+                        self.adding = (!chosen).then(|| name.to_string());
+                    }
+                    ui.weak(match origin {
+                        Origin::Cut => "cortado",
+                        Origin::Demo => "demo",
+                        Origin::New | Origin::Released => "",
+                    });
+                });
+            }
+        });
     }
 
     /// What was changed in this level, line by line.

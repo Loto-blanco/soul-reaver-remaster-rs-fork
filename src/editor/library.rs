@@ -1,10 +1,11 @@
-//! The levels an experience can open, read in the background.
+//! The levels an experience can open and what they are made of, read in the
+//! background.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 
-use crate::level;
+use crate::level::{self, LevelError, UnitFacts};
 use crate::level_edit::Experience;
 use crate::loose;
 
@@ -59,24 +60,73 @@ fn entries(
     entries
 }
 
-/// Read the list without holding up the window.
-pub fn load(dat: PathBuf, experience: Experience) -> Receiver<Result<Vec<Entry>, String>> {
+/// What can be placed in a level, by name, and the first set that has it.
+pub type Models = BTreeMap<String, Origin>;
+
+/// The names that levels place and those of the loose models.
+fn models(placed: [Vec<String>; 3], loose: [Vec<String>; 2]) -> Models {
+    let [released, cut, demo] = placed;
+    let [cut_models, demo_models] = loose;
+    let mut models = Models::new();
+    // A set only adds the names that those before it do not have.
+    for (origin, names) in
+        [(Origin::Released, released), (Origin::Cut, cut), (Origin::Cut, cut_models), (Origin::Demo, demo), (Origin::Demo, demo_models)]
+    {
+        for name in names {
+            models.entry(name.to_ascii_lowercase()).or_insert(origin);
+        }
+    }
+    models
+}
+
+fn placed(facts: impl Iterator<Item = Result<UnitFacts, LevelError>>) -> Vec<String> {
+    facts.flatten().flat_map(|facts| facts.objects.objects).map(|object| object.name).collect()
+}
+
+/// One part of the library, as soon as it is read.
+pub enum Part {
+    Levels(Vec<Entry>),
+    Models(Models),
+}
+
+/// Read the library without holding up the window. The levels come first.
+pub fn load(dat: PathBuf, experience: Experience) -> Receiver<Result<Part, String>> {
     let (send, receive) = channel();
     std::thread::spawn(move || {
         let names = |area: &str| loose::level_files(&dat, area).into_iter().map(|(name, _)| name).collect::<Vec<_>>();
-        let found = level::scan_archive_levels(&dat)
-            .map(|scan| entries(scan.units.into_iter().map(|unit| unit.name), names("AREA"), names("AREA_E3"), &experience))
-            .map_err(|error| error.to_string());
-        // The window may be gone by now.
-        let _ = send.send(found);
+        let text = |error: LevelError| error.to_string();
+        let levels = level::scan_archive_levels(&dat)
+            .map(|scan| entries(scan.units.into_iter().map(|unit| unit.name), names("AREA"), names("AREA_E3"), &experience));
+        // An error here only means that the window is gone.
+        let _ = send.send(levels.map(Part::Levels).map_err(text));
+
+        let loose = |area: &str| {
+            let files = loose::level_files(&dat, area).into_iter();
+            placed(files.map(|(_, path)| std::fs::read(path).map_err(|_| LevelError::Io).and_then(|bytes| level::unit_facts(&bytes))))
+        };
+        let objects = level::archived_facts(&dat).map(|facts| {
+            let released = placed(facts.into_iter().map(|(_, facts)| facts));
+            models([released, loose("AREA"), loose("AREA_E3")], ["OBJECT", "OBJECT_E3"].map(|folder| loose::object_names(&dat, folder)))
+        });
+        let _ = send.send(objects.map(Part::Models).map_err(text));
     });
     receive
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Origin, entries};
+    use super::{Origin, entries, models};
     use crate::level_edit::Experience;
+
+    #[test]
+    fn a_model_belongs_to_the_first_set_that_has_it() {
+        let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        let placed = [names(&["Torch", "torch"]), names(&["torch", "morboss"]), names(&["cptrcha", "morboss"])];
+        let list = models(placed, [names(&["priests", "torch"]), names(&["cptrcha"])]);
+        let list: Vec<_> = list.iter().map(|(name, origin)| (name.as_str(), *origin)).collect();
+        let cut = |name| (name, Origin::Cut);
+        assert_eq!(list, [("cptrcha", Origin::Demo), cut("morboss"), cut("priests"), ("torch", Origin::Released)]);
+    }
 
     #[test]
     fn each_level_is_listed_as_the_experience_has_it() {
