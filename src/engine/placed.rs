@@ -23,6 +23,8 @@ pub struct PlacedObject {
     pub archetype: u16,
     pub flags: u32,
     pub instance_id: u32,
+    /// Rotation about x, y and z, 4096 units per turn (`[2]` is the facing).
+    pub rotation: [i16; 3],
     /// Offset to the spectral-realm position (`docs/notes/realm-morph.md`).
     pub spectral_offset: [i16; 3],
     /// The per-instance parameter list (`docs/notes/monster-params.md`).
@@ -40,6 +42,7 @@ impl PlacedObject {
             archetype: record.archetype,
             flags: record.flags,
             instance_id: u32::from(record.instance_id),
+            rotation: record.rotation,
             spectral_offset: record.spectral_offset,
             params: record.params.clone(),
         }
@@ -123,6 +126,7 @@ mod tests {
             archetype: 7,
             flags: 0,
             instance_id,
+            rotation: [0; 3],
             spectral_offset: [0; 3],
             params: Vec::new(),
         }

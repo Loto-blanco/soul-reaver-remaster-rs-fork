@@ -353,7 +353,7 @@ rest-pose behaviour above.
 `--level-render --bigfile <DAT> --group <PREFIX> --objects` builds a name index
 from the archive's 4th index dword once per run, resolves each placed object to
 its real model, and translates that model by the record's world position (the
-record carries no rotation). Unresolved names fall back to the existing cube
+record's `+0x18` rotation is not applied yet). Unresolved names fall back to the existing cube
 marker. A summary line reports the mesh/marker split; without `--objects` the
 render output is unchanged.
 
@@ -361,7 +361,8 @@ Rendering, textures and the material interior are not decoded; the 24-byte bone
 table and its parent hierarchy **are** decoded (§2.5 above and
 `docs/notes/bone-hierarchy.md`). Animation semantics remain out of scope.
 Object-local up is now confirmed `+Z` (`docs/notes/object-up-axis.md`), so
-placement is a translation with no rotation; the facing/yaw remains undecoded.
+placement needs no axis swap. The facing is the record's `+0x18` rotation
+(`docs/notes/object-rotation-field.md`), not applied yet.
 
 ## 8. Skeletal skinning (deformation only)
 

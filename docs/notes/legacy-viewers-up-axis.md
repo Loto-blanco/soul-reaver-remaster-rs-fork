@@ -45,14 +45,15 @@ the next regression hard: `CameraRig` cannot create an `OrbitCamera` without a
 - one real placed-object model per placed record, or a cube marker when the
   name does not resolve. Placed models are appended with a **translation to the
   record's world position and no rotation** (`level.rs::append_objects` /
-  `append_objects_textured`; the record carries no orientation).
+  `append_objects_textured`; the record's `+0x18` rotation is not applied
+  yet, `object-rotation-field.md`).
 
 The scene is therefore world space: it is dominated by, and anchored to, the
 confirmed Z-up room. The required camera up is **ZUp** for the whole scene.
 Both the room and the placed models are Z-up, so the placed models are upright
 under their translation (`docs/notes/object-up-axis.md`). The placement path is
-still a translation with no rotation; that is now a proven-correct transform,
-not an assumption.
+still a translation: the up axis is proven correct, but the record's rotation
+(`object-rotation-field.md`) is not applied yet.
 
 ## Determinism
 

@@ -378,6 +378,7 @@ mod tests {
             archetype: 0,
             flags: 0,
             instance_id: 0,
+            rotation: [0; 3],
             spectral_offset: [0; 3],
             params: Vec::new(),
         }

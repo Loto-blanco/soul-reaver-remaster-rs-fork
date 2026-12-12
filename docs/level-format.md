@@ -260,7 +260,7 @@ Evidence: `docs/notes/level-geometry.md` §2, `docs/notes/placed-flags.md`,
 | `0x0C` | always `0` | CONFIRMED |
 | `0x10` | small ordinal | INFERRED |
 | `0x14` | per-unit instance serial | INFERRED |
-| `0x18` | 3 × `i16` cross-level offset (used when links resolve) | CONFIRMED use |
+| `0x18` | 3 × `i16` **rotation** about x, y, z, 4096 units per turn; the third (`0x1C`) is the facing. Copied to the live object when it is created (`docs/notes/object-rotation-field.md`) | CONFIRMED |
 | `0x20` | 3 × `i16` **position** x, y, z | CONFIRMED |
 | `0x26` | `u16` per-name code ("archetype") | INFERRED |
 | `0x28` | `u32`: low 16 = instance id, high 16 = type (0..1376, an enum) | CONFIRMED split |
@@ -269,8 +269,8 @@ Evidence: `docs/notes/level-geometry.md` §2, `docs/notes/placed-flags.md`,
 | `0x38` | pointer to a sub-object block | CONFIRMED shape |
 | `0x44` | 3 × `i16` **spectral offset** (§6.1) | CONFIRMED |
 
-There is **no rotation field** in the record (CONFIRMED absence). The player
-is placed at the unit's `raziel` record when it arrives (this engine's rule,
+The engine decodes the rotation (`--level-objects` prints `rot=x,y,z`) but does
+not turn the drawn models with it yet. The player is placed at the unit's `raziel` record when it arrives (this engine's rule,
 `docs/notes/unit-warp.md`; the original's arrival point for portals is
 UNKNOWN), so give a playable unit one. The `0x30`/`0x38` pointers must be in the relocation directory (§2).
 
