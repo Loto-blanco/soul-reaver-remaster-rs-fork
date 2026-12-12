@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::level::{self, Tile, UnitFacts};
-use crate::level_edit::{self, Change, Experience, LevelEdit};
+use crate::level_edit::{self, Change, Experience, LevelEdit, Shipped};
 
 /// A level of an experience, open for editing.
 pub struct Document {
@@ -13,6 +13,8 @@ pub struct Document {
     /// The level before this file's own changes.
     source: Vec<u8>,
     source_objects: usize,
+    /// The levels that pieces come from.
+    shipped: Shipped,
     edit: LevelEdit,
     saved: LevelEdit,
     undo: Vec<LevelEdit>,
@@ -34,7 +36,7 @@ impl Document {
         // The file's own changes are the last; those before it are fixed here.
         let edit = if file.is_file() { source.edits.pop().unwrap_or_default() } else { LevelEdit::default() };
         let text = |error: level::LevelError| error.to_string();
-        Self::new(unit.to_string(), file, source.bytes(dat).map_err(text)?, edit)
+        Self::new(unit.to_string(), file, source.bytes(dat).map_err(text)?, edit, Shipped::new(dat))
     }
 
     /// Start the level `unit` as a copy of `base`. It exists once it is saved.
@@ -49,16 +51,16 @@ impl Document {
         let source = level_edit::resolve(dat, base, None).ok_or(format!("there is no level {base}"))?;
         let source = source.bytes(dat).map_err(|error| error.to_string())?;
         let edit = LevelEdit { base: Some(base.to_string()), ..LevelEdit::default() };
-        let mut level = Self::new(unit.to_string(), file, source, edit)?;
+        let mut level = Self::new(unit.to_string(), file, source, edit, Shipped::new(dat))?;
         level.saved = LevelEdit::default();
         Ok(level)
     }
 
-    fn new(unit: String, file: PathBuf, source: Vec<u8>, edit: LevelEdit) -> Result<Self, String> {
+    fn new(unit: String, file: PathBuf, source: Vec<u8>, edit: LevelEdit, shipped: Shipped) -> Result<Self, String> {
         let source_objects = level::unit_facts(&source).map_err(|error| error.to_string())?.objects.objects.len();
-        let (bytes, facts) = applied(&source, &edit)?;
+        let (bytes, facts) = applied(&source, &edit, &shipped)?;
         let (undo, redo) = (Vec::new(), Vec::new());
-        Ok(Self { unit, file, source, source_objects, saved: edit.clone(), edit, undo, redo, bytes, facts, revision: 0 })
+        Ok(Self { unit, file, source, source_objects, shipped, saved: edit.clone(), edit, undo, redo, bytes, facts, revision: 0 })
     }
 
     pub fn changes(&self) -> &[Change] {
@@ -122,7 +124,7 @@ impl Document {
     }
 
     fn apply(&mut self) -> Result<(), String> {
-        (self.bytes, self.facts) = applied(&self.source, &self.edit)?;
+        (self.bytes, self.facts) = applied(&self.source, &self.edit, &self.shipped)?;
         self.revision += 1;
         Ok(())
     }
@@ -233,8 +235,8 @@ impl Document {
     }
 }
 
-fn applied(source: &[u8], edit: &LevelEdit) -> Result<(Vec<u8>, UnitFacts), String> {
-    let bytes = edit.apply(source)?;
+fn applied(source: &[u8], edit: &LevelEdit, shipped: &Shipped) -> Result<(Vec<u8>, UnitFacts), String> {
+    let bytes = edit.apply(source, shipped)?;
     let facts = level::unit_facts(&bytes).map_err(|error| error.to_string())?;
     Ok((bytes, facts))
 }
@@ -284,11 +286,11 @@ fn own_change(
 #[cfg(test)]
 mod tests {
     use super::Document;
-    use crate::level_edit::{LevelEdit, tests::{painted, unit}};
+    use crate::level_edit::{LevelEdit, Shipped, tests::{painted, unit}};
 
     fn document(text: &str) -> Document {
         let file = std::path::PathBuf::from("lair35.level");
-        Document::new("lair35".to_string(), file, unit(), LevelEdit::parse(text).expect("parses")).expect("opens")
+        Document::new("lair35".to_string(), file, unit(), LevelEdit::parse(text).expect("parses"), Shipped::default()).expect("opens")
     }
 
     fn text(document: &Document) -> String {
@@ -358,7 +360,7 @@ mod tests {
     fn trying_textures_leaves_one_line() {
         let [own, second, third] = ["40:0,0,62,62", "7:0,0,62,62", "8:64,0,126,62"].map(|text| text.parse().expect("a texture"));
         let file = std::path::PathBuf::from("lair35.level");
-        let mut open = Document::new("lair35".to_string(), file, painted(), LevelEdit::default()).expect("opens");
+        let mut open = Document::new("lair35".to_string(), file, painted(), LevelEdit::default(), Shipped::default()).expect("opens");
         open.retexture(own, second).expect("changes");
         open.retexture(second, third).expect("changes");
         assert_eq!(text(&open), "texture 40:0,0,62,62 8:64,0,126,62\n");
