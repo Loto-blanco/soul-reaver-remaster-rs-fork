@@ -67,6 +67,7 @@ mod dds;
 mod engine;
 mod gallery;
 mod level;
+mod level_check;
 mod loose;
 mod menu;
 mod mesh_entry;
@@ -218,6 +219,9 @@ fn dispatch(args: &[String]) -> ExitCode {
     if args.first().is_some_and(|a| a == "--level-reach") {
         return run_level_reach(&args[1..]);
     }
+    if args.first().is_some_and(|a| a == "--level-check") {
+        return run_level_check(&args[1..]);
+    }
     if args.first().is_some_and(|a| a == "--level-objects") {
         return run_level_objects(&args[1..]);
     }
@@ -275,6 +279,7 @@ fn dispatch(args: &[String]) -> ExitCode {
         eprintln!("   or: soul-reaver-remaster-rs --level-links --bigfile <BIGFILE.DAT> --entry <INDEX>");
         eprintln!("   or: soul-reaver-remaster-rs --level-links --bigfile <BIGFILE.DAT> --group <PREFIX>");
         eprintln!("   or: soul-reaver-remaster-rs --level-reach --bigfile <BIGFILE.DAT> [--start <UNIT>]");
+        eprintln!("   or: soul-reaver-remaster-rs --level-check --bigfile <BIGFILE.DAT> [--set <cut|demo|archive>]");
         eprintln!("   or: soul-reaver-remaster-rs --level-geometry <.PCM file | room directory>");
         eprintln!("   or: soul-reaver-remaster-rs --level-render <.PCM file> [--textures <TEXTURES.BIG>]");
         eprintln!("   or: soul-reaver-remaster-rs --level-geometry --bigfile <BIGFILE.DAT> --entry <INDEX>");
@@ -2562,6 +2567,41 @@ fn run_level_reach(args: &[String]) -> ExitCode {
     match level::read_reach(Path::new(dat), &start) {
         Ok(report) => {
             for line in level::reach_lines(&report, &start, names) {
+                outln!("{line}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::from(error.exit_code())
+        }
+    }
+}
+
+/// Headless `--level-check`: what keeps the units of one set from being
+/// playable (`docs/level-editor.md`).
+fn run_level_check(args: &[String]) -> ExitCode {
+    let usage = "expected --level-check --bigfile <DAT> [--set <cut|demo|archive>]";
+    let (mut dat, mut set) = (None, level_check::Set::Cut);
+    for pair in args.chunks(2) {
+        match pair {
+            [flag, value] if flag == "--bigfile" => dat = Some(value.as_str()),
+            [flag, value] if flag == "--set" && level_check::Set::parse(value).is_some() => {
+                set = level_check::Set::parse(value).unwrap_or(set);
+            }
+            _ => {
+                eprintln!("error: {usage}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+    let Some(dat) = dat else {
+        eprintln!("error: {usage}");
+        return ExitCode::from(1);
+    };
+    match level_check::run(Path::new(dat), set) {
+        Ok(lines) => {
+            for line in lines {
                 outln!("{line}");
             }
             ExitCode::SUCCESS

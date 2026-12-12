@@ -344,6 +344,8 @@ result.
   1. add a link record to a reachable neighbour and a matching record back in
      the restored unit (§7);
   2. make sure every object it names exists in `OBJECT/`.
+- **Which cut levels are broken, and where:** `docs/level-editor.md` §4, from
+  `--level-check`.
 - **New units.**
   - Option 1: write a loose file at `\kain2\area\<family>\bin\<unit>.pcm`.
     The read queue falls back to loose files after the archive (CONFIRMED
