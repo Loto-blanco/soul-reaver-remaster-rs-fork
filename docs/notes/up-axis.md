@@ -184,5 +184,7 @@ See `docs/notes/determinism.md`.
 Until December 2026 the orbit and fly cameras reached the Z-up world by swapping
 Y and Z. A swap is a reflection, so every viewer showed rooms and objects with
 left and right exchanged; the third-person camera was right. They now turn the
-frame about X instead. The stored face normals settle which one is right: they
-agree with the winding of the faces only in a right-handed frame.
+frame about X instead. Raziel settles which one is right: the original hangs the
+Soul Reaver on his bone 41, and he carries it on the right arm. That bone rests
+at x = -71 while he faces -Y with +Z up, which is his right side only when the
+world is right-handed.
