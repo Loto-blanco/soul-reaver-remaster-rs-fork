@@ -408,7 +408,7 @@ impl UnitSource {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const ROOM: usize = 0x100;
@@ -420,7 +420,7 @@ mod tests {
 
     /// A unit with one object that has parameters, two texture records and one
     /// link between two words that are not links.
-    fn unit() -> Vec<u8> {
+    pub(crate) fn unit() -> Vec<u8> {
         let mut data = vec![0u8; END];
         let mut pointers = vec![0usize, 4];
         let mut put = |at: usize, value: u32| data[at..at + 4].copy_from_slice(&value.to_le_bytes());
