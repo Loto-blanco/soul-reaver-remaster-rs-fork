@@ -182,7 +182,13 @@ impl Container {
         Ok(Self { pointers, data: bytes[unit.structure.data_base..].to_vec() })
     }
 
-    fn close(self) -> Vec<u8> {
+    fn close(mut self) -> Vec<u8> {
+        // No pointer of a shipped unit is the end of its data, not even the
+        // end of a list.
+        let last = self.data.len();
+        if self.pointers.iter().any(|&at| self.word(at) == Ok(last)) {
+            self.data.extend([0; 4]);
+        }
         let count = self.pointers.len() as u32;
         let mut bytes = count.to_le_bytes().to_vec();
         bytes.extend(self.pointers.iter().flat_map(|&at| (at as u32).to_le_bytes()));
@@ -674,6 +680,9 @@ pub(crate) mod tests {
         let one = size("paint 0 1400:0,0,62,62");
         assert_eq!(size("paint 0 1400:0,0,62,62\npaint 2 1400:0,0,62,62"), one);
         assert_eq!(size("paint 0 1400:0,0,62,62\npaint 2 1401:0,0,62,62"), one + TEXTURE_STRIDE, "it grows in place");
+        let bytes = LevelEdit::parse("paint 0 1400:0,0,62,62").expect("parses").apply(&painted()).expect("applies");
+        let report = level::parse_pcm_bytes(&bytes).expect("decodes").structure.reloc;
+        assert_eq!((report.zero, report.out_of_range), (0, 0), "every pointer is inside");
     }
 
     #[test]
