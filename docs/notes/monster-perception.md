@@ -139,7 +139,7 @@ same outcome for turning and timers.
   only its facing. The original reads the animated bones.
 - The line of sight tests room faces only, not doors or objects.
 - The silent states known to the engine are standing still and crouching.
-- States other than 1, 2, 13, 24 and 25 do nothing yet (`monster-combat.md`).
+- States other than 1, 2, 6, 13, 24 and 25 do nothing yet (`monster-combat.md`).
 - Monster state is still not part of the determinism hash.
 
 **Measured** (10 s standing at the start):

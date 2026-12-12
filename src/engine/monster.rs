@@ -231,13 +231,13 @@ impl MonsterBrain {
             clock: 0,
             alert_until: 0,
             home: [0; 3],
-            fight: Fight::default(),
+            fight: Fight::new(0),
         }
     }
 
-    /// Set where it was placed.
-    pub fn place(mut self, home: [i32; 3]) -> Self {
-        self.home = home;
+    /// Set where it was placed and what its random numbers start from.
+    pub fn place(mut self, home: [i32; 3], seed: u32) -> Self {
+        (self.home, self.fight) = (home, Fight::new(seed));
         self
     }
 
@@ -245,9 +245,13 @@ impl MonsterBrain {
         self.home
     }
 
+    pub(super) fn clock(&self) -> u64 {
+        self.clock
+    }
+
     /// Whether its state moves it on its own.
     pub fn engaged(&self) -> bool {
-        matches!(self.state, 1 | 13 | 24 | 25)
+        matches!(self.state, 1 | 6 | 13 | 24 | 25)
     }
 
     /// The creation step: the ground probe sets the "on ground" flag, the
@@ -296,6 +300,7 @@ impl MonsterBrain {
             return;
         }
         match self.state {
+            6 => self.start_attack(),
             25 => self.play_alert(),
             13 => {}
             _ => self.stand(),
@@ -338,6 +343,8 @@ impl MonsterBrain {
         };
         let memory = u64::try_from(self.setup.variant.memory_seconds).unwrap_or(0);
         let expires = self.clock + memory * TICKS_PER_SECOND;
+        let reach = self.reach();
+        self.fight.watch(position, prey, distance, reach);
         match self.sensed.as_mut() {
             Some(record) => {
                 // A known enemy keeps being tracked; only a sense that fires
@@ -359,11 +366,11 @@ impl MonsterBrain {
     /// (`docs/notes/monster-perception.md` §4): report a newly noticed enemy,
     /// run the state, then the entry of a state it switched to.
     /// `zone` is the id of the unit both the monster and the player are in.
-    /// Returns the step its clip takes.
-    pub fn think(&mut self, position: [i32; 3], prey: &Prey, zone: Option<i16>) -> MonsterAct {
+    /// Returns the step its clip takes and the damage it deals.
+    pub fn think(&mut self, position: [i32; 3], prey: &Prey, zone: Option<i16>, walls: &CollisionMesh) -> MonsterAct {
         self.clock += 1;
         let target = prey.position;
-        let act = MonsterAct { step: self.advance_clip() };
+        let mut act = MonsterAct { step: self.advance_clip(prey), damage: None };
         let enemy = if self.is_enemy() { self.sensed } else { None };
         let notice = enemy.filter(|record| record.fresh).map(|record| {
             match self.setup.variant.notice_range {
@@ -408,11 +415,12 @@ impl MonsterBrain {
                 }
             }
             1 => self.chase(position, prey, enemy, allowed),
-            13 if enemy.is_none() => self.switch(2),
+            6 | 13 if enemy.is_none() => self.switch(2),
+            6 => act.damage = self.attack(position, prey),
             13 if !allowed => self.switch(1),
             13 => {
                 if let Some(record) = enemy {
-                    self.decide(position, prey, record);
+                    self.decide(position, prey, record, walls);
                 }
             }
             _ => {}
@@ -521,11 +529,11 @@ mod tests {
     /// One tick with the sense turn.
     fn step(brain: &mut MonsterBrain, prey: Prey) {
         brain.refresh_senses([0; 3], &prey, &CollisionMesh::default());
-        brain.think([0; 3], &prey, Some(385));
+        brain.think([0; 3], &prey, Some(385), &CollisionMesh::default());
     }
 
     fn prey(x: i32, y: i32, silent: bool) -> Prey {
-        Prey { position: [x, y, 0], sight_point: [x, y, 0], silent }
+        Prey { position: [x, y, 0], sight_point: [x, y, 0], silent, moving: false, facing: 0 }
     }
 
     #[test]

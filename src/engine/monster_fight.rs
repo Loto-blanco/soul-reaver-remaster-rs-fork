@@ -1,23 +1,57 @@
-//! How a monster chases the player (`docs/notes/monster-combat.md`): states 1
-//! and 13 of [`MonsterBrain`], and the clip whose root travel moves it.
+//! How a monster chases and attacks (`docs/notes/monster-combat.md`): states 1,
+//! 6 and 13 of [`MonsterBrain`], and the clip whose root travel moves it.
 
 use std::sync::Arc;
 
+use crate::engine::collision::CollisionMesh;
 use crate::engine::monster::MonsterBrain;
-use crate::engine::perception::{self, Prey, Sensed};
+use crate::engine::perception::{self, Prey, SEEN, Sensed};
 use crate::engine::player_health::approx_distance;
 use crate::engine::player_physics::TIME_MULT_PER_TICK;
-use crate::monster_moves::{MonsterClip, MonsterMoves};
+use crate::monster_moves::{MonsterAttack, MonsterClip, MonsterMoves};
+
+/// Bits of [`MonsterBrain::doing`]: what the enemy is doing, the index of each
+/// chance entry.
+pub const MOVING: u16 = 1 << 0;
+pub const BACK_TURNED: u16 = 1 << 1;
+pub const IN_REACH: u16 = 1 << 3;
+pub const IDLE: u16 = 1 << 4;
+pub const JUST_MISSED: u16 = 1 << 9;
+/// What every refresh measures again; the rest stays until it is used up.
+const MEASURED: u16 = MOVING | BACK_TURNED | IN_REACH | IDLE;
+/// Standing still this long, in ticks (4950 ms), counts as [`IDLE`].
+const IDLE_TICKS: u64 = 297;
+
+/// An attack is thrown within this distance of its own.
+const DISTANCE_MARGIN: i64 = 150;
+/// The player's height must be within this of the attack's.
+const HEIGHT_MARGIN: i64 = 100;
+/// The player counts as facing the monster within this angle (60°).
+const FACING_HALF_CONE: i64 = 0x2AA;
+/// How far the monster feels for walls around it, and the room a step needs.
+const FEELER_LENGTH: i32 = 0x500;
+const FEELER_HEIGHT: i32 = 100;
+const STEP_ROOM: i32 = 750;
+/// The ground a step needs: not higher and not deeper than this.
+const STEP_UP: i32 = 200;
+const STEP_DOWN: i32 = 400;
 
 const WALK: usize = 2;
 const RUN: usize = 3;
+const STEP_AHEAD: usize = 6;
+const STEP_BACK: usize = 7;
+const STEP_LEFT: usize = 8;
+const STEP_RIGHT: usize = 9;
 const ALERT: usize = 0x1D;
+const DODGE: [usize; 2] = [0x28, 0x29];
 
 /// What one tick of a monster does to the world.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct MonsterAct {
     /// The step its clip takes, in world units.
     pub step: [i32; 2],
+    /// Damage it deals to the player.
+    pub damage: Option<i64>,
 }
 
 /// The clip a monster is playing.
@@ -69,12 +103,94 @@ impl Play {
     }
 }
 
-/// The fight's own memory.
+/// The fight's own memory, reset by every state entry where the original does.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Fight {
     pub play: Option<Play>,
+    /// What the enemy is doing.
+    pub doing: u16,
+    /// The number from 0 to 99 the chances are compared with.
+    pub roll: i64,
+    /// The chosen attack and the clip of its chain.
+    pub attack: Option<usize>,
+    chain_step: usize,
+    /// The attack can still hit.
+    hitting: bool,
+    landed: bool,
+    /// A repositioning step or a dodge is playing.
+    stepping: bool,
+    dodging: bool,
+    /// The side it last circled to.
+    side: usize,
+    idle_ticks: u64,
+    seed: u32,
     /// What is left of the last step, in 1/4096 units.
     carry: [i64; 2],
+}
+
+impl Fight {
+    pub fn new(seed: u32) -> Self {
+        Self { side: STEP_LEFT, seed, ..Self::default() }
+    }
+
+    /// The C library's generator.
+    fn random(&mut self) -> i64 {
+        self.seed = self.seed.wrapping_mul(214_013).wrapping_add(2_531_011);
+        i64::from(self.seed >> 16 & 0x7fff)
+    }
+
+    /// A new number every second.
+    pub fn tick_roll(&mut self, clock: u64) {
+        if clock % 60 == 1 {
+            self.roll = self.random() % 100;
+        }
+    }
+
+    /// The sense refresh: what the player is doing now.
+    pub fn watch(&mut self, position: [i32; 3], prey: &Prey, distance: i64, reach: i64) {
+        let mut doing = self.doing & !MEASURED;
+        for (bit, holds) in [
+            (MOVING, prey.moving),
+            (BACK_TURNED, angle_off(position, prey) > 0x400),
+            (IN_REACH, distance < reach),
+            (IDLE, self.idle_ticks >= IDLE_TICKS),
+        ] {
+            doing |= if holds { bit } else { 0 };
+        }
+        self.doing = doing;
+    }
+}
+
+/// How far the player's facing is from the monster.
+fn angle_off(position: [i32; 3], prey: &Prey) -> i64 {
+    let off = (perception::facing_toward(prey.position, position) - prey.facing) & 0xfff;
+    off.min(0x1000 - off)
+}
+
+/// The percent chance of something given what the enemy is doing.
+pub fn chance(doing: u16, table: &[i8; 12]) -> i64 {
+    let (mut miss, mut scale) = (100, 100);
+    for (bit, &percent) in table.iter().enumerate() {
+        let percent = i64::from(percent);
+        if doing & 1 << bit == 0 {
+            continue;
+        }
+        if percent < 0 {
+            scale = (percent + 100) * scale / 100;
+        } else {
+            miss = (100 - percent) * miss / 100;
+        }
+    }
+    (100 - miss) * scale / 100
+}
+
+/// The point `distance` away in the direction `angle`.
+fn ahead(position: [i32; 3], angle: i64, distance: i32) -> [i32; 3] {
+    perception::body_point(position, [0, -distance, 0], angle)
+}
+
+fn raised(point: [i32; 3]) -> [i32; 3] {
+    [point[0], point[1], point[2].saturating_add(FEELER_HEIGHT)]
 }
 
 fn flat_distance(from: [i32; 3], to: [i32; 3]) -> i64 {
@@ -109,7 +225,9 @@ impl MonsterBrain {
     }
 
     /// Advance the clip and turn its root travel into a world step.
-    pub(super) fn advance_clip(&mut self) -> [i32; 2] {
+    pub(super) fn advance_clip(&mut self, prey: &Prey) -> [i32; 2] {
+        self.fight.tick_roll(self.clock());
+        self.fight.idle_ticks = if prey.moving { 0 } else { self.fight.idle_ticks + 1 };
         let facing = self.facing();
         let Some((play, moves)) = self.fight.play.as_mut().zip(self.setup.moves.as_ref()) else {
             return [0; 2];
@@ -177,35 +295,242 @@ impl MonsterBrain {
         self.turn_at(position, target, if tight { rate * 2 } else { rate });
     }
 
-    /// State 13: back to the chase when the player gets out of reach. Its
-    /// attacks are the next slice.
-    pub(super) fn decide(&mut self, position: [i32; 3], prey: &Prey, record: Sensed) {
+    /// State 13: attack, dodge, or step into a better place.
+    pub(super) fn decide(&mut self, position: [i32; 3], prey: &Prey, record: Sensed, walls: &CollisionMesh) {
+        let Some(moves) = self.moves() else { return };
+        let variant = &moves.variants[self.setup.variant_index];
+        let Some(combat) = &variant.combat else { return };
         if record.distance >= self.reach() && self.setup.behaviour != 10 {
             return self.switch(if self.setup.behaviour == 9 { 5 } else { 1 });
         }
-        self.stand();
+        if self.fight.play.is_none_or(|play| play.ended) {
+            (self.fight.stepping, self.fight.dodging) = (false, false);
+        }
+        let watched = angle_off(position, prey) < FACING_HALF_CONE;
+        if !self.fight.dodging && watched && self.fight.roll < chance(self.fight.doing, &combat.dodge) {
+            self.fight.doing = 0;
+            let left = match self.freer_side(position, prey, walls) {
+                0 => self.fight.random() & 1 == 0,
+                side => side < 0,
+            };
+            if self.play(self.action(DODGE[usize::from(!left)]), false) {
+                (self.fight.stepping, self.fight.dodging) = (true, true);
+            }
+        } else if !self.fight.dodging {
+            self.fight.attack = self.choose(&moves, &combat.attacks, position, prey, record);
+            let attack = self.fight.attack.map(|index| &moves.attacks[index]);
+            match self.evaluate(attack, position, prey, record, walls) {
+                Verdict::Attack => {
+                    self.fight.doing = 0;
+                    self.switch(6);
+                }
+                verdict if !self.fight.stepping => {
+                    let crowded = i64::from(combat.crowded);
+                    let step = self.reposition(verdict, crowded, position, prey, record, walls);
+                    if step.is_some_and(|step| self.play(self.action(step), false)) {
+                        self.fight.stepping = true;
+                    } else {
+                        self.stand();
+                    }
+                }
+                _ => {}
+            }
+        }
         self.turn_toward(position, prey.position);
     }
+
+    /// The listed attack whose distance is closest, among those aimed at the
+    /// player's height.
+    fn choose(&self, moves: &MonsterMoves, listed: &[usize], position: [i32; 3], prey: &Prey, record: Sensed) -> Option<usize> {
+        let height = i64::from(prey.sight_point[2]) - i64::from(position[2]);
+        let aimed = listed.iter().copied().filter(|&index| {
+            (height - i64::from(moves.attacks[index].height)).abs() < HEIGHT_MARGIN
+        });
+        aimed.min_by_key(|&index| {
+            let distance = i64::from(moves.attacks[index].distance) * i64::from(self.setup.variant.scale) >> 12;
+            (distance - record.distance).abs()
+        })
+    }
+
+    fn evaluate(&self, attack: Option<&MonsterAttack>, position: [i32; 3], prey: &Prey, record: Sensed, walls: &CollisionMesh) -> Verdict {
+        let leash = i64::from(self.setup.distance_b) + 0x280;
+        if self.setup.behaviour == 7 && flat_distance(prey.position, self.home()) > leash {
+            return Verdict::Wait;
+        }
+        let Some(attack) = attack.filter(|attack| self.fight.roll < chance(self.fight.doing, &attack.chances)) else {
+            return Verdict::Wait;
+        };
+        let off = i64::from(attack.distance) - record.distance;
+        let [x, y, _] = record.local;
+        if off < -DISTANCE_MARGIN {
+            Verdict::TooFar
+        } else if off > DISTANCE_MARGIN {
+            Verdict::TooClose
+        } else if y > 0 || x.abs() > -y || record.senses & SEEN == 0 {
+            Verdict::Wait
+        } else if record.distance < i64::from(FEELER_LENGTH)
+            && walls.line_clear(raised(position), raised(prey.position))
+        {
+            Verdict::Attack
+        } else {
+            Verdict::Wait
+        }
+    }
+
+    /// The step that improves its place, as an action number.
+    fn reposition(&mut self, verdict: Verdict, crowded: i64, position: [i32; 3], prey: &Prey, record: Sensed, walls: &CollisionMesh) -> Option<usize> {
+        let facing = self.facing();
+        let ahead_of_it = record.local[1];
+        let direction = match verdict {
+            Verdict::TooClose => facing + 0x800,
+            Verdict::TooFar => facing,
+            _ if ahead_of_it.abs() < crowded => facing + if ahead_of_it < 0 { 0x800 } else { 0 },
+            // It circles only a player who watches it.
+            _ if angle_off(position, prey) >= FACING_HALF_CONE => return None,
+            _ => match self.freer_side(position, prey, walls) {
+                side if side < 0 => facing + 0x400,
+                side if side > 0 => facing - 0x400,
+                _ => {
+                    if self.fight.random() & 3 == 0 {
+                        self.fight.side = STEP_LEFT + (self.fight.random() & 1) as usize;
+                    }
+                    facing + if self.fight.side == STEP_LEFT { 0x400 } else { -0x400 }
+                }
+            },
+        };
+        // Turn away from walls, one eighth at a time to either side.
+        let open = |angle: i64| walls.line_clear(raised(position), raised(ahead(position, angle, STEP_ROOM)));
+        let turns = [0, 1, -1, 2, -2, 3, -3].map(|eighths| direction + eighths * 0x200);
+        let direction = turns.into_iter().find(|&angle| open(angle)).unwrap_or(direction);
+        let (step, way) = match (direction + 0x200 - facing) & 0xfff {
+            0..0x400 => (STEP_AHEAD, 0),
+            0x400..0x800 => (STEP_LEFT, 0x400),
+            0x800..0xC00 => (STEP_BACK, 0x800),
+            _ => (STEP_RIGHT, 0xC00),
+        };
+        let travel = self.moves()?.clip(self.action(step)?)?.travel() as i32;
+        if !stands(walls, ahead(position, facing + way, travel)) {
+            return None;
+        }
+        if matches!(step, STEP_LEFT | STEP_RIGHT) {
+            self.fight.side = step;
+        }
+        Some(step)
+    }
+
+    /// Which side to go to: `-1` or `1`, or `0` when both are the same. A
+    /// player looking past the monster is circled the other way.
+    fn freer_side(&self, position: [i32; 3], prey: &Prey, walls: &CollisionMesh) -> i32 {
+        let off = (perception::facing_toward(prey.position, position) - prey.facing) & 0xfff;
+        match off {
+            0x41..0x800 => return 1,
+            0x800..=0xFBF => return -1,
+            _ => {}
+        }
+        let open = |angle: i64| walls.line_clear(raised(position), raised(ahead(position, angle, FEELER_LENGTH)));
+        match (open(self.facing() + 0x400), open(self.facing() - 0x400)) {
+            (true, false) => -1,
+            (false, true) => 1,
+            _ => 0,
+        }
+    }
+
+    /// State 6's entry: the first clip of the chosen attack.
+    pub(super) fn start_attack(&mut self) {
+        let moves = self.moves();
+        let attack = self.fight.attack.zip(moves.as_ref()).map(|(index, moves)| &moves.attacks[index]);
+        let first = attack.and_then(|attack| attack.chain.first().copied());
+        (self.fight.chain_step, self.fight.hitting, self.fight.landed) = (0, false, false);
+        if !self.play(first, false) {
+            self.stand();
+        }
+    }
+
+    /// State 6: play the chain, hitting while its window is open.
+    pub(super) fn attack(&mut self, position: [i32; 3], prey: &Prey) -> Option<i64> {
+        let moves = self.moves();
+        let chosen = self.fight.attack.zip(moves.as_ref());
+        let (Some((index, moves)), Some(play)) = (chosen, self.fight.play) else {
+            self.switch(13);
+            return None;
+        };
+        let attack = &moves.attacks[index];
+        let frame = moves.clip(play.anim).map_or(0, |clip| play.time() / clip.tail.max(1));
+        let now = (self.fight.chain_step, frame);
+        if now >= attack.closes && self.fight.hitting {
+            self.fight.hitting = false;
+            self.fight.doing |= JUST_MISSED;
+        } else if now >= attack.opens && now < attack.closes && !self.fight.landed {
+            self.fight.hitting = true;
+        }
+        let mut damage = None;
+        if self.fight.hitting && self.touches(attack, position, prey) {
+            (self.fight.hitting, self.fight.landed) = (false, true);
+            damage = Some(attack.damage);
+        }
+        if play.ended {
+            self.fight.chain_step += 1;
+            let next = attack.chain.get(self.fight.chain_step).copied();
+            if !self.play(next, false) {
+                self.fight.hitting = false;
+                self.switch(13);
+            }
+        }
+        self.turn_toward(position, prey.position);
+        damage
+    }
+
+    /// Whether the open attack reaches the player. The original tests the
+    /// attack bone's sphere against the player's body; this uses the rule that
+    /// allowed the attack.
+    fn touches(&self, attack: &MonsterAttack, position: [i32; 3], prey: &Prey) -> bool {
+        let reach = i64::from(attack.distance) * i64::from(self.setup.variant.scale) >> 12;
+        let off = (perception::facing_toward(position, prey.position) - self.facing()) & 0xfff;
+        let height = i64::from(prey.sight_point[2]) - i64::from(position[2]);
+        flat_distance(position, prey.position) <= reach + DISTANCE_MARGIN
+            && off.min(0x1000 - off) <= 0x200
+            && (height - i64::from(attack.height)).abs() < HEIGHT_MARGIN + DISTANCE_MARGIN
+    }
+}
+
+/// Whether a step has ground to end on.
+fn stands(walls: &CollisionMesh, point: [i32; 3]) -> bool {
+    !walls.has_ground()
+        || walls
+            .ground_height(point[0], point[1], point[2].saturating_add(STEP_UP))
+            .is_some_and(|ground| ground >= point[2].saturating_sub(STEP_DOWN))
+}
+
+/// What [`MonsterBrain::evaluate`] makes of the chosen attack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    Attack,
+    TooFar,
+    TooClose,
+    Wait,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::collision::CollisionMesh;
     use crate::engine::monster::MonsterSetup;
     use crate::monster_data::{MonsterAttributes, tests::synthetic_monster};
     use crate::monster_moves::tests::clip;
 
-    /// A monster with reach 1500. Every action is a clip that moves 40 units
-    /// ahead.
+    /// A monster with reach 1500 and one attack from 400. Every action is a
+    /// clip that moves 40 units ahead, or back for the step back.
     fn fighter(behaviour: u8) -> MonsterBrain {
         let bytes = synthetic_monster(0, &[(640, 240, behaviour, behaviour, false)]);
         let attributes = MonsterAttributes::parse(&bytes).expect("monster");
         let mut moves = MonsterMoves::parse(&bytes, None).expect("moves");
         moves.variants[0].enums = vec![0; 0x30];
+        moves.variants[0].enums[STEP_BACK] = 1;
         (moves.variants[0].walk_turn, moves.variants[0].run_turn) = (240, 240);
         moves.variants[0].combat.as_mut().expect("combat").reach = 1500;
-        moves.clips = vec![Some(clip())];
+        moves.attacks[0].chain = vec![0, 0];
+        moves.attacks[0].closes = (1, 1);
+        let back = MonsterClip { root: vec![[0; 3], [0, 30, 0], [0, 40, 0]], ..clip() };
+        moves.clips = vec![Some(clip()), Some(back)];
         let mut brain = MonsterBrain::new(MonsterSetup {
             moves: Some(Arc::new(moves)),
             ..MonsterSetup::new(&attributes, &[]).expect("setup")
@@ -222,18 +547,22 @@ mod tests {
 
     fn prey(y: i32) -> Prey {
         let sight_point = [0, y, 317];
-        Prey { position: [0, y, 0], sight_point, silent: false }
+        // It looks along +y, at the monster.
+        Prey { position: [0, y, 0], sight_point, silent: false, moving: false, facing: 0x800 }
     }
 
-    /// Run `ticks`.
-    fn run(brain: &mut MonsterBrain, position: &mut [i32; 3], prey: &Prey, ticks: usize) {
+    /// Run `ticks` and return the damage dealt.
+    fn run(brain: &mut MonsterBrain, position: &mut [i32; 3], prey: &Prey, ticks: usize) -> Vec<i64> {
         let walls = CollisionMesh::default();
+        let mut damage = Vec::new();
         for _ in 0..ticks {
             brain.refresh_senses(*position, prey, &walls);
-            let act = brain.think(*position, prey, None);
+            let act = brain.think(*position, prey, None, &walls);
             position[0] += act.step[0];
             position[1] += act.step[1];
+            damage.extend(act.damage);
         }
+        damage
     }
 
     #[test]
@@ -283,5 +612,67 @@ mod tests {
         let aside = Prey { position: [4500, 0, 0], sight_point: [4500, 0, 0], ..prey(0) };
         run(&mut brain, &mut position, &aside, 61);
         assert_eq!(position, [800, 0, 0], "20 passes of 40 units");
+    }
+
+    #[test]
+    fn chances_combine_and_negative_entries_scale_them_down() {
+        let table = [-30, 50, 0, 70, 0, 0, 0, 0, 0, 0, 0, 0];
+        assert_eq!(chance(IN_REACH, &table), 70);
+        assert_eq!(chance(IN_REACH | BACK_TURNED, &table), 85);
+        assert_eq!(chance(IN_REACH | MOVING, &table), 49);
+        assert_eq!(chance(0, &table), 0);
+    }
+
+    #[test]
+    fn an_attack_hits_once_inside_its_window() {
+        let (mut brain, mut position) = (fighter(6), [0; 3]);
+        run(&mut brain, &mut position, &prey(-400), 1);
+        brain.fight.attack = Some(0);
+        enter(&mut brain, 6);
+        assert_eq!(run(&mut brain, &mut position, &prey(-400), 1), [], "it opens at 100 units");
+        assert_eq!(run(&mut brain, &mut position, &prey(-400), 3), [0x500]);
+        assert_eq!(brain.state(), 6, "the second clip still plays");
+        assert_eq!(run(&mut brain, &mut position, &prey(-400), 1), []);
+    }
+
+    #[test]
+    fn an_attack_misses_a_player_who_left_and_remembers_it() {
+        let (mut brain, mut position) = (fighter(6), [0; 3]);
+        run(&mut brain, &mut position, &prey(-400), 1);
+        brain.fight.attack = Some(0);
+        enter(&mut brain, 6);
+        let damage = run(&mut brain, &mut position, &prey(-900), 5);
+        assert_eq!(damage, []);
+        assert_ne!(brain.fight.doing & JUST_MISSED, 0);
+    }
+
+    #[test]
+    fn the_roll_decides_whether_it_attacks_and_distance_moves_it() {
+        let decided = |roll: i64, y: i32| {
+            let (mut brain, mut position) = (fighter(6), [0; 3]);
+            run(&mut brain, &mut position, &prey(y), 1);
+            enter(&mut brain, 13);
+            brain.fight.roll = roll;
+            run(&mut brain, &mut position, &prey(y), 1);
+            let after = brain.state();
+            run(&mut brain, &mut position, &prey(y), 2);
+            (after, position[1].signum())
+        };
+        assert_eq!(decided(69, -400).0, 6, "70 percent inside the reach");
+        assert_eq!(decided(70, -400), (13, 1), "no attack: it steps back when crowded");
+        assert_eq!(decided(69, -1000), (13, -1), "too far for the attack: it steps in");
+    }
+
+    #[test]
+    fn a_dodge_uses_up_what_the_player_was_doing() {
+        let (mut brain, mut position) = (fighter(6), [0; 3]);
+        run(&mut brain, &mut position, &prey(-600), 1);
+        enter(&mut brain, 13);
+        let walls = CollisionMesh::default();
+        brain.fight.roll = 99;
+        brain.fight.doing = 1 << 5;
+        brain.think(position, &prey(-600), None, &walls);
+        assert!(brain.fight.dodging, "100 percent against a running attack");
+        assert_eq!((brain.state(), brain.fight.doing), (13, 0));
     }
 }

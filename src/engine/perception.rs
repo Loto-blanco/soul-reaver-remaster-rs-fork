@@ -34,6 +34,9 @@ pub struct Prey {
     pub sight_point: [i32; 3],
     /// Standing still or crouching: hearing ignores the player.
     pub silent: bool,
+    pub moving: bool,
+    /// Where the player looks, as a monster's facing (`0` along `-y`).
+    pub facing: i64,
 }
 
 /// The monster's remembered record of the player.
@@ -183,7 +186,7 @@ pub(crate) mod tests {
     };
 
     fn prey(x: i32, y: i32, silent: bool) -> Prey {
-        Prey { position: [x, y, 0], sight_point: [x, y, 50], silent }
+        Prey { position: [x, y, 0], sight_point: [x, y, 50], silent, moving: false, facing: 0 }
     }
 
     fn bits(yaw: i64, prey: Prey, walls: &CollisionMesh) -> Option<u8> {

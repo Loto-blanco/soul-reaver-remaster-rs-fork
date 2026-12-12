@@ -1058,6 +1058,9 @@ impl FrameState {
             position,
             sight_point: [0, 1, 2].map(|axis| position[axis] + self.player_sight_point[axis]),
             silent: self.player_crouching || still,
+            moving: self.player_moving,
+            // Raziel's angle 0 looks along +x, a monster's along -y.
+            facing: self.player_facing.unwrap_or(0) + 0x400,
         };
         let spectral = self.realm.player_plane() == crate::engine::realm::Plane::Spectral;
         let zone = self.world.level.unit_id;
@@ -1080,9 +1083,12 @@ impl FrameState {
             let (Some(brain), Ok(object)) = (self.monsters.get_mut(id), self.live.get_mut(*id)) else {
                 continue;
             };
-            let act = brain.think(object.position, &prey, zone);
+            let act = brain.think(object.position, &prey, zone, &self.world.collision);
             if act.step != [0; 2] {
                 object.position = monster_step(&self.world.collision, object.position, act.step, prey.position);
+            }
+            if let Some(damage) = act.damage {
+                self.player_health.hit(damage);
             }
         }
     }
@@ -1874,7 +1880,7 @@ impl FrameState {
             }
             if let Some(setup) = spawn.monster {
                 let on_ground = self.monster_on_ground(position, &setup);
-                let mut brain = MonsterBrain::new(setup).place(position);
+                let mut brain = MonsterBrain::new(setup).place(position, id.index.wrapping_mul(0x9E37_79B1));
                 brain.create(on_ground);
                 self.monsters.insert(id, brain);
             }

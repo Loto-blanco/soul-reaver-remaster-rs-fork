@@ -127,29 +127,76 @@ reaches the goal. It turns at that gait's rate, or twice as fast when
 **State 25** plays action `0x1D` once and ends with it. With allies around it
 plays `0x2A` and calls them.
 
-**State 13** goes back to state 1 at the reach or beyond (to 5 with
-behaviour 9).
+## 6. State 13: the decision (CONFIRMED)
 
-## 6. In the engine
+It always turns toward the enemy at the standing rate. In this order:
+1. No enemy: state 2. Own unit not allowed: state 1. Fleeing: state 19.
+2. At the reach or beyond: state 1 (5 with behaviour 9).
+3. **Dodge.** The enemy faces the monster within 60° and the dodge chance (§3)
+   holds: it plays action `0x28` or `0x29`, and does not attack until that ends.
+4. **Choice.** Of the attacks aimed within 100 units of Raziel's bone 1, the one
+   whose distance is closest to his.
+5. **Evaluation**, first match:
+
+| Condition | Result |
+|---|---|
+| behaviour 7 and he is beyond distance B + `0x280` from home | wait |
+| the attack's chance (§3) fails | wait |
+| he is more than 150 farther than the attack's distance | step in |
+| he is more than 150 closer | step back |
+| he is more than 45° off its front, or out of sight | wait |
+| the way to him is clear of walls | attack: state 6 |
+
+6. **Repositioning**, when no step is playing. One clip, once: action 6 ahead,
+   7 back, 8 and 9 to the sides.
+   - Waiting and closer than the crowded distance: step back.
+   - Waiting otherwise: circle him, but only while he looks at the monster. It
+     goes to the side he is not looking at, then to the side free of walls, and
+     otherwise keeps its side and changes it one time in four.
+   - The direction turns by eighths until there are 750 free units, and the step
+     needs ground 200 above to 400 below.
+
+## 7. State 6: the attack (CONFIRMED, contact INFERRED)
+
+The clips of the chain play one after the other while the monster keeps turning
+toward the enemy, and the root travel carries the lunge. Inside the hit window
+the attack bone's sphere can hit: the first body it meets takes the damage and
+closes the window. A window that closes without a hit sets chance entry 9.
+After the chain it returns to state 13.
+
+## 8. In the engine
 
 - `monster_moves`: attacks, combat blocks and clips, read when a model loads.
   The clips come from `OBJECT/<NAME>.SRA` beside the archive; without the file
   the monster has no clip data.
 - `--actor-census` prints them per model.
-- `monster_fight`: the clip that moves the body, and the chase.
+- `monster_fight`: the clip that moves the body, the chase, the decision and the
+  attack.
+- A hit goes to Raziel's health (`player-health.md` §3b), with its pause of one
+  second without further hits.
 - `FrameState::tick_monsters` moves the body: walls stop it, the floor carries
   it within 128 units per step, and it does not walk off an edge.
-- A monster in states 1, 13, 24 or 25 no longer follows the synthetic patrol.
+- A monster in states 1, 6, 13, 24 or 25 no longer follows the synthetic patrol.
 
 **Differences from the original:**
 - It runs in a straight line. The planner's path around obstacles is not
   modelled.
 - The bodies are kept 150 units apart, instead of by their collision spheres.
+- The hit does not test spheres. During the window it lands when he is within
+  the attack's distance + 150, 45° of its front and 250 of its height.
+- The room around it is measured when it is needed. The original refreshes one
+  of eight directions per frame.
+- Each monster has its own random sequence. The original shares one.
+- Chance entries 2, 5, 6, 7, 10 and 11 stay off: Raziel does not attack yet.
+- Projectiles (state 28), grabs (27) and fleeing (19) are not modelled.
 - The way back into an allowed unit is not modelled: it waits.
 - It does not call its allies.
 - The soul lists no clip for its actions, so its state 25 still does not end.
 
-## 7. UNKNOWN
+**Measured**, 10 s standing at the start: Raziel is hit in 19 of the game's
+units. In `fill1` a `morlock` hits for 18750 (`0xF00`) about once per second.
+
+## 9. UNKNOWN
 
 - Attack `+0x04` and `+0x06`; chance entry 8.
 - Which grab messages set chance entries 6 and 7.
