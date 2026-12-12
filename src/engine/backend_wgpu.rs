@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use winit::window::Window;
 
+use crate::engine::next_rooms::{ScreenPart, WHOLE_SCREEN};
 use crate::engine::render_backend::{RenderBackend, RenderError};
 use crate::engine::scene::RenderScene;
 use crate::object_texture::{self, PageBank};
@@ -27,8 +28,9 @@ use crate::textures_object::MaterialTextures;
 pub(crate) struct MergedMesh {
     pub(crate) vertices: Vec<render::TVertex>,
     pub(crate) indices: Vec<u32>,
-    /// `(material, first_index, index_count)` in ascending material order.
-    pub(crate) ranges: Vec<(u16, u32, u32)>,
+    /// `(material, first_index, index_count)` in ascending material order, once
+    /// for every part of the screen that items are limited to.
+    pub(crate) ranges: Vec<(Option<ScreenPart>, u16, u32, u32)>,
 }
 
 /// Merge every visible scene item into one CPU mesh.
@@ -37,7 +39,8 @@ pub(crate) struct MergedMesh {
 /// while preserving their relative order inside each material.
 pub(crate) fn merge_scene(scene: &RenderScene) -> MergedMesh {
     let mut vertices = Vec::new();
-    let mut by_material: Vec<Vec<u32>> = vec![Vec::new(); scene.material_count().max(1) + 1];
+    let empty: Vec<Vec<u32>> = vec![Vec::new(); scene.material_count().max(1) + 1];
+    let mut parts: Vec<(Option<ScreenPart>, Vec<Vec<u32>>)> = vec![(None, empty.clone())];
 
     for item in scene.visible_items() {
         let Some(mesh) = scene.mesh(item.mesh) else {
@@ -47,6 +50,11 @@ pub(crate) fn merge_scene(scene: &RenderScene) -> MergedMesh {
             continue;
         }
         let base = vertices.len() as u32;
+        let part = parts.iter().position(|(part, _)| *part == item.part).unwrap_or_else(|| {
+            parts.push((item.part, empty.clone()));
+            parts.len() - 1
+        });
+        let by_material = &mut parts[part].1;
         let world = [
             item.world[0] as f32,
             item.world[1] as f32,
@@ -84,13 +92,15 @@ pub(crate) fn merge_scene(scene: &RenderScene) -> MergedMesh {
 
     let mut indices = Vec::new();
     let mut ranges = Vec::new();
-    for (material, bucket) in by_material.iter().enumerate().skip(1) {
-        if bucket.is_empty() {
-            continue;
+    for (part, by_material) in &parts {
+        for (material, bucket) in by_material.iter().enumerate().skip(1) {
+            if bucket.is_empty() {
+                continue;
+            }
+            let start = indices.len() as u32;
+            indices.extend_from_slice(bucket);
+            ranges.push((*part, material as u16, start, bucket.len() as u32));
         }
-        let start = indices.len() as u32;
-        indices.extend_from_slice(bucket);
-        ranges.push((material as u16, start, bucket.len() as u32));
     }
 
     MergedMesh {
@@ -98,6 +108,14 @@ pub(crate) fn merge_scene(scene: &RenderScene) -> MergedMesh {
         indices,
         ranges,
     }
+}
+
+/// The pixels of a screen part: `x, y, width, height`, rounded outwards.
+fn scissor(part: ScreenPart, width: u32, height: u32) -> [u32; 4] {
+    let low = |side: u16, size: u32| u32::from(side) * size / u32::from(u16::MAX);
+    let high = |side: u16, size: u32| (u32::from(side) * size).div_ceil(u32::from(u16::MAX));
+    let (x, y) = (low(part[0], width), low(part[1], height));
+    [x, y, high(part[2], width) - x, high(part[3], height) - y]
 }
 
 /// The level back colour as a clear value. Clear values are linear, so an
@@ -462,7 +480,10 @@ impl RenderBackend for WgpuBackend {
             pass.set_bind_group(0, &self.uniform_bind_group, &[]);
             pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
             pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-            for (material, start, count) in &merged.ranges {
+            for (part, material, start, count) in &merged.ranges {
+                let [x, y, width, height] =
+                    scissor(part.unwrap_or(WHOLE_SCREEN), self.config.width, self.config.height);
+                pass.set_scissor_rect(x, y, width, height);
                 let bind_group = match scene
                     .material_pages
                     .get(usize::from(*material) - 1)
@@ -518,24 +539,38 @@ mod tests {
                     world: [0, 0, 0],
                     visible: true,
                     class: 0xFF,
+                    part: None,
                 },
                 DrawItem {
                     mesh: MeshHandle(1),
                     world: [10, 0, 0],
                     visible: true,
                     class: 4,
+                    part: None,
                 },
                 DrawItem {
                     mesh: MeshHandle(1),
                     world: [20, 0, 0],
                     visible: false,
                     class: 4,
+                    part: None,
                 },
             ],
             meshes: vec![mesh(1), mesh(2)],
             material_pages: vec![None, Some(7)],
             background: [0; 3],
         }
+    }
+
+    #[test]
+    fn an_item_limited_to_a_part_of_the_screen_gets_its_own_ranges() {
+        let mut scene = scene();
+        let part = [0, 0, 32768, 65535];
+        scene.items[2] = DrawItem { mesh: MeshHandle(0), world: [0; 3], visible: true, class: 0xFF, part: Some(part) };
+        let merged = merge_scene(&scene);
+        assert_eq!(merged.ranges, vec![(None, 1, 0, 3), (None, 2, 3, 3), (Some(part), 1, 6, 3)]);
+        assert_eq!(super::scissor(part, 800, 600), [0, 0, 401, 600]);
+        assert_eq!(super::scissor(super::WHOLE_SCREEN, 801, 599), [0, 0, 801, 599]);
     }
 
     #[test]
@@ -554,7 +589,7 @@ mod tests {
     #[test]
     fn the_merge_groups_indices_by_material_in_ascending_order() {
         let merged = merge_scene(&scene());
-        assert_eq!(merged.ranges, vec![(1, 0, 3), (2, 3, 3)]);
+        assert_eq!(merged.ranges, vec![(None, 1, 0, 3), (None, 2, 3, 3)]);
     }
 
     #[test]

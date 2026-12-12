@@ -69,8 +69,17 @@ moving: nothing is reset.
 - The name index of the archive is kept in memory, so a change takes about a
   hundredth of a second instead of 0.4 s.
 
+### Seeing the next unit
+
+`engine/next_rooms.rs` loads the rooms behind the doorways and draws each one
+only inside the screen rectangle of its opening, as the original does, and only
+when the camera sees the opening from inside. When the follow camera has stayed
+behind a doorway the player came through, the room it stands in is drawn whole.
+The orbit camera shows the unit alone.
+
 Differences from the original:
 
+- The next rooms show no objects, and the unit behind them is not drawn.
 - Bone 1 is taken at its rest height, not from the animated pose.
 - The corners of one doorway give the shift, not the average over several.
 - Monsters do not cross, and the unit left behind forgets its state.
