@@ -343,6 +343,11 @@ pub(crate) fn bone_world_offsets(bones: &[Bone]) -> Vec<[i32; 3]> {
     }).collect()
 }
 
+/// One bone's rest position in model space.
+pub fn bone_rest_position(model: &ObjectModel, bone: usize) -> Option<[i32; 3]> {
+    bone_world_offsets(&model.bones).get(bone).copied()
+}
+
 /// Rest-pose model-space positions: the on-disk values are bone-local, so each
 /// vertex in a bone's `first_vertex..=last_vertex` range is translated by that
 /// bone's accumulated translation. Skipping this leaves every body part at its

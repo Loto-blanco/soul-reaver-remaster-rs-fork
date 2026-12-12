@@ -1,0 +1,135 @@
+# monster-perception - how a monster notices Raziel (2026-12-12)
+
+Read-only static pass on the shipped module plus the archive's monster
+records. Role names, constants, runtime field offsets and file offsets only.
+No addresses, no listings, no game bytes.
+
+## 1. The senses block (CONFIRMED)
+
+A variant record (`monster-params.md` §6) opens with five pointers. The second
+leads to the senses. All values are `i16`; angles are **half** cones in 4096
+units per turn.
+
+| File | Field | Most monsters | Soul | `roninbss`, `alukabss`, `kain` |
+|---|---|---:|---:|---:|
+| `+0x00` | sight, horizontal half cone | 796 (70°) | 2048 | 683 (60°) |
+| `+0x02` | sight range | 5000 (3200 `sluagh`, 4000 villagers) | 2400 | 6000 |
+| `+0x04` | sight, vertical half cone | 398 (35°) | 1024 | 1024 |
+| `+0x06` | hearing, horizontal half cone | 2048 (all round) | 2048 | 2048 |
+| `+0x08` | hearing range | 4000 (2560 `wrshp`) | 1200 | 2560 |
+| `+0x0A` | hearing, vertical half cone | 1024 (90°) | 1024 | 1024 |
+| `+0x0C` | near range | 300..400 | 640 | 0 or 13000 |
+| `+0x0E` | UNKNOWN | 7680 | 7680 | 7680 |
+| `+0x10` | ally range | 9600 (0 for villagers) | 9600 | 9600 |
+
+Ranges are compared unsigned, so the `-1` of `skinbos` means no limit.
+
+Other fields the perception reads:
+
+| Where | Field | Values |
+|---|---|---|
+| third pointer, `+0x06` | how long state 24 lasts, ms | 500 or 1000 |
+| third pointer, `+0x0C` | notice range: state 24 closer than this, else 25 | 1920 (0 for `kain`) |
+| fourth pointer, 4 × `u32` | type masks: enemies, allies, prey, fourth UNKNOWN | see §3 |
+| variant `+0x24` | memory, in seconds | 5 or 10 (1 for the soul) |
+
+The soul has no third block and always takes state 25.
+
+## 2. One refresh (CONFIRMED)
+
+**Turns.** Only one monster refreshes its senses per frame. Each takes one turn
+per round; a frame with nobody left then starts the next round, so `N` monsters
+refresh every `N + 1` frames.
+
+**The measure.** The target's offset is turned into the monster's own frame.
+Models look along `-y`. The distance is the approximate horizontal one,
+`(30·max + 12·min) >> 5`. Beyond 12000 nothing is sensed.
+
+**The tests**, each setting one bit:
+
+| Bit | Sense | Condition |
+|---|---|---|
+| `0x80` | near | closer than the near range, in any direction |
+| `0x20` | sight | inside the range and the cone, and for Raziel a clear line from the monster's look-from bone (record `+0x19`) to his bone 1 |
+| `0x40` | hearing | inside the range and the cone, and Raziel is not silent |
+
+- **Close up the sight cone widens.** Neither half angle is ever smaller than
+  `atan(500 / distance)`.
+- **Cone limits are strict.** A half cone of 2048 excludes the exact opposite
+  direction.
+
+**Stealth.** Raziel's state word decides whether he is silent. These bits
+silence him: `0x1` (standing still), `0x40` (crouching), and `0x2`, `0x100`,
+`0x10000`, `0x20000`, `0x80000` and `0x1000000`, whose states are not all
+identified. Bit `0x200000` cancels the silence. Moving (`0x4`) is not silent.
+
+**Memory.** A sense that fires creates or renews the record of the target, with
+an expiry of the memory time. While the record exists, every refresh updates
+the position even if no sense fires. At the monster's turn, a record without
+sense bits whose time has passed is dropped.
+
+## 3. Who is an enemy (CONFIRMED)
+
+Every object answers with a type word; Raziel's is `1`. The record is an enemy
+when the type meets the first mask:
+
+| Monster | Enemy mask | Attacks Raziel on sight |
+|---|---|---|
+| vampires, `sluagh`, `vwraith`, `wrshp`, bosses, soul | includes `1` | yes |
+| `hunter` | `0x2002` | no |
+| villagers | `0x2` | no |
+
+A human becomes hostile another way: the engine can add Raziel's record as an
+enemy directly (for example after a hit). Not modelled.
+
+## 4. The reaction (CONFIRMED, partial)
+
+**State 2.** In this order:
+1. its own unit is not in its allowed zones → state 1;
+2. no enemy → keep idling (behaviours 2 and 3 move on to state 5 when the idle
+   clip ends);
+3. fleeing → state 19: closer than the close range, and behaviour 9 or a
+   low-health condition;
+4. the enemy's zone is allowed and, with behaviour 7, it is within distance B →
+   state 13; otherwise turn toward it.
+
+**The notice message.** A new enemy record sends one message before the state
+runs. State 2 answers it after the steps above, so it wins over them:
+- the current behaviour becomes the **triggered behaviour** (command 2);
+- the state becomes 24 (closer than the notice range) or 25.
+
+**States 24 and 25.** Both turn toward the enemy at the variant's turn rate.
+State 24 lasts the alert time; state 25 lasts one clip. Both go to state 13, or
+to 20 with behaviour 8.
+
+**State 13** returns to 2 when there is no enemy. Its attack decisions are the
+next slice.
+
+## 5. The zone id is the unit id (CONFIRMED)
+
+The "zones" of command 14 are unit ids. A unit's own id is the dword in header
+slot `0x3E`, compared as `i16`:
+- all 375 units have different ids;
+- 68 units have monsters with a zone list, and 67 of those list their own id.
+
+Reproduce with `python -I tools/py/unit_ids.py <BIGFILE.DAT> [unit ...]`.
+
+**For a level editor.** Give every new unit an unused id, and list that id in
+command 14 of the monsters that must not leave it. A monster whose list misses
+its own unit drops out of state 2 at once.
+
+## 6. The other plane (CONFIRMED time, INFERRED skip)
+
+Each realm has its own clock, and the one the player is not in advances by
+zero. Skipping the monsters of that plane completely gives the same outcome for
+turning and timers.
+
+## 7. In the engine
+
+The senses are decoded (`--actor-census`). No monster uses them yet.
+
+## 8. UNKNOWN
+
+- Senses `+0x0E` and the fourth type mask.
+- The player states behind the silent bits other than `0x1` and `0x40`.
+- How line-of-sight treats transparent or special surfaces.

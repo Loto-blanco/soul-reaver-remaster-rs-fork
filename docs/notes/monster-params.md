@@ -61,12 +61,12 @@ block. `B` means the AI block (the per-monster runtime record).
 | 11 | 1 | `B+0x274` (byte) | UNKNOWN | 0 |
 | 12 | 1 | `B+0x26A` (byte) | UNKNOWN | 1, 2 |
 | 13 | 1 | `B+0x240` (i16) | UNKNOWN | 1 |
-| 14 | n | `n` × i16 copied to `B+0x298`, zero-terminated | **allowed-zone list**. The pursue state drops the chase when the instance's zone id is not in it (CONFIRMED use) | 1..3 ids, e.g. `-4796` |
+| 14 | n | `n` × i16 copied to `B+0x298`, zero-terminated | **allowed-zone list**. The ids are unit ids (`monster-perception.md` §5). State 2 gives up when the monster's own unit is not in it (CONFIRMED use) | 1..3 ids, e.g. `-4796` |
 | 15 | 1 | `B+0x1E4` (u32) | UNKNOWN | 1654..3287 |
 | 16 | 1 | `B+0x26C` (byte). Sets `B+0x1E4 = 0x7FFFFFFF` when cmd 15 left it 0 | UNKNOWN | 0, 2, 3 |
 | 17 | 0 | clears AI word-1 bit `0x80000000` (set by default) | UNKNOWN | — |
 | 20 | 1 | `B+0x271` (byte) | UNKNOWN | 7 |
-| 22 | 1 | `B+0x252` (i16). Default: the model data's `+0x2C` | **sense radius**. The target is noticed only inside it (CONFIRMED use) | 640..11000 |
+| 22 | 1 | `B+0x252` (i16). Default: the model data's `+0x2C` | **trigger radius**: a range test some behaviours make on an already noticed target, with the cone of cmds 23 and 24. The senses themselves use the model's own block (`monster-perception.md` §1) (CONFIRMED use) | 640..11000 |
 | 23 | 1 | `B+0x254` = `arg × 4096 / 360`. Default `0x800` | **vision cone**, horizontal, in degrees (CONFIRMED use with cmd 22) | — |
 | 24 | 1 | `B+0x256` = `arg × 4096 / 360`. Default `0x400` | vision cone, vertical, in degrees | — |
 | 25 | 1 | `B+0x26B` (byte) | UNKNOWN | 0, 1, 2 |
@@ -110,16 +110,9 @@ entry immediately. The initialiser uses it for the first state.
 | 1 | 17 | | 23 | 6 |
 | 9 | 10 | | 21 | 5 |
 
-**Example: state 2**, from its process. With a target, it:
-- switches to 19 when the target is inside the model's close range (model
-  data `+0x2E`);
-- else switches to 25 when the target is flagged `0x100`;
-- else switches to 13 when the target's zone is in the allowed list (cmd 14;
-  with behaviour 7, also only within the cmd-5 distance);
-- else turns toward the target at the model's turn rate (model data
-  `+0x30`).
-
-It falls back to state 1 when the monster itself leaves its zones.
+**Example: state 2** and the reaction to a newly noticed enemy are described
+in `monster-perception.md` §4. (Corrected 2026-12-12: state 19 is fleeing. It
+needs behaviour 9 or a low-health condition, not only the close range.)
 
 The remaining state roles are the subject of the next slices. Do not name a
 state from this table without reading its entry and process.
@@ -130,14 +123,15 @@ state from this table without reading its entry and process.
   defaults. Keep the terminator word `0` and list the pointer in the
   relocation directory (`level-format.md` §2).
 - **Cmd 14 confines a monster.** A monster whose list carries cmd 14 only
-  chases inside the listed zones. The zone id source is still UNKNOWN.
-- **Cmd 22–24 set how far and how wide it notices Raziel.**
+  chases inside the listed units. The ids are the units' own ids, header slot
+  `0x3E` (`monster-perception.md` §5).
+- **Cmd 22–24 set a trigger range and cone**, not the senses: how far a
+  monster sees and hears comes from its model (`monster-perception.md` §1).
 - **Cmd 9 makes it drop a soul.**
 
 ## 5. UNKNOWN
 
 - The behaviour numbers' meanings (cmd 1 and 2).
-- The zone id that cmd 14 lists, and where an instance's own zone comes from.
 - The roles of cmds 4, 6, 7, 10–13, 15–17, 20 and 25.
 - The model-data record the defaults come from (`+0x26`, `+0x2C`, `+0x2E`,
   `+0x30`), and the monster data signature `0xACE00065`'s full layout.
@@ -160,6 +154,7 @@ the runtime `+0x20` is file `+0x10`, and the runtime `+0x40` is file `+0x30`.
 |---|---|---|
 | `+0x10` | model flags (`0x10000` boss: no instance flag `0x100`) | initialiser |
 | `+0x16` | default variant index | command-6 default |
+| `+0x19` | the bone the monster looks from | line of sight |
 | `+0x28` | variant count (1..3 shipped) | variant clamp |
 | `+0x30` | pointer to the variant pointer array | variant lookup |
 
@@ -168,13 +163,17 @@ an 8×3 clip table. They are the record's counters, and byte 16 (`+0x28`) is
 the variant count: "row 5, column 1" in the old reading.
 
 **One variant record.** It opens with five pointers, so the runtime adds
-`0x14` to each offset below:
+`0x14` to each offset from `0x14` on:
 
 | File | Field | Default for |
 |---|---|---|
+| `+0x04` | pointer to the senses block (`monster-perception.md` §1) | perception |
+| `+0x08` | pointer to the combat block, null for the soul | perception, combat |
+| `+0x0C` | pointer to the type masks (enemies, allies, prey) | perception |
+| `+0x24` | memory, in seconds | perception |
 | `+0x14` | scale, `0x1000` = 1 (3500..4946 shipped) | instance scale |
 | `+0x18` | sense radius (640, or 0 for `kain`/`soul`) | command 22 |
-| `+0x1A` | close range (3840 everywhere) | state 2's test |
+| `+0x1A` | close range (3840 everywhere) | the flee test of states 2 and 13 |
 | `+0x1C` | turn rate (48..256) | state 2's turn |
 | `+0x26` | collision set index | collision |
 | `+0x30` | distance A (1000..8000) | command 4 |
@@ -205,8 +204,8 @@ the variant count: "row 5, column 1" in the old reading.
 4. **Triggered behaviour 8.** It forces the behaviour to 4, unless the
    behaviour is 4 or 16.
 
-`engine::monster::MonsterSetup::new` follows these steps. It is not wired to
-live monsters yet; the state machine slice does that.
+`engine::monster::MonsterSetup::new` follows these steps. Live monsters
+use it (§8).
 
 ## 8. Kinds and the first state (CONFIRMED, probe INFERRED)
 

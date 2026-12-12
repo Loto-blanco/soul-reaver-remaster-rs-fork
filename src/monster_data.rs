@@ -19,8 +19,29 @@ pub struct MonsterAttributes {
     pub flags: u32,
     /// `+0x16`: the variant used when the placed list has no command 6.
     pub default_variant: u8,
+    /// `+0x19`: the bone the monster looks from.
+    pub eye_bone: u8,
+    /// That bone's rest position in the model; zero until [`Self::with_eye`].
+    pub eye: [i32; 3],
     /// The variant sub-records (count at `+0x28`, pointer array at `+0x30`).
     pub variants: Vec<MonsterVariant>,
+}
+
+/// A variant's senses: the block behind its second pointer. Angles are half
+/// cones `[horizontal, vertical]`, 4096 units per turn. A negative range never
+/// limits (one boss).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MonsterSenses {
+    /// `+0x00` and `+0x04`.
+    pub sight_cone: [i16; 2],
+    /// `+0x02`.
+    pub sight_range: i16,
+    /// `+0x06` and `+0x0A`.
+    pub hearing_cone: [i16; 2],
+    /// `+0x08`.
+    pub hearing_range: i16,
+    /// `+0x0C`: anything closer is noticed whatever the direction.
+    pub near_range: i16,
 }
 
 /// One variant sub-record. Offsets are file offsets; the runtime adds `0x14`
@@ -50,6 +71,16 @@ pub struct MonsterVariant {
     /// `+0x4E`: extra height added to the creation ground probe (0, or 300
     /// and 320 on two bosses).
     pub probe_height: i16,
+    pub senses: MonsterSenses,
+    /// Third pointer, `+0x0C`: an enemy noticed closer than this starts state
+    /// 24 instead of 25. `None` without the block (the soul).
+    pub notice_range: Option<i16>,
+    /// Third pointer, `+0x06`: how long state 24 lasts, in milliseconds.
+    pub alert_ms: i16,
+    /// Fourth pointer, `+0x00`: the object types it treats as enemies.
+    pub enemies: u32,
+    /// `+0x24`: seconds an enemy is remembered without being sensed.
+    pub memory_seconds: i16,
 }
 
 fn read_u32(bytes: &[u8], at: usize) -> Option<u32> {
@@ -63,6 +94,9 @@ fn read_i16(bytes: &[u8], at: usize) -> Option<i16> {
 impl MonsterVariant {
     fn parse(data: &[u8], at: usize) -> Option<Self> {
         let byte = |offset: usize| data.get(at + offset).copied();
+        let block = |index: usize| read_u32(data, at + 4 * index).map(|offset| offset as usize);
+        let (senses, combat, masks) = (block(1)?, block(2)?, block(3)?);
+        let sense = |offset: usize| read_i16(data, senses + offset);
         Some(Self {
             scale: read_i16(data, at + 0x14)?,
             sense_radius: read_i16(data, at + 0x18)?,
@@ -75,6 +109,17 @@ impl MonsterVariant {
             triggered_behaviour: byte(0x35)?,
             spectral: byte(0x37)? != 0,
             probe_height: read_i16(data, at + 0x4E)?,
+            senses: MonsterSenses {
+                sight_cone: [sense(0)?, sense(4)?],
+                sight_range: sense(2)?,
+                hearing_cone: [sense(6)?, sense(0xA)?],
+                hearing_range: sense(8)?,
+                near_range: sense(0xC)?,
+            },
+            notice_range: if combat == 0 { None } else { Some(read_i16(data, combat + 0xC)?) },
+            alert_ms: if combat == 0 { 0 } else { read_i16(data, combat + 6)? },
+            enemies: if masks == 0 { 0 } else { read_u32(data, masks)? },
+            memory_seconds: read_i16(data, at + 0x24)?,
         })
     }
 }
@@ -99,16 +144,25 @@ impl MonsterAttributes {
                 MonsterVariant::parse(data, variant)
             })
             .collect::<Option<Vec<_>>>()?;
-        Some(Self { flags: read_u32(data, at + 0x10)?, default_variant: *data.get(at + 0x16)?, variants })
+        Some(Self { flags: read_u32(data, at + 0x10)?, default_variant: *data.get(at + 0x16)?, eye_bone: *data.get(at + 0x19)?, eye: [0; 3], variants })
+    }
+
+    /// Fill [`Self::eye`] from the model's bones.
+    pub fn with_eye(mut self, model: &object::ObjectModel) -> Self {
+        self.eye = object::bone_rest_position(model, usize::from(self.eye_bone)).unwrap_or([0; 3]);
+        self
     }
 
     /// The census line for one model.
     pub fn lines(&self, name: &str) -> Vec<String> {
         let mut lines = vec![format!(
-            "monster {name} flags=0x{:x} default_variant={} variants={}",
+            "monster {name} flags=0x{:x} default_variant={} variants={} eye={},{},{}",
             self.flags,
             self.default_variant,
-            self.variants.len()
+            self.variants.len(),
+            self.eye[0],
+            self.eye[1],
+            self.eye[2]
         )];
         lines.extend(self.variants.iter().enumerate().map(|(index, v)| {
             format!(
@@ -123,6 +177,19 @@ impl MonsterAttributes {
                 v.triggered_behaviour,
                 u8::from(v.spectral),
                 v.collision_set
+            ) + &format!(
+                " sight={}/{},{} hearing={}/{},{} near={} notice={} alert_ms={} memory={} enemies=0x{:x}",
+                v.senses.sight_range,
+                v.senses.sight_cone[0],
+                v.senses.sight_cone[1],
+                v.senses.hearing_range,
+                v.senses.hearing_cone[0],
+                v.senses.hearing_cone[1],
+                v.senses.near_range,
+                v.notice_range.map_or_else(|| "-".to_string(), |range| range.to_string()),
+                v.alert_ms,
+                v.memory_seconds,
+                v.enemies
             )
         }));
         lines
@@ -141,7 +208,10 @@ pub(crate) mod tests {
         let record = 0x2000usize;
         let array = record + 0x40;
         let first = array + 0x40;
-        bytes.resize(base + first + 0x40 * variants.len() + 0x40, 0);
+        let senses = first + 0x80 * variants.len();
+        let combat = senses + 0x20;
+        let masks = combat + 0x20;
+        bytes.resize(base + masks + 0x40, 0);
         let data = &mut bytes[base..];
         data[0x1C..0x20].copy_from_slice(&(record as u32).to_le_bytes());
         data[record..record + 4].copy_from_slice(&MONSTER_SIGNATURE.to_le_bytes());
@@ -149,8 +219,18 @@ pub(crate) mod tests {
         data[record + 0x16] = default_variant;
         data[record + 0x28] = variants.len() as u8;
         data[record + 0x30..record + 0x34].copy_from_slice(&(array as u32).to_le_bytes());
+        for (index, value) in [796i16, 5000, 398, 2048, 4000, 1024, 300].iter().enumerate() {
+            data[senses + 2 * index..senses + 2 * index + 2].copy_from_slice(&value.to_le_bytes());
+        }
+        data[combat + 6..combat + 8].copy_from_slice(&500i16.to_le_bytes());
+        data[combat + 12..combat + 14].copy_from_slice(&1920i16.to_le_bytes());
+        data[masks] = 1;
         for (index, &(sense, turn, initial, triggered, spectral)) in variants.iter().enumerate() {
-            let at = first + 0x40 * index;
+            let at = first + 0x80 * index;
+            for (slot, block) in [(1, senses), (2, combat), (3, masks)] {
+                data[at + 4 * slot..at + 4 * slot + 4].copy_from_slice(&(block as u32).to_le_bytes());
+            }
+            data[at + 0x24..at + 0x26].copy_from_slice(&5i16.to_le_bytes());
             data[array + 4 * index..array + 4 * index + 4].copy_from_slice(&(at as u32).to_le_bytes());
             data[at + 0x14..at + 0x16].copy_from_slice(&0x1000i16.to_le_bytes());
             data[at + 0x18..at + 0x1A].copy_from_slice(&sense.to_le_bytes());
@@ -179,7 +259,7 @@ pub(crate) mod tests {
         assert_eq!(attributes.variants[1].sense_radius, 900);
         assert_eq!(
             attributes.lines("probe")[1],
-            "  variant 0 scale=4096 sense=640 close=3840 turn=240 distance_a=1000 distance_b=500 behaviour=2,6 spectral=1 collision=0"
+            "  variant 0 scale=4096 sense=640 close=3840 turn=240 distance_a=1000 distance_b=500 behaviour=2,6 spectral=1 collision=0 sight=5000/796,398 hearing=4000/2048,1024 near=300 notice=1920 alert_ms=500 memory=5 enemies=0x1"
         );
     }
 
