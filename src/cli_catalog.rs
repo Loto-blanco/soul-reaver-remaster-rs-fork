@@ -100,7 +100,7 @@ impl Capability {
 pub const GROUPS: [&str; 6] = ["texture", "archive", "mesh", "audio", "level", "game"];
 
 /// Every existing mode, exactly once. This is the single source for help.
-pub const CAPABILITIES: [Capability; 44] = [
+pub const CAPABILITIES: [Capability; 45] = [
     Capability { group: "texture", name: "list", legacy: "--textures <BIG> --tlist [--map <MAP>]", summary: "List the remaster .BIG header and slot classes.", window: false },
     Capability { group: "texture", name: "show", legacy: "--textures <BIG> --tshow <SEL> [--map <MAP>]", summary: "Show one slot as its raw 256x256 image.", window: true },
     Capability { group: "texture", name: "file", legacy: "<FILE.DDS>", summary: "Show one .DDS texture file.", window: true },
@@ -139,6 +139,7 @@ pub const CAPABILITIES: [Capability; 44] = [
     Capability { group: "level", name: "links-entry", legacy: "--level-links --bigfile <DAT> --entry <INDEX>", summary: "Print one archive entry's decoded link table.", window: false },
     Capability { group: "level", name: "links-group", legacy: "--level-links --bigfile <DAT> --group <PREFIX>", summary: "Print every archive level family member's link table.", window: false },
     Capability { group: "level", name: "reach", legacy: "--level-reach --bigfile <DAT> [--start <UNIT>]", summary: "BFS the archived level graph, then group reachable, island and inbound-but-unreachable units.", window: false },
+        Capability { group: "level", name: "edit", legacy: "--level-edit --bigfile <DAT> [--textures <BIG>] [--experience <NAME>] [--unit <NAME>]", summary: "Open the level editor window on an experience (plus by default): browse the released, cut and demo levels, move, turn and remove objects, start new levels, save and play.", window: true },
         Capability { group: "level", name: "check", legacy: "--level-check --bigfile <DAT> [--set <cut|demo|archive>] [--experience <NAME>]", summary: "List what keeps each unit of a set from being playable: broken or one-way links, no start, no floor under the start, missing models, bad pages.", window: false },
     Capability { group: "game", name: "play", legacy: "--play --bigfile <DAT> [--textures <BIG>] [--unit <NAME>] [--experience <NAME>] [--group <PREFIX>] [--ticks <N>] [--camera <MODE>] [--sra <FILE>] [--sra-dir <DIR>] [--labels-store <FILE>] [--clip-inspect <N>] [--anim-fps <N>] [--anim-once] [--headless --input-script <SPEC> [--player-pos <X,Y,Z>]] [--cam-distance <N>] [--cam-height <N>] [--headless --cull-report] [--no-npc-motion] [--warp-to <UNIT>] [--headless --warp-at <TICK>:<UNIT> ...] [--warp-cycle <U1,U2,...>]", summary: "Run the engine on an archive: a deterministic headless acceptance line with --headless, or a textured window; --group loads a whole level family (all `PREFIX`+digits rooms) instead of one --unit, and --sra animates the player mesh from a constant time-unit clock whose clips honor their divisors, and --anim-fps sets frames per second for a divisor-100 clip; --input-script prints the measured movement line; --cam-distance/--cam-height shape the player boom; --cull-report adds the read-only per-object visibility line; --sra-dir resolves per-actor files and --clip-inspect <N> plays clip N on every actor for visual labelling; --no-npc-motion disables our own synthetic non-player patrol stage (not original behaviour); --warp-to/--warp-at swap units at a deterministic tick, and the windowed --warp-cycle walks a room list on the G key, through one shared world-swap seam.", window: true },
     Capability { group: "game", name: "facing", legacy: "--facing --bigfile <DAT> --entry <INDEX> --direction <DX>:<DY>", summary: "Print the yaw produced for a movement direction and the first skinned vertices.", window: false },
@@ -192,7 +193,7 @@ pub fn render_help(group: Option<&str>) -> String {
 mod tests {
     use super::{catalog, is_known_group, render_help, GROUPS};
 
-    const EXPECTED: [(&str, &str); 44] = [
+    const EXPECTED: [(&str, &str); 45] = [
         ("texture", "list"),
         ("texture", "show"),
         ("texture", "file"),
@@ -231,6 +232,7 @@ mod tests {
         ("level", "links-entry"),
         ("level", "links-group"),
         ("level", "reach"),
+        ("level", "edit"),
         ("level", "check"),
         ("game", "play"),
         ("game", "facing"),

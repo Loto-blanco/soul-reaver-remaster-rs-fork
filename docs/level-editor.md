@@ -106,7 +106,34 @@ directory follows it. A change that does not fit is an error, never skipped.
 suits the player's start and scenery, not a monster that needs settings. A unit
 without any link cannot get its first one. Geometry cannot be changed.
 
-## 6. The Original experience so far
+## 6. The window
+
+```text
+cargo run --release -- --level-edit --bigfile <BIGFILE.DAT> [--experience <NAME>] [--unit <NAME>]
+```
+
+The controls are in the README. How it behaves:
+
+- It shows each level **as the experience has it**: a cut level in the place of
+  the released one, with the changes of the experiences it continues. Only the
+  changes of the chosen experience can be edited, and only its folder is
+  written.
+- Moving the same object again rewrites its line, so a file stays short. A whole
+  drag is one undo step. Comments in a file are kept.
+- A moved object keeps its height over the floor. `Seguir el suelo` turns that
+  off.
+- A level made from another one has a `base` line. It copies the level as it
+  shipped and does not follow later changes to the other.
+- An object without a model (`marker`, `campath`...) is a plain box.
+- `Probar` saves, then starts the game in a second window. It needs a `raziel`
+  object in the level.
+
+The code is in `src/editor/`: `document` (changes, undo, files), `view` (what is
+drawn and hit), `library` (the list), `viewport` and `panels` (the interface)
+and `window` (the system). The panels use `egui`, over the same renderer as the
+game.
+
+## 7. The Original experience so far
 
 | Unit | Change |
 |---|---|
@@ -125,11 +152,11 @@ Raziel walks through every doorway whose other side has one too. The three added
 links have no doorway of their own yet, so they only show in the checker: reach
 those units with `--unit` or `--warp-to`.
 
-## 7. Next steps
+## 8. Next steps
 
 1. Doorways for added links: a `link` line adds the record, but a way through also
    needs a doorway and trigger faces (`docs/notes/unit-doorways.md`).
 2. Joining Turel's fortress, Kain's Retreat and the forges.
 3. Changing geometry, and settings for added monsters.
-4. An editing window.
+4. In the window: adding objects, materials, links and the checker.
 5. The Plus experience.

@@ -37,6 +37,7 @@ your own install; nothing is bundled.
 | Actor behaviour census | `cargo run -- --actor-census --bigfile <BIGFILE.DAT> [--objects-dir <DIR>]` / `cargo run -- --object-info --bigfile <BIGFILE.DAT> --entry 129 --actors` | Reads the object-header `+0x1C` actor block, prints each actor's 0x20-byte entry count, entry ids (hex) and the eight 8x3 state trios, plus one `variant` line per monster variant record (scale, sense radius, close range, turn rate, distances, behaviours, spectral byte; `docs/notes/monster-params.md` §6), then a corpus summary. Partial actors report `variant`/`none` and never contribute to the totals. Real corpus: 21 actors / 75 entries / 37 distinct ids (19 archive + `morboss`/`priests` loose). |
 | `.SRL` clip summary | `cargo run -- --srl-info <FILE.SRL>` | Parses the 20-byte `.SRL` header and prints track count, frame count, fps and derived duration, asserting `len = 20 + tracks*frames*48`. The cells are per-frame 48-byte 3x4 transforms; the track-to-bone binding stays UNKNOWN (`docs/notes/srl-animation.md`). |
 | Level check | `cargo run -- --level-check --bigfile <BIGFILE.DAT> [--set <cut\|demo\|archive>] [--experience <NAME>]` | Lists what keeps the cut levels from being playable: dead, one-way and missing links, no start, no floor under the start, missing models. 66 of the 89 cut units have no fault. It is the first tool of the level editor (`docs/level-editor.md`). |
+| **Level editor** | `cargo run --release -- --level-edit --bigfile <BIGFILE.DAT>` | Opens the level editor on the **Plus** experience. See [Level editor](#level-editor). |
 | Experiences | `cargo run -- --play --experience original --bigfile <BIGFILE.DAT> --textures <TEXTURES.BIG> --unit undrct25` | Plays a level with this project's changes, which are text files under `experiences/` applied in memory. `original` puts the cut levels back, with eight missing or broken starts and three lost links repaired. The game files are only read (`docs/level-editor.md` §5). |
 | `--level-render` (orbit + fly) | `cargo run -- --level-render <PATH>` / `cargo run -- --level-render --bigfile <BIGFILE.DAT> --entry <INDEX>` / `cargo run -- --level-render --bigfile <BIGFILE.DAT> --group under [--objects] [--textures <TEXTURES.BIG>]` | Renders room geometry, flat or textured from `TEXTURES.BIG`. Orbit, wheel zoom, pan, `R` reset; `F` enters a first-person fly camera. `--objects` adds each placed object's real archived model at its world position; `--textures` textures both rooms and models. |
 | Level reachability | `cargo run -- --level-reach --bigfile <BIGFILE.DAT> [--start <UNIT>] [--names]` | BFS from `under1` over the decoded link graph, then groups reachable, in-degree islands and inbound-but-unreachable units. `--names` lists each island unit. Corrected reader: 372 discovered / 334 reachable / 38 unreachable / 1 island (`push1`). |
@@ -44,10 +45,47 @@ your own install; nothing is bundled.
 offset zones draw their actors (`docs/notes/play-culling.md`). Current 60-tick
 digests: `under1` `ede39c540a10ee39`, `skinnr1` `37b012b75f371587`. |
 
-| Unified CLI | `cargo run -- --help` / `cargo run -- menu` / `cargo run -- texture list <BIG>` | `--help` lists the 44 capabilities in six groups (`texture` 4, `archive` 3, `mesh` 10, `audio` 2, `level` 20, `game` 5); grouped commands rewrite to the exact legacy argv; `menu` is a numbered terminal picker (`q` quits). |
+| Unified CLI | `cargo run -- --help` / `cargo run -- menu` / `cargo run -- texture list <BIG>` | `--help` lists the 45 capabilities in six groups (`texture` 4, `archive` 3, `mesh` 10, `audio` 2, `level` 21, `game` 5); grouped commands rewrite to the exact legacy argv; `menu` is a numbered terminal picker (`q` quits). |
 
 `<PATH>` accepts a `.PCM` file or a room directory. The level arms also accept
 `--bigfile <DAT> --entry <INDEX>` or `--bigfile <DAT> --group <PREFIX>`.
+
+## Level editor
+
+```text
+cargo run --release -- --level-edit --bigfile <BIGFILE.DAT>
+```
+
+This opens a window on the **Plus** experience: the released game and the cut
+levels, to be changed and made longer. The game files are only read; what you
+change is saved as text in `experiences/plus/<level>.level`.
+
+| Option | Meaning |
+|---|---|
+| `--experience <NAME>` | another folder under `experiences/`, such as `original`, or a path (default `plus`) |
+| `--unit <NAME>` | open this level at once |
+| `--textures <TEXTURES.BIG>` | when it is not beside `BIGFILE.DAT` |
+
+The level is in the middle. The left panel lists every level: new, released, cut
+and 1998 demo. The right panel has the chosen object, the changes and all the
+objects. The window's text is in Spanish.
+
+| Control | Action |
+|---|---|
+| Click | choose an object |
+| Drag an object | move it along the ground; with `Shift`, up and down |
+| Drag the background | look around |
+| `W` `A` `S` `D`, `Q` `E`, wheel | fly; `Shift` is faster |
+| `F` | go to the chosen object |
+| `R`, `Shift`+`R` | turn it by 45 degrees |
+| `Del` | remove it |
+| `Ctrl`+`Z`, `Ctrl`+`Y`, `Ctrl`+`S` | undo, redo, save |
+| `F5` | save and play the level in the game |
+
+**A new level:** right-click a level in the list, or click one of the demo, and
+give it a name. It starts as a copy; the original stays as it is.
+
+What it cannot do yet is in `docs/level-editor.md` §8.
 
 ## Opening level quick-start
 

@@ -335,8 +335,13 @@ pub struct UnitSource {
 impl Experience {
     /// Open one by its folder, or by its name under `experiences`.
     pub fn open(name: &str) -> Result<Self, String> {
-        let folder = Path::new(name);
-        if folder.is_dir() { Self::load(folder) } else { Self::load(&Path::new("experiences").join(name)) }
+        Self::load(&Self::folder(name))
+    }
+
+    /// The folder `name` means: that path, or the one under `experiences/`.
+    pub fn folder(name: &str) -> PathBuf {
+        let folder = PathBuf::from(name);
+        if folder.is_dir() { folder } else { Path::new("experiences").join(name) }
     }
 
     pub fn load(folder: &Path) -> Result<Self, String> {
