@@ -19,12 +19,15 @@ The monster record's `+0x38` points to a list of 32-byte attacks.
 | `+0x04` i16, `+0x06` u8 | passed on with the hit; meaning UNKNOWN |
 | `+0x07` i8 | damage × `0x100`. `0x1000` is one unit, a fifth of a health bar |
 | `+0x08` u8 | the bone whose collision sphere hits |
-| `+0x09`, `+0x0A` | the hit starts at this key frame, of this clip of the chain |
-| `+0x0B`, `+0x0C` | the hit ends at this key frame, of this clip |
+| `+0x09`, `+0x0A` | the hit starts at this frame, of this clip of the chain |
+| `+0x0B`, `+0x0C` | the hit ends at this frame, of this clip. Past the clip's end, it lasts until the attack ends |
 | `+0x0D` i8 | × 33 ms: how long it surely keeps turning toward the enemy |
 | `+0x0E` u8 | clips in the chain |
 | `+0x0F` i8[12] | chance in percent, one per thing the enemy is doing (§3) |
 | `+0x1B` i8[5] | the chain, as animation records |
+
+Frames count the clip's tail byte (§4), 100 or 150 time units, so one is usually
+1/30 s. They are not key numbers.
 
 Higher variants hit harder: `skinner` 3..5 → 5..10, `morlock` 7..15 → 15..25,
 `wallcr` 5..7 → 5..15 (in `0x100`).

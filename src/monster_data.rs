@@ -244,7 +244,7 @@ pub(crate) mod tests {
         }
         data[combat + 6..combat + 8].copy_from_slice(&500i16.to_le_bytes());
         data[combat + 12..combat + 14].copy_from_slice(&1920i16.to_le_bytes());
-        // One attack: thrown from 400, hits between keys 2 and 7.
+        // One attack: thrown from 400, hits between frames 2 and 7.
         data[combat + 0x14..combat + 0x16].copy_from_slice(&500i16.to_le_bytes());
         data[combat + 0x1D] = 1;
         data[combat + 0x25] = 100;

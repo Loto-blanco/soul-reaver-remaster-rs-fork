@@ -18,8 +18,9 @@ const ENUM_SPAN: usize = 0x30;
 /// Clips the attack record can chain.
 const MAX_CHAIN: usize = 5;
 
-/// `(clip of the chain, key frame)`.
-pub type ClipKey = (usize, i64);
+/// `(clip of the chain, frame)`. A frame is the clip's tail in time units,
+/// usually 1/30 s.
+pub type ClipFrame = (usize, i64);
 
 /// One 32-byte attack record.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,8 +34,8 @@ pub struct MonsterAttack {
     /// `+0x08`: the bone whose sphere hits.
     pub bone: u8,
     /// When the hit starts (`+0x0A`, `+0x09`) and ends (`+0x0C`, `+0x0B`).
-    pub opens: ClipKey,
-    pub closes: ClipKey,
+    pub opens: ClipFrame,
+    pub closes: ClipFrame,
     /// `+0x0F`: percent chance per thing the enemy is doing.
     pub chances: [i8; 12],
     /// `+0x1B`, count at `+0x0E`: the animation records it plays in a row.
