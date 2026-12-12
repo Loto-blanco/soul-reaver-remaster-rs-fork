@@ -109,6 +109,9 @@ is rising (a jump), negative is falling, zero is grounded or at the apex.
    zero and the next tick's gravity pulls the player back down. Hitting a
    ceiling is not landing, so `grounded` stays `false`. If the room is shorter
    than the player, the feet never move below their current height.
+   (Updated 2026-12-12: outside the jump state the player now uses the original
+   ground probe, `player-physics.md` §5g. The 4-unit contact below is the jump
+   state's rule.)
 4. **Falling or resting**: `ground_height(x, z, max_y)` returns the highest
    near-horizontal surface at `(x, z)` that is at or below `from.y +
    MAX_STEP_UP_UNITS` (4 units). Every surface triangle is tested with an integer
@@ -245,10 +248,9 @@ Synthetic only; no game file is read by the suite.
 
 ## UNKNOWN / limits
 
-- The original solver order, its exact probe extents, its gravity, its jump
-  impulse, its player height and its ground-snap tolerance are UNKNOWN. The
-  constants here are documented synthetic values.
-- The player radius and the step-up tolerance are documented synthetic values.
+- The original solver order and its player height are UNKNOWN. The gravity, the
+  jump and the ground probe are now the original's (`player-physics.md`).
+- The player radius and height are documented synthetic values.
 - The winding sign of a room face is the only normal-direction source; ground
   and ceiling detection therefore treat both floor- and ceiling-facing
   horizontal triangles as planar surfaces.

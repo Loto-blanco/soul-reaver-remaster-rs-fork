@@ -74,7 +74,7 @@ covers about 1,560 units forward before landing on flat ground.
   constant horizontal speed in the air, and the end on landing.
 - The headless digests do not change. Both spawns rest on the ground and
   nothing jumps without input: `under1` `ede39c540a10ee39`, `skinnr1`
-  `3ec0f457b5b1d0b4`, `cathy28` `3e8293c0e38afac1`.
+  `583b275204a239f2` (since the ground probe, §5g), `cathy28` `3e8293c0e38afac1`.
 - `--input-script "forward:5,jump:1,forward:30"` on `under1` moves the player
   1,619 units forward in 80 ticks, most of it in the air.
 
@@ -272,6 +272,35 @@ own release message.
 
 **In the engine:** `player_crouching` in stage 9. `player_clip` names clip
 `4` while crouching. The digests are unchanged.
+
+## 5g. The ground probe (CONFIRMED)
+
+Every state whose physics flags include bit `0x8` looks for a floor each frame,
+along a vertical segment through Raziel's origin:
+
+| | Distance from the feet |
+|---|---|
+| top | height of bone 1 over bone 0 (317 units in the rest pose) |
+| bottom | `128`, or the distance moved vertically this frame if larger (64 in a debug fly mode) |
+
+- A floor in that range grounds him and moves him onto it: down by any amount,
+  up by at most `128` per frame.
+- Without one he leaves the ground and the fall starts.
+- A surface only holds him when its normal's up component is at least
+  `0xb50 / 0x1000` (45 degrees); steeper ones make him slide.
+- The **jump state** clears the bit, so nothing pulls him down at take-off. The
+  fall state sets it again.
+
+This is why shipped start positions work: the `raziel` records sit up to 99
+units under their floor. With a 4-unit tolerance he fell forever in 34 of the
+325 units that place him, and reached a lower storey in 3 more.
+
+**In the engine:** `GroundProbe` in `engine::collision`. The top uses the rest
+pose. Surfaces above the feet must face up, so a ceiling never counts.
+Not reproduced: sliding on slopes over 45 degrees, and floors between 30 and 45
+degrees, which the collision mesh still leaves out. `tower11` has a two-sided
+sheet 161 units over its start and Raziel is lifted onto it; whether the
+original skips such faces is UNKNOWN.
 
 ## 6. Not reproduced / UNKNOWN
 
