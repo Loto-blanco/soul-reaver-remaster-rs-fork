@@ -71,6 +71,8 @@ mod menu;
 mod mesh_entry;
 mod monster_anim;
 mod monster_data;
+// Attacks, combat distances and clip travel (`docs/notes/monster-combat.md`).
+mod monster_moves;
 mod object;
 mod object_texture;
 // Pure packed-channel frame-table decoder; the `.SRA` loader and `--animate`
@@ -3306,13 +3308,17 @@ fn run_actor_census(args: &[String]) -> ExitCode {
 
 type Row = (Option<usize>, String, actor::ActorBlock, Option<monster_data::MonsterAttributes>);
 
-fn push_actor(bytes: &[u8], index: Option<usize>, rows: &mut Vec<Row>) -> Result<(), object::ObjectError> {
+fn push_actor(dat: Option<&Path>, bytes: &[u8], index: Option<usize>, rows: &mut Vec<Row>) -> Result<(), object::ObjectError> {
     let Some(block) = actor::parse_actor_block(bytes)? else { return Ok(()) };
     if block.kind != actor::ActorKind::Monster {
         return Ok(());
     }
     let model = object::parse_object(bytes)?;
     let monster = monster_data::MonsterAttributes::parse(bytes).map(|monster| monster.with_eye(&model));
+    let monster = match dat {
+        Some(dat) => monster.map(|monster| monster.with_moves(dat, bytes, &model)),
+        None => monster,
+    };
     rows.push((index, model.name, block, monster));
     Ok(())
 }
@@ -3320,7 +3326,7 @@ fn push_actor(bytes: &[u8], index: Option<usize>, rows: &mut Vec<Row>) -> Result
 fn census_bigfile(dat: &str, rows: &mut Vec<Row>) -> Result<(), object::ObjectError> {
     let entries = bigfile::load_index(Path::new(dat)).map_err(|error| object::ObjectError::ArchiveUnreadable(error.to_string()))?;
     for index in 0..entries.len() {
-        push_actor(&object::read_entry_bytes(Path::new(dat), index)?, Some(index), rows)?;
+        push_actor(Some(Path::new(dat)), &object::read_entry_bytes(Path::new(dat), index)?, Some(index), rows)?;
     }
     Ok(())
 }
@@ -3340,7 +3346,7 @@ fn census_directory(directory: &str, rows: &mut Vec<Row>) -> Result<(), object::
     }
     files.sort();
     for path in files {
-        push_actor(&std::fs::read(&path).map_err(|error| object::ObjectError::ArchiveUnreadable(error.to_string()))?, None, rows)?;
+        push_actor(None, &std::fs::read(&path).map_err(|error| object::ObjectError::ArchiveUnreadable(error.to_string()))?, None, rows)?;
     }
     Ok(())
 }

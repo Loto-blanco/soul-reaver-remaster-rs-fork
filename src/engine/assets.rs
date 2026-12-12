@@ -180,7 +180,7 @@ impl AssetSource for ImmediateSource {
             let actor = ActorProfile::parse(&bytes)?;
             let textured = object::textured_mesh(&model);
             let monster = crate::monster_data::MonsterAttributes::parse(&bytes)
-                .map(|monster| monster.with_eye(&model));
+                .map(|monster| monster.with_eye(&model).with_moves(&self.path, &bytes, &model));
             return Ok(AssetCompletion::Loaded(
                 request.clone(),
                 ModelAsset {
