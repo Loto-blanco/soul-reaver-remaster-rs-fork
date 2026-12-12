@@ -73,7 +73,8 @@ pub struct MonsterClip {
     pub speed: i64,
     /// Blend-in length in 1/30 s; the clip's time stands still meanwhile.
     pub blend: i64,
-    pub start_key: i64,
+    /// Clip time it starts at, in time units.
+    pub start: i64,
     /// Time units between keys, and after the last one.
     pub key_time: i64,
     pub tail: i64,
@@ -273,8 +274,7 @@ fn parse_clip(record: &[u8], animation: &SraAnimation) -> Option<MonsterClip> {
     Some(MonsterClip {
         speed: i64::from(u16::from_le_bytes([record[4], record[5]])),
         blend: i64::from(record[6]),
-        // A start past the end falls back to the last key.
-        start_key: i64::from(record[7]).min(keys as i64 - 1).max(0),
+        start: i64::from(record[7]),
         key_time,
         tail: animation.tail_of(clip).unwrap_or(100),
         root,
@@ -288,7 +288,7 @@ pub(crate) mod tests {
     /// A clip of two intervals of 100 units that moves 30 and then 10 ahead.
     pub(crate) fn clip() -> MonsterClip {
         let root = vec![[0, 0, 0], [0, -30, 0], [0, -40, 0]];
-        MonsterClip { speed: 0x1000, blend: 0, start_key: 0, key_time: 100, tail: 50, root }
+        MonsterClip { speed: 0x1000, blend: 0, start: 0, key_time: 100, tail: 50, root }
     }
 
     #[test]

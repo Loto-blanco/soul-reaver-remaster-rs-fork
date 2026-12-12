@@ -58,7 +58,9 @@ runtime copy.
 ## Not applied yet
 
 The engine decodes the rotation (`ObjectRecord::rotation`,
-`PlacedObject::rotation`) but still draws placed models with a translation only.
+`PlacedObject::rotation`) but still draws placed models with a translation only. Monsters are the
+exception: they are drawn with the facing of their AI, which starts as the
+placed one.
 
 ## UNKNOWN
 
