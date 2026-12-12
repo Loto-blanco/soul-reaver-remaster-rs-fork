@@ -750,6 +750,76 @@ pub struct FaceTexture {
     pub uvs: [[u8; 2]; 3],
 }
 
+impl FaceTexture {
+    /// The part of the page that the face shows.
+    pub fn tile(&self) -> Tile {
+        let side = |pick: fn(u8, u8) -> u8| [0, 1].map(|axis| pick(pick(self.uvs[0][axis], self.uvs[1][axis]), self.uvs[2][axis]));
+        Tile { page: self.page, low: side(u8::min), high: side(u8::max) }
+    }
+}
+
+/// One texture: a rectangle of a page. A page holds several, mostly 64 by 64
+/// texels whose corners are 0 and 62 from the edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Tile {
+    pub page: u16,
+    pub low: [u8; 2],
+    pub high: [u8; 2],
+}
+
+/// `page:u,v,u,v`, the low corner first.
+impl std::fmt::Display for Tile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { page, low: [left, top], high: [right, bottom] } = self;
+        write!(f, "{page}:{left},{top},{right},{bottom}")
+    }
+}
+
+impl std::str::FromStr for Tile {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let read = || {
+            let (page, corners) = text.split_once(':')?;
+            let corners: Vec<u8> = corners.split(',').map(str::parse).collect::<Result<_, _>>().ok()?;
+            let [left, top, right, bottom] = corners[..] else { return None };
+            let page = page.parse().ok().filter(|page| *page <= crate::object::TEXTURE_PAGE_MASK)?;
+            (left <= right && top <= bottom).then_some(Self { page, low: [left, top], high: [right, bottom] })
+        };
+        read().ok_or_else(|| format!("'{text}' is not a texture such as 40:0,0,62,62"))
+    }
+}
+
+#[allow(dead_code)] // The editor window uses it in the next step.
+/// What each drawn face of a unit's room shows, with the number of the face in
+/// the file. The order is that of the triangles of [`unit_room_mesh`].
+pub fn drawn_faces(bytes: &[u8]) -> Result<Vec<(usize, Option<FaceTexture>)>, LevelError> {
+    let unit = parse_pcm_bytes(bytes)?;
+    let data = &bytes[unit.structure.data_base..];
+    let (faces, start) = room_faces(data)?;
+    let drawn = (0..faces).filter(|face| !is_trigger(data, start + face * FACE_STRIDE));
+    match room_texture_faces(data) {
+        Ok(textures) => Ok(drawn.zip(textures.faces).collect()),
+        Err(LevelError::RoomTexturesMissing) => Ok(drawn.map(|face| (face, None)).collect()),
+        Err(error) => Err(error),
+    }
+}
+
+/// How many faces the room has, and where they start.
+fn room_faces(data: &[u8]) -> Result<(usize, usize), LevelError> {
+    let room = read_u32(data, 4 * SLOT_ROOM_RECORD).ok_or(LevelError::GeometryRecordOutOfRange)? as usize;
+    let field = |at: usize| read_u32(data, room + at).ok_or(LevelError::GeometryRecordOutOfRange);
+    Ok((field(ROOM_FACE_COUNT)? as usize, field(ROOM_FACE_OFFSET)? as usize))
+}
+
+/// Where the number of the texture record of the room's face `face` is, for
+/// an editor. It is a byte offset in the room's texture array.
+pub(crate) fn face_texture_field(data: &[u8], face: usize) -> Option<usize> {
+    let (faces, start) = room_faces(data).ok()?;
+    let at = start + face * FACE_STRIDE;
+    (face < faces && !is_trigger(data, at)).then_some(at + FACE_TEXTURE_OFFSET)
+}
+
 /// Per-face resolution for one room. `unresolved` counts `0xFFFF` and
 /// non-12-aligned tails; those faces stay in the mesh with flat material 1.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -1283,6 +1353,9 @@ pub struct UnitFacts {
     pub triangles: RoomTriangles,
     /// Global texture pages the room's faces name, without repeats.
     pub pages: std::collections::BTreeSet<u16>,
+    /// The textures of those faces, without repeats.
+    #[allow(dead_code)] // The editor window uses it in the next step.
+    pub tiles: std::collections::BTreeSet<Tile>,
 }
 
 /// Decode `bytes` as a unit with its objects, geometry, morph and textures. A
@@ -1292,12 +1365,13 @@ pub fn unit_facts(bytes: &[u8]) -> Result<UnitFacts, LevelError> {
     let data = &bytes[unit.structure.data_base..];
     let (objects, triangles) = (object_report(data)?, room_triangles(data)?);
     room_morph(data)?;
-    let pages = match room_texture_faces(data) {
-        Ok(textures) => textures.faces.iter().flatten().map(|face| face.page).collect(),
+    let tiles: std::collections::BTreeSet<Tile> = match room_texture_faces(data) {
+        Ok(textures) => textures.faces.iter().flatten().map(FaceTexture::tile).collect(),
         Err(LevelError::RoomTexturesMissing) => Default::default(),
         Err(error) => return Err(error),
     };
-    Ok(UnitFacts { unit, objects, triangles, pages })
+    let pages = tiles.iter().map(|tile| tile.page).collect();
+    Ok(UnitFacts { unit, objects, triangles, pages, tiles })
 }
 
 /// Every archived unit's name and facts, in archive order.
