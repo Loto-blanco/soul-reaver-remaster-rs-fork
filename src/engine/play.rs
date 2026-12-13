@@ -2203,6 +2203,15 @@ fn player_button(key: &Key) -> Option<InputButton> {
     }
 }
 
+/// The yaw that draws Raziel looking where he goes.
+///
+/// His movement angle `0` is world `+X`, but the models look along their own
+/// `-Y`, as the monsters' facing already assumes: a quarter turn apart. Before
+/// his first step he looks along `+Y`, away from the camera.
+fn player_model_yaw(movement: Option<f32>) -> f32 {
+    (movement.unwrap_or(1024.0) + 1024.0) % 4096.0
+}
+
 /// Third-person boom distance behind the player, in world units.
 ///
 /// The player model measures ~509 world units from feet to head. The view
@@ -2903,7 +2912,7 @@ impl PlayApp {
     /// and never enters the canonical digest.
     fn player_facing(&mut self) -> Option<PlayerFacing> {
         let player = self.frame.player()?;
-        let yaw = self.frame.player_yaw_binary();
+        let yaw_binary = player_model_yaw(self.frame.player_yaw_binary());
         let tick = self.frame.ticks();
         let grounded = self.frame.player_grounded();
         let moving = self.frame.player_moving();
@@ -2940,12 +2949,9 @@ impl PlayApp {
             }
             None => None,
         };
-        if yaw.is_none() && animation.is_none() {
-            return None;
-        }
         Some(PlayerFacing {
             player,
-            yaw_binary: yaw.unwrap_or(0.0),
+            yaw_binary,
             animation,
         })
     }
@@ -2959,7 +2965,7 @@ impl PlayApp {
     fn actor_poses(&mut self) -> Vec<ActorPose> {
         let tick = self.frame.ticks();
         let player = self.frame.player();
-        let player_yaw = self.frame.player_yaw_binary();
+        let player_yaw = Some(player_model_yaw(self.frame.player_yaw_binary()));
         let fps = self.anim_fps;
         let policy = self.anim_policy;
         if let Some(clip) = self.inspect.as_ref().map(|inspect| inspect.clip) {
@@ -4305,6 +4311,17 @@ mod tests {
         ])
         .expect("script must parse");
         assert_eq!(options.ticks, Some(120), "--ticks may extend the idle tail");
+    }
+
+    #[test]
+    fn raziel_is_drawn_looking_where_he_goes() {
+        for (right, forward) in [(1, 0), (0, 1), (-1, 0), (0, -1)] {
+            let movement = crate::engine::player_physics::direction_angle([right, forward]);
+            let yaw = super::player_model_yaw(movement.map(|angle| angle as f32));
+            let looks = crate::engine::perception::turned([0, -1, 0], yaw as i64);
+            assert_eq!(looks, [i64::from(right) << 12, i64::from(forward) << 12]);
+        }
+        assert_eq!(super::player_model_yaw(None), 2048.0, "away from the camera");
     }
 
     #[test]
