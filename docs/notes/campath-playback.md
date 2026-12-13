@@ -93,7 +93,7 @@ soul-reaver-remaster-rs --play --bigfile <BIGFILE.DAT> --textures <TEXTURES.BIG>
 - `--play --headless` without the flag keeps `under1`
   `ede39c540a10ee39` and `skinnr1` `37b012b75f371587`.
 
-## Tangent census (CONFIRMED counts, UNKNOWN scale)
+## Tangent scale (CONFIRMED: normalized, no delta factor)
 
 The cubic is not decorative. Over the shipped corpus (1,973 paths, 5,394 keys):
 
@@ -110,13 +110,30 @@ So roughly a quarter of the keys actually bend the curve. The first paths of
 they degenerate to a straight line and the endpoint check passes without
 exercising the cubic.
 
-**This makes the tangent scale load-bearing, and it stays UNKNOWN.** Playback
-uses the authored tangent multiplied by the segment delta, with no conversion
-factor. Whether the original scales a tangent by a frames-per-second constant,
-by `1/16`, or by nothing is not established, and a 13,306 magnitude against
-`i16` positions means a wrong factor shows up as an overshoot. A future probe
-should compare a curved path (for example `city2`, with 198 keys carrying
-non-zero tangents) against the same camera in a RenderDoc capture.
+**The tangent is used in normalized parameter units: it is NOT multiplied by the
+segment delta.** Three independent findings:
+
+1. **Magnitude.** In `aluka44` path 6, key 8's outgoing tangent is
+   `(-443, 569, -244)` while the whole segment moves `(-266, 795, -252)` across
+   145 frames. The tangent is the same order as the entire displacement, so
+   multiplying it by the delta would move the point by about 64,000 units.
+2. **The delta form leaves the map.** At tick 200 of that path it yields
+   `(-3375, 13934, -1516)`; every key of the path sits inside a 5,000-unit box.
+3. **Playback matches the normalized form.** An independent 12-bit fixed-point
+   evaluation gives `(5325, 6669, 1978)`, `(5231, 6833, 1919)` and
+   `(5125, 7131, 1829)` at ticks 166, 200 and 250, against the engine's
+   `(5326, 6670, 1979)`, `(5231, 6834, 1919)` and `(5126, 7131, 1829)`. The
+   difference of one unit is fixed-point truncation.
+
+So the authored tangent is the **change across the whole segment**, and
+`spline-animation.md` section 2.1 is consistent with it: its `4096 = 1.0` is the
+fraction resolution, not a tangent divisor.
+
+This also explains the census that preceded it. Comparing the authored tangent
+against a per-tick central difference produces a ratio that scales with the
+segment length, which is why it clustered at 45, 65, 75 and 175 instead of near
+1.0. That spread was the measurement saying the tangent is per-segment, not
+per-tick.
 
 ## Related notes
 
