@@ -421,6 +421,9 @@ The summary is in [State of the game](#state-of-the-game).
   (`docs/notes/unit-warp.md`).
 - **No event scripts.** Nothing in a level reacts to what Raziel did: doors open
   with `E` without their conditions, and puzzles, scenes and bosses do not run.
+  The data-side carriers were tested and rejected, and the file-side source of
+  the parameter program is the placed `+0x30` list
+  (`docs/notes/event-system.md`).
 - **The way is not always open.** In a random walk through 326 levels Raziel fell
   out of 23 of them; he is put back where he last stood
   (`docs/notes/player-physics.md` §7). There is no water and no lava.

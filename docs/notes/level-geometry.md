@@ -46,7 +46,7 @@ bytes agree), **INFERRED** (one side only), **UNKNOWN**.
 | G5 | Every name-keyed geometry patch site in the builder lands on `i16` 0, 1 or 2 of a 12-byte record (offsets mod 12 in {0,2,4}), across five level-name cases | CONFIRMED |
 | G6 | The `0x0C`-stride array at room source `+0x34..+0x38` is **not** the vertex array: the texture-streaming pass reads its `u16` at `+2` masked with `0x1FFF` as a texture id | CONFIRMED |
 | G7 | Room-local 36-byte records at `+0x44` count / `+0x48` offset become `0x60`-byte group records; a recursive builder turns them into `0x40`-byte BSP nodes with two child pointers, and a leaf node points at one 12-byte face record | CONFIRMED |
-| G8 | Slot `0x02/0x03` uses a `0x3C`-byte source record -> `0x58`-byte runtime record (counts 0..12) and is not a mesh | CONFIRMED |
+| G8 | Slot `0x02/0x03` uses a `0x3C`-byte source record -> `0x58`-byte runtime record (counts 0..12) and is not a mesh. The records are the level's **VMO table**: 735 records in 216 units, each naming an 11-byte VMO (`vmotorch`, `vmowarp`, `vmorefl`, `vmowater`, `vmolight`, `vmoflame`, ...) with a type in 1..3 (`event-system.md` section 4) | CONFIRMED |
 | P1 | Room object array: source `0x4C` record -> runtime `0x60` record; the level exposes the runtime array at level `+0xD0` with count at level `+0xC8` (header slot `0x1E`, equal to the room count in 3/3 sampled units) | CONFIRMED |
 | P2 | Object source record layout: name[12] at `+0x00`, `+0x0C` always 0, `+0x10` small index, `+0x14` serial, `+0x18` 3 x `i16` offset, `+0x20` 3 x `i16` position, `+0x26` name code, `+0x28` type/id word, `+0x2C` flags | CONFIRMED (shape/position) |
 | P3 | 838 objects across 89 units, 80 distinct names; `+0x20` positions are signed world units and `+0x0C` is zero in all 838 | CONFIRMED |
@@ -309,7 +309,9 @@ each field is UNKNOWN.
 7. Full semantics of the 40-byte link table's two tail words (prior pass).
 8. Role of the 143,872-byte dominant block.
 9. Role of the room-local 36-byte group records (`+0x44`).
-10. Role of the `0x3C`-stride records at slot `0x02/0x03`.
+10. (Settled) Role of the `0x3C`-stride records at slot `0x02/0x03`: the level's
+    VMO table (`event-system.md` section 4). Still unknown: the per-type entry
+    size of the companion blob their dword 9 points at.
 11. Why only 7 units carry the level-wide 36-byte table.
 12. Exact semantics of the texture/descriptor array's byte pairs.
 
@@ -323,8 +325,9 @@ each field is UNKNOWN.
 3. **Array C consumer.** Follow the second argument of the group builder.
 4. **Level-wide 36-byte table consumer.** Seven units are enough to falsify a
    lighting/colour hypothesis quickly.
-5. **Slot `0x02/0x03` consumer.** Confirm the 60-byte record type (candidate:
-   AI/path/trigger nodes).
+5. **Slot `0x02/0x03` consumer.** The role is settled: the level's VMO table
+   (`event-system.md` section 4). What is left is the consumer, and the entry
+   size of the companion blob, which depends on the record type.
 
 ## Legal
 
