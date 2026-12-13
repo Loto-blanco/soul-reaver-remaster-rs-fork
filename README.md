@@ -8,6 +8,43 @@ The engine reads data from the player's OWN installed copy of the game
 at runtime. This repo contains only our code — never game assets,
 extracted files, decompiled code, or database files.
 
+## State of the game
+
+Soul Reaver 1 only. *Like the original* means that the rule was read from the
+game and its numbers are the same. Where something differs, the note says how.
+
+| Part | State | Detail |
+|---|---|---|
+| Levels, textures, models, objects | **done** | all 373 levels of the archive, the cut ones and the 1998 demo |
+| Going from level to level | **done** | the levels around Raziel are loaded, alive and visible. Doorways join 369 of the 373 from `under1` ([notes](docs/notes/unit-doorways.md)) |
+| Raziel: walk, jump, high jump, crouch, glide, fall | **like the original** | [notes](docs/notes/player-physics.md) |
+| Raziel against walls, steps and slopes | **works** | his real size, as one simple shape |
+| Animations | **like the original** for what each one already does | [how they were deciphered](docs/how-it-was-deciphered.md) |
+| Material and spectral realm, deformation | **like the original**, without the blue light and the fog | [how they were deciphered](docs/how-it-was-deciphered.md) |
+| Health, damage, dying | **like the original**, without coming back to life | [notes](docs/notes/player-health.md) |
+| Fighting with claws | **like the original** | combos standing and running, no held weapons ([notes](docs/notes/player-combat.md)) |
+| Monsters: see, hear, chase, attack, dodge, be stunned, die | **mostly** | no path around obstacles, projectiles, grabs or fleeing ([notes](docs/notes/monster-combat.md)) |
+| Doors, gates and switches | **stand-in** | `E` opens what is near. The original's own conditions and movement are not read yet |
+| Level editor, Original and Plus experiences | **works** | [Level editor](#level-editor) |
+| Event scripts and puzzles | **no** | the biggest thing missing to play from start to end |
+| Pushing blocks, climbing walls, swimming | **no** | |
+| Finishing vampires, eating souls, the Soul Reaver, glyphs | **no** | |
+| Coming back after dying, warp gates, saving | **no** | |
+| Bosses and scenes | **no** | bosses use the rules of common monsters |
+| Sound, music, effects, health on screen, menus | **no** | |
+
+So you can walk through the world, shift between realms and fight. You cannot
+finish it yet.
+
+To play from where a new game starts:
+
+```text
+cargo run --release -- --play --camera player --bigfile <BIGFILE.DAT> --textures <TEXTURES.BIG>
+```
+
+`WASD` moves, `Space` jumps (again in the air, and held, it glides), `C` crouches, `E`
+uses or attacks, `Q` shifts between realms, `Esc` leaves.
+
 ## What works
 
 Every row is backed by the exact command shown. Replace `<...>` with a path from
@@ -162,9 +199,8 @@ local vertical is confirmed to be `+Z`, the same as the world
 ## Play mode (engine skeleton)
 
 `--play` runs the deterministic engine skeleton on one archive unit, or on a
-whole multi-room level family with `--group <PREFIX>`. It is a
-skeleton, not a playable game: actor AI, body animation, scripts, audio,
-particles, menus and save are absent. Raziel walks from one level unit to the
+whole multi-room level family with `--group <PREFIX>`. What it has and lacks is in
+[State of the game](#state-of-the-game). Raziel walks from one level unit to the
 next through its doorways, and the units around him stay loaded, alive and
 visible (`docs/notes/unit-doorways.md`). From `under1`, where a new game starts,
 the doorways join 369 of the 373 units of the archive. The close-out and the
@@ -209,14 +245,9 @@ the same `saved`/`failed`/version-control lines. A later normal run consumes the
 stored labels; playback is never special-cased. It is incompatible with
 `--clip-inspect`.
 
-Non-player actors have **no decoded pathing**. Stage 14 therefore runs our own
-**synthetic** bounce patrol on live `monster_` actors: an integer eight-way
-heading, a four-unit walking step, a walk/dwell duty cycle offset by live id,
-and a 90-degree turn when the existing collision mesh or the room fence blocks
-the step. The resulting real position delta is what makes the labelled `walk`
-clip observable; the player is never touched. This is not original behaviour and
-the retail actor AI is UNKNOWN. `--no-npc-motion` turns the stage off and
-reproduces the pre-locomotion digests. See
+A monster that has not noticed Raziel walks with our own **synthetic** patrol,
+not the original's: an eight-way heading, a walk/dwell cycle and a turn when a
+wall blocks the step. `--no-npc-motion` turns it off. See
 `docs/notes/synthetic-locomotion.md`.
 
 Windowed mode needs `--textures` and a display:
@@ -257,7 +288,7 @@ cargo run -- --play --headless --bigfile <BIGFILE.DAT> --unit under1 --ticks 60
 engine unit=under1 rooms=1 placed=95 admitted=3 tracked=3 skipped_markers=92 inert=0 unresolved=0 live=3 ticks=60 digest=ede39c540a10ee39
 
 cargo run -- --play --headless --bigfile <BIGFILE.DAT> --unit skinnr1 --ticks 60
-engine unit=skinnr1 rooms=1 placed=83 admitted=41 tracked=15 skipped_markers=42 inert=0 unresolved=0 live=41 ticks=60 digest=583b275204a239f2
+engine unit=skinnr1 rooms=1 placed=83 admitted=41 tracked=15 skipped_markers=42 inert=0 unresolved=0 live=41 ticks=60 digest=37b012b75f371587
 ```
 
 `skinnr1` moves eligible `monster_` actors, so its digest changed when the
@@ -326,14 +357,16 @@ no screen shader: the remaster's hooks for one are empty in this build.
 To author your own spectral variant, see `docs/level-format.md` §5.1 (morph
 rules) and §6.1 (object offsets).
 
-## What's missing / known limits
+## Known limits in detail
+
+The summary is in [State of the game](#state-of-the-game).
 
 - **Monsters play their original idle and walk clips.** With `--sra-dir`,
   each monster's idle (first idle-list record) and walk (`MON_PlayAnim` enum 2)
   come from its own animation tables, per animation section, and replace the
-  stored visual labels (`docs/notes/monster-animation.md`). The monster AI is
-  still synthetic, so turns, attacks, hits and deaths are not played; an idle
-  monster cycles its weighted idles as the original does. Playback
+  stored visual labels (`docs/notes/monster-animation.md`). Their chase, attacks,
+  hits and deaths play their own clips too (`docs/notes/monster-combat.md`). An
+  idle monster cycles its weighted idles as the original does. Playback
   follows the original clock (3000 units/s), the record's speed and start frame,
   key-frame blending and the slerp into a new clip over its interpolation
   frames, shaped by the record's alpha curve (and the left record's
@@ -386,14 +419,11 @@ rules) and §6.1 (object offsets).
 - **Warp gates do not work.** Walking between units does
   (`docs/notes/unit-doorways.md`); the gates are another mechanism
   (`docs/notes/unit-warp.md`).
-- **No game logic.** `--play` is a deterministic skeleton: no actor AI,
-  scripts, audio, streaming, particles, menus or save. The player
-  (`--sra`) and the actors with a `.SRA` (`--sra-dir`) animate. Room
-  walls are solid, gravity lands the player on floors, ceilings block upward
-  motion, and walking, turning, the jump, the fall and gliding (press jump
-  again in the air and hold it) use the original physics
-  (`docs/notes/player-physics.md`), but there is no step-height climbing or
-  water/lava. This is not a playable engine.
+- **No event scripts.** Nothing in a level reacts to what Raziel did: doors open
+  with `E` without their conditions, and puzzles, scenes and bosses do not run.
+- **The way is not always open.** In a random walk through 326 levels Raziel fell
+  out of 23 of them; he is put back where he last stood
+  (`docs/notes/player-physics.md` §7). There is no water and no lava.
 - **The realm shift moves geometry, collision, placed objects and the back
   colour only.** The original morph (`docs/notes/realm-morph.md`) is reproduced
   1:1 for room vertices, placed objects with a spectral offset, timing,
@@ -407,9 +437,6 @@ rules) and §6.1 (object offsets).
   metadata: the engine keys runtime behaviour on the object name, not on the
   type or the `+0x26` code (see `docs/notes/object-behaviour.md`). The
   `TextureFT3` attribute and colour-blend meanings remain UNKNOWN.
-- **Object records carry no orientation.** There is no rotation field; the
-  `+0x18` triple is a cross-level offset, not angles. The object-model local
-  vertical is confirmed Z-up, but the facing/yaw axis remains UNKNOWN.
 - **Room textures are implemented, with a small unresolved tail.** 99.76% of
   faces address their 12-byte UV record; the 214 `0xFFFF` and 1,160 non-aligned
   tails are counted and drawn flat, never dropped. Face attribute `+0x08` stays
@@ -432,11 +459,15 @@ rules) and §6.1 (object offsets).
 
 ## Reverse-engineering toolkit
 
-`docs/tools/reverse-engineering.md` documents how the game's behaviour is worked out. The tools themselves are committed:
+`docs/how-it-was-deciphered.md` tells the story for the animations, the spectral
+realm and the deformation, with a table of which clip every character plays.
+`docs/tools/reverse-engineering.md` documents the tools and how the game's behaviour is worked out. The tools themselves are committed:
 - `tools/py/`: the Python research scripts (`level_params.py`, `param_census.py`, `monster_variants.py`, `pe_va_read.py`, `pe_find_refs.py`, `placed_rotation.py`, `unit_ids.py`, `loose_levels.py`, `floor_points.py`, `unit_portals.py`, `room_gaps.py`), standard library only, read-only, run with `python -I`;
 - `tools/ghidra/`: generic `DumpAll.java` and `Refs.java`.
 - `tools/py/monster_attacks.py`: the monsters' attack records. It imports another script, so run it inside `tools/py` without `-I`.
 - `tools/py/player_attacks.py`: Raziel's attack combos. It imports another script, so run it inside `tools/py` without `-I`.
+- `tools/py/character_animations.py`: which animation every character plays for every action. Run it inside `tools/py` without `-I`.
+- `tools/py/unit_reach.py`, `tools/py/roam_levels.py`: which levels can be reached, and a random walk through all of them. Run them inside `tools/py` without `-I`.
 - `tools/py/body_spheres.py`: collision spheres of every model and the monsters' health. Run it inside `tools/py` without `-I`.
 
 The guide covers:
@@ -470,7 +501,7 @@ Dumps, databases and addresses always stay outside the repository.
 | Game data | Read-only at runtime from the user's install; paths via CLI args/env only, never committed. |
 | Legal guardrails | Whitelist `.gitignore` verified every commit; single-player/offline owned copy only; community work credited in `THIRD-PARTY-NOTICES.md` once reuse starts. |
 | Process | Small chained slices (≤400 changed lines each); proposal → spec → tasks → code → playtest report. |
-| Tests | `cargo test` — 842 tests on synthetic bytes only; no game files in the suite. |
+| Tests | `cargo test` — 996 tests on synthetic bytes only; no game files in the suite. |
 
 ## Further reading
 
@@ -480,6 +511,8 @@ Dumps, databases and addresses always stay outside the repository.
   mods**: archive, unit container and relocation, header, rooms, vertices,
   faces, textures, morph data, placed objects, links, a validity checklist and
   how to add or restore units.
+- `docs/how-it-was-deciphered.md` — **how the animations, the spectral realm and
+  the deformation were deciphered**, and which animation belongs to which character.
 - `docs/notes/` — evidence notes: formats, field offsets, counts and UNKNOWN lists.
 - `docs/changes/` — per-slice proposal/spec/design/tasks and archives.
 - `AGENTS.md` — repository rules and the session log.
