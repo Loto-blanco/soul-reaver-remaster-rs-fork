@@ -83,19 +83,23 @@ pub struct Shown {
 }
 
 impl Play {
-    fn new(anim: usize, clip: &MonsterClip, looping: bool, serial: u64) -> Self {
+    pub(super) fn new(anim: usize, clip: &MonsterClip, looping: bool, serial: u64) -> Self {
         let blend = (clip.blend * 100) << 12;
         let time = clip.start.min(clip.duration()) << 12;
         Self { anim, looping, ended: false, blend, time, serial, ticks: 0 }
     }
 
     /// Whole time units played.
-    fn time(&self) -> i64 {
+    pub(super) fn time(&self) -> i64 {
         self.time >> 12
     }
 
+    pub(super) fn serial(&self) -> u64 {
+        self.serial
+    }
+
     /// One tick: the root's travel in the model's frame.
-    fn advance(&mut self, clip: &MonsterClip) -> [i32; 3] {
+    pub(super) fn advance(&mut self, clip: &MonsterClip) -> [i32; 3] {
         self.ticks += 1;
         let mut passed = clip.speed * 100 * TIME_MULT_PER_TICK >> 12;
         // The clip waits while the old pose blends into it.

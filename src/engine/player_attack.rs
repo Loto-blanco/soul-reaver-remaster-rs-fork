@@ -1,0 +1,190 @@
+//! Raziel's attack state (`docs/notes/player-combat.md` section 2): which
+//! record of a combo he plays, when the next one starts and how far the clip
+//! carries him.
+
+use crate::engine::frame::PlayerClip;
+use crate::engine::monster_fight::Play;
+use crate::player_moves::{AttackClip, PlayerAttack, PlayerMoves, RUNNING};
+
+/// One attack in progress.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Swing {
+    combo: usize,
+    step: usize,
+    play: Play,
+    /// A press came in time: the next attack of the combo follows.
+    queued: bool,
+    /// A jump was asked for: it starts when the hands are done.
+    pub jump: bool,
+}
+
+/// What one tick of an attack does.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SwingTick {
+    /// The clip's travel in the model's frame.
+    pub travel: [i32; 3],
+    /// The attack is over.
+    pub over: bool,
+}
+
+impl Swing {
+    /// Start a combo. `None` without its data.
+    pub fn start(moves: &PlayerMoves, combo: usize, serial: u64) -> Option<Self> {
+        let play = play(moves, combo, 0, serial)?;
+        Some(Self { combo, step: 0, play, queued: false, jump: false })
+    }
+
+    fn record<'a>(&self, moves: &'a PlayerMoves) -> Option<(&'a PlayerAttack, &'a AttackClip)> {
+        let attack = moves.step(self.combo, self.step)?;
+        Some((attack, moves.clips.get(&attack.clip)?))
+    }
+
+    /// On the run only the torso attacks; the legs go on.
+    pub fn running(&self) -> bool {
+        self.combo >= RUNNING
+    }
+
+    /// Whether the hands are done, so that he can turn and jump again.
+    pub fn spent(&self, moves: &PlayerMoves) -> bool {
+        self.record(moves).is_some_and(|(_, clip)| clip.spent(self.play.time()))
+    }
+
+    /// One tick. `pressed` is the attack button, `stick` whether he is steered.
+    pub fn tick(&mut self, moves: &PlayerMoves, pressed: bool, stick: bool) -> SwingTick {
+        let Some((attack, clip)) = self.record(moves) else {
+            return SwingTick { over: true, ..SwingTick::default() };
+        };
+        self.queued |= pressed && self.play.time() >= attack.accept * 100;
+        let travel = self.play.advance(&clip.motion);
+        let follows = self.queued && self.play.time() >= attack.follow * 100;
+        let ended = self.play.ended;
+        if !follows && !ended {
+            return SwingTick { travel, over: false };
+        }
+        // A clip that ends with a press waiting goes on only when the combo has
+        // another record, and on the run only while he is steered. Between the
+        // clips a combo wraps to its second record.
+        let last = moves.step(self.combo, self.step + 1).is_none();
+        let goes_on = follows || (self.queued && !last && (!self.running() || stick));
+        let next = if last { 1 } else { self.step + 1 };
+        match play(moves, self.combo, next, self.play.serial() + 1).filter(|_| goes_on) {
+            Some(play) => {
+                (self.step, self.play, self.queued) = (next, play, false);
+                SwingTick { travel, over: false }
+            }
+            None => SwingTick { travel, over: true },
+        }
+    }
+
+    pub fn serial(&self) -> u64 {
+        self.play.serial()
+    }
+
+    /// The clip to show.
+    pub fn clip(&self, moves: &PlayerMoves) -> Option<PlayerClip> {
+        let (attack, _) = self.record(moves)?;
+        Some(PlayerClip {
+            clip: attack.clip,
+            interp_frames: attack.blend,
+            looping: false,
+            leave_frames: attack.leave,
+            serial: self.play.serial(),
+            torso: self.running(),
+        })
+    }
+}
+
+fn play(moves: &PlayerMoves, combo: usize, step: usize, serial: u64) -> Option<Play> {
+    let attack = moves.step(combo, step)?;
+    Some(Play::new(attack.clip, &moves.clips.get(&attack.clip)?.motion, false, serial))
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::monster_moves::MonsterClip;
+    use crate::player_moves::STANDING;
+
+    /// Two combos of 10-frame clips: three standing records and, on the run,
+    /// two that alternate. The second standing clip lunges 100 ahead.
+    pub(crate) fn moves() -> PlayerMoves {
+        let attack = |clip, accept, follow| PlayerAttack {
+            clip, blend: 0, leave: 3, follow, accept,
+        };
+        let clip = |travel: i32| AttackClip {
+            motion: MonsterClip {
+                speed: 0x1000, blend: 0, start: 0, key_time: 100, tail: 100,
+                root: (0..=10).map(|key| [0, -travel * key / 10, 0]).collect(),
+            },
+            switches: vec![(100, 1, true), (500, 1, false)],
+        };
+        let mut combos = vec![Vec::new(); 11];
+        combos[STANDING] = vec![attack(132, 1, 8), attack(133, 2, 8), attack(134, 20, 15)];
+        combos[RUNNING] = vec![attack(139, 1, 8), attack(223, 1, 8)];
+        let clips = [(132, 0), (133, 100), (134, 0), (139, 0), (223, 0)];
+        PlayerMoves {
+            combos,
+            clips: clips.map(|(index, travel)| (index, clip(travel))).into(),
+        }
+    }
+
+    /// The clips shown for `ticks` ticks while the button is tapped every tick
+    /// (or only at the start), and whether it ended.
+    fn run(combo: usize, mash: bool, ticks: usize) -> (Vec<usize>, bool) {
+        let moves = moves();
+        let mut swing = Swing::start(&moves, combo, 1).expect("swing");
+        let mut shown = vec![132 + if combo == RUNNING { 7 } else { 0 }];
+        for _ in 0..ticks {
+            if swing.tick(&moves, mash, true).over {
+                return (shown, true);
+            }
+            let clip = swing.clip(&moves).expect("clip").clip;
+            if shown.last() != Some(&clip) {
+                shown.push(clip);
+            }
+        }
+        (shown, false)
+    }
+
+    #[test]
+    fn a_combo_goes_on_only_while_the_button_is_pressed_in_time() {
+        assert_eq!(run(STANDING, false, 100), (vec![132], true), "one press, one attack");
+        assert_eq!(run(STANDING, true, 100), (vec![132, 133, 134], true), "the third accepts no press");
+        let (shown, over) = run(RUNNING, true, 60);
+        assert_eq!((shown, over), (vec![139, 223], false), "it wraps to the second record");
+    }
+
+    #[test]
+    fn the_next_attack_waits_for_its_frame() {
+        let moves = moves();
+        let mut swing = Swing::start(&moves, STANDING, 1).expect("swing");
+        assert!(!swing.tick(&moves, true, false).over);
+        for _ in 0..40 {
+            swing.tick(&moves, false, false);
+        }
+        assert_eq!(swing.serial(), 1, "a press before its first frame is lost");
+        let mut swing = Swing::start(&moves, STANDING, 1).expect("swing");
+        for tick in 0..16 {
+            assert_eq!(swing.serial(), 1, "tick {tick}");
+            swing.tick(&moves, tick == 4, false);
+        }
+        assert_eq!(swing.clip(&moves).map(|clip| clip.clip), Some(133), "frame 8 is tick 16");
+    }
+
+    #[test]
+    fn the_clip_carries_him_and_tells_when_the_hands_are_done() {
+        let moves = moves();
+        let mut swing = Swing::start(&moves, STANDING, 1).expect("swing");
+        for _ in 0..9 {
+            swing.tick(&moves, false, false);
+        }
+        assert!(!swing.spent(&moves));
+        swing.tick(&moves, true, false);
+        assert!(swing.spent(&moves), "the hands switch off at frame 5");
+        let mut travel = 0;
+        for _ in 0..40 {
+            travel += swing.tick(&moves, false, false).travel[1];
+        }
+        assert_eq!(travel, -100, "the second clip lunges");
+    }
+}

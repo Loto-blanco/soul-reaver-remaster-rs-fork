@@ -128,7 +128,7 @@ non-zero.
 
 ## 5. Not reproduced
 
-- The full player state machine (attacks, glyphs, swim, climb, soul-reaver
+- The full player state machine (glyphs, swim, climb, soul-reaver
   states, per-section divergence such as section 2 holding animation `0` while
   idle in some branches).
 - Analog magnitude (keyboard is always full), the two move modifiers and

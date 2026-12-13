@@ -84,6 +84,24 @@ pub struct MonsterClip {
 }
 
 impl MonsterClip {
+    /// Read a clip's timing and root travel.
+    pub fn read(animation: &SraAnimation, clip: usize, speed: i64, blend: i64, start: i64) -> Option<Self> {
+        let keys = animation.frame_count_of(clip).ok()?;
+        // A root key holds the travel of the interval it opens, not a position.
+        let mut travelled = [0.0f32; 3];
+        let mut root = vec![[0; 3]];
+        for key in 0..keys {
+            let lanes = *animation.decode_clip_lanes(clip, key).ok()?.first()?;
+            for (axis, sum) in travelled.iter_mut().enumerate() {
+                *sum += lanes[8 + axis];
+            }
+            root.push(travelled.map(|sum| sum as i32));
+        }
+        let key_time = i64::from(animation.divisor_of(clip).ok()?);
+        let tail = animation.tail_of(clip).unwrap_or(100);
+        Some(Self { speed, blend, start, key_time, tail, root })
+    }
+
     pub fn duration(&self) -> i64 {
         self.keys() as i64 * self.key_time - self.key_time + self.tail
     }
@@ -259,26 +277,8 @@ fn parse_combat(data: &[u8], at: usize) -> Option<MonsterCombat> {
 
 fn parse_clip(record: &[u8], animation: &SraAnimation) -> Option<MonsterClip> {
     let clip = usize::try_from(record[0x0C] as i8).ok()?;
-    let keys = animation.frame_count_of(clip).ok()?;
-    // A root key holds the travel of the interval it opens, not a position.
-    let mut travelled = [0.0f32; 3];
-    let mut root = vec![[0; 3]];
-    for key in 0..keys {
-        let lanes = *animation.decode_clip_lanes(clip, key).ok()?.first()?;
-        for (axis, sum) in travelled.iter_mut().enumerate() {
-            *sum += lanes[8 + axis];
-        }
-        root.push(travelled.map(|sum| sum as i32));
-    }
-    let key_time = i64::from(animation.divisor_of(clip).ok()?);
-    Some(MonsterClip {
-        speed: i64::from(u16::from_le_bytes([record[4], record[5]])),
-        blend: i64::from(record[6]),
-        start: i64::from(record[7]),
-        key_time,
-        tail: animation.tail_of(clip).unwrap_or(100),
-        root,
-    })
+    let speed = i64::from(u16::from_le_bytes([record[4], record[5]]));
+    MonsterClip::read(animation, clip, speed, i64::from(record[6]), i64::from(record[7]))
 }
 
 #[cfg(test)]

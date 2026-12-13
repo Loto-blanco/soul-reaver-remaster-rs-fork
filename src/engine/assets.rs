@@ -56,6 +56,8 @@ pub struct ModelAsset {
     pub actor: Option<ActorProfile>,
     /// The monster attribute record, for a monster model.
     pub monster: Option<crate::monster_data::MonsterAttributes>,
+    /// The player's attacks, for Raziel's model with its `.SRA` beside it.
+    pub moves: Option<crate::player_moves::PlayerMoves>,
 }
 
 /// The result of one load. Completions carry their request so a later
@@ -175,6 +177,9 @@ impl AssetSource for ImmediateSource {
             let textured = object::textured_mesh(&model);
             let monster = crate::monster_data::MonsterAttributes::parse(&bytes)
                 .map(|monster| monster.with_eye(&model).with_moves(&self.path, &bytes, &model));
+            let moves = (class == RenderClass::Raziel)
+                .then(|| crate::player_moves::PlayerMoves::load(&self.path, &bytes, &model))
+                .flatten();
             return Ok(AssetCompletion::Loaded(
                 request.clone(),
                 ModelAsset {
@@ -183,6 +188,7 @@ impl AssetSource for ImmediateSource {
                     class,
                     actor,
                     monster,
+                    moves,
                 },
             ));
         }

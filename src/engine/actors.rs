@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::engine::class::RenderClass;
-use crate::engine::frame::FrameState;
+use crate::engine::frame::{FrameState, PlayerClip};
 use crate::engine::live::{LiveArena, LiveId};
 use crate::engine::monster::MonsterBrain;
 use crate::engine::monster_fight::Shown;
@@ -828,6 +828,33 @@ fn slerp_pose(from: &SlotPose, to: &SlotPose, t: f32) -> SlotPose {
     out
 }
 
+/// A clip the player's state asks for instead of the motion map's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StateClip {
+    pub clip: usize,
+    pub interp_frames: u8,
+    pub mode: PlaybackLoop,
+    /// Interpolation frames into what follows; `0` leaves it to that.
+    pub leave_frames: u8,
+    /// Tells a repeat of the same clip apart.
+    pub serial: u64,
+    /// Only the torso (section 1) plays it.
+    pub torso: bool,
+}
+
+impl From<PlayerClip> for StateClip {
+    fn from(clip: PlayerClip) -> Self {
+        Self {
+            clip: clip.clip,
+            interp_frames: clip.interp_frames,
+            mode: if clip.looping { PlaybackLoop::Loop } else { PlaybackLoop::Once },
+            leave_frames: clip.leave_frames,
+            serial: clip.serial,
+            torso: clip.torso,
+        }
+    }
+}
+
 /// One resolved live actor with its own animation, selector and observed pose.
 #[derive(Debug, Clone)]
 pub struct ActorAnimation {
@@ -854,9 +881,9 @@ pub struct ActorAnimation {
     /// The idle-rotation entry playing and the tick it started.
     rotation: Option<(usize, u64)>,
     seed: u32,
-    /// A state clip that overrides the motion map (the player's jump, fall
-    /// and glide states): `(clip, interpolation frames, mode)` and its start.
-    forced: Option<((usize, u8, PlaybackLoop), u64)>,
+    /// A state clip that overrides the motion map (the player's jump, fall,
+    /// glide and attack states) and its start.
+    forced: Option<(StateClip, u64)>,
     /// The monster model's animation records with the clip of every section.
     records: Vec<Option<([usize; 3], MonsterAnim)>>,
     /// The clip this monster's state plays, which overrides everything else.
@@ -869,9 +896,9 @@ impl ActorAnimation {
     /// Play `clip` instead of the motion map's choice, or return to the map
     /// with `None`. The same clip keeps playing; a new one starts at `tick`.
     /// A `--clip` selector and a clip outside the file are never overridden.
-    pub fn force_clip(&mut self, tick: u64, clip: Option<(usize, u8, PlaybackLoop)>) {
-        let clip = clip.filter(|&(index, _, _)| {
-            !self.selector.is_fixed() && index < self.animation.clip_count()
+    pub fn force_clip(&mut self, tick: u64, clip: Option<StateClip>) {
+        let clip = clip.filter(|clip| {
+            !self.selector.is_fixed() && clip.clip < self.animation.clip_count()
         });
         self.forced = match (self.forced, clip) {
             (Some((current, start)), Some(next)) if current == next => Some((current, start)),
@@ -1050,18 +1077,41 @@ impl ActorAnimation {
         if let Some(poses) = self.acting_pose(fps) {
             return Some(poses);
         }
-        if let Some(((clip, interp_frames, mode), start)) = self.forced {
+        if let Some((state, start)) = self.forced {
+            if state.torso {
+                let legs = self.map_poses(tick, fps, policy)?;
+                return Some(self.with_torso(legs, state, tick.saturating_sub(start), fps));
+            }
             let record = MonsterAnim {
                 speed: 0x1000,
-                interp_frames,
+                interp_frames: state.interp_frames,
                 start_frame: 0,
                 alpha: 0,
-                out_interp: 0,
+                out_interp: state.leave_frames,
                 out_alpha: 0,
-                clips: [clip as i8, -1, -1],
+                clips: [state.clip as i8, -1, -1],
             };
-            return self.pose_clip(tick, fps, [clip; 3], Some(record), start, mode);
+            return self.pose_clip(tick, fps, [state.clip; 3], Some(record), start, state.mode);
         }
+        self.map_poses(tick, fps, policy)
+    }
+
+    /// Put a clip on the torso of a pose whose legs do something else.
+    fn with_torso(&self, mut poses: Vec<SlotPose>, state: StateClip, ticks: u64, fps: u32) -> Vec<SlotPose> {
+        let torso = self.sections.as_ref().and_then(|plan| plan.ranges.get(1).cloned());
+        let time = ticks * per_tick(fps, None);
+        if let Some((torso, clip)) = torso.zip(self.clip_poses(state.clip, time, state.mode)) {
+            for slot in torso {
+                if let (Some(target), Some(source)) = (poses.get_mut(slot), clip.get(slot)) {
+                    *target = *source;
+                }
+            }
+        }
+        poses
+    }
+
+    /// The pose of the motion map's clip.
+    fn map_poses(&mut self, tick: u64, fps: u32, policy: PlaybackLoop) -> Option<Vec<SlotPose>> {
         let state_clip = self.selector.clip_opt()?;
         let state_start = tick.saturating_sub(self.selector.local_tick(tick));
         let (clips, record, start, policy) = match self.idle_pick(state_clip, state_start, tick, fps) {
@@ -1435,6 +1485,14 @@ impl ActorAnimations {
             if let Some(brain) = monsters.get(&actor.id) {
                 actor.follow(brain);
             }
+        }
+    }
+
+    /// Pass the clip of the player's state on to the actor that draws him.
+    pub fn follow_player(&mut self, player: Option<LiveId>, tick: u64, clip: Option<StateClip>) {
+        let actor = self.resolved.iter_mut().find(|actor| Some(actor.id) == player);
+        if let Some(actor) = actor.filter(|actor| actor.has_sections()) {
+            actor.force_clip(tick, clip);
         }
     }
 
@@ -2416,14 +2474,17 @@ mod tests {
         assert_eq!(actor.playing.map(|(clip, _)| clip), Some(55));
 
         let once = crate::sra::PlaybackLoop::Once;
-        actor.force_clip(3, Some((34, 2, once)));
+        let state = |clip, interp_frames| super::StateClip { clip, interp_frames, mode: once, leave_frames: 0, serial: 0, torso: false };
+        actor.force_clip(3, Some(state(34, 2)));
         actor.poses(3, fps, loop_);
         assert!(actor.blend.is_some(), "the switch interpolates from the idle pose");
-        actor.force_clip(9, Some((34, 2, once)));
+        actor.force_clip(9, Some(state(34, 2)));
         actor.poses(9, fps, loop_);
         assert_eq!(actor.playing, Some((34, 3)), "the same state clip keeps its start");
 
-        actor.force_clip(10, Some((99, 0, once)));
+        actor.force_clip(9, Some(super::StateClip { serial: 1, ..state(34, 2) }));
+        assert_eq!(actor.forced.map(|(_, start)| start), Some(9), "a repeat starts again");
+        actor.force_clip(10, Some(state(99, 0)));
         assert_eq!(actor.forced, None, "a clip outside the file is ignored");
         actor.poses(10, fps, loop_);
         assert_eq!(actor.playing.map(|(clip, _)| clip), Some(55), "back on the map");
