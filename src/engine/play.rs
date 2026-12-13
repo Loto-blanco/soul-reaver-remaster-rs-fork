@@ -1195,6 +1195,24 @@ pub fn run(options: &PlayOptions) -> Result<(), RunError> {
     )
 }
 
+/// Authored frames per engine tick.
+///
+/// The spline sampler advances `timeMult = 0x1000` per authored frame, and one
+/// authored frame is 1/30 s (`docs/notes/realm-morph.md`,
+/// `docs/notes/monster-animation.md`, `docs/notes/player-physics.md`), while the
+/// engine ticks at 60 Hz. One authored frame is therefore two ticks.
+///
+/// INFERRED for campath: its `+0x38` block is not read per frame
+/// (`docs/notes/campath-consumer.md`), so playback goes through the generic
+/// spline sampler, which is the clock above. A capture is the only way to
+/// confirm the step, and the camera runs at half speed if the step is one.
+const TICKS_PER_AUTHORED_FRAME: u32 = 2;
+
+/// The authored frame a tick falls in.
+fn authored_frame(tick: u32) -> u32 {
+    tick / TICKS_PER_AUTHORED_FRAME
+}
+
 /// The `--cam-path` camera: one decoded campath and the placed position to
 /// fall back to when the block is empty.
 struct CampathCamera {
@@ -1209,17 +1227,21 @@ impl CampathCamera {
     /// The camera position at `tick`. An empty spline holds the placed
     /// position; a one-key spline holds its only key.
     fn eye(&self, tick: u32) -> [f32; 3] {
-        self.campath.position_at(tick).unwrap_or(self.fallback)
+        self.campath
+            .position_at(authored_frame(tick))
+            .unwrap_or(self.fallback)
     }
 
-    /// The exact headless diagnostic line: integer world positions.
+    /// The exact headless diagnostic line: integer world positions, with the
+    /// authored duration in frames and the engine duration in ticks.
     fn line(&self, tick: u32) -> String {
         let position = self.eye(tick);
         format!(
-            "campath index={} keys={} duration={} tick={} pos={},{},{}",
+            "campath index={} keys={} frames={} ticks={} tick={} pos={},{},{}",
             self.index,
             self.keys,
             self.duration,
+            self.duration * TICKS_PER_AUTHORED_FRAME,
             tick,
             position[0].round() as i64,
             position[1].round() as i64,
@@ -3728,9 +3750,9 @@ mod tests {
     use super::{
         CameraMode, ClipAssignment, ClipInspector, CullReport, InputScript,
         PLAYER_CAMERA_DISTANCE, PLAYER_CAMERA_HEIGHT, PLAYER_FALLBACK_YAW_BINARY,
-        PLAYER_LOOK_HEIGHT, PlayError, PlayOptions, RunError, apply_script_tick, campath_placement,
-        clip_assign_lines, cull_report, format_utc, player_camera_world, resolve_clip_assignments,
-        run_script_ticks, third_person_mvp, write_clip_assign,
+        PLAYER_LOOK_HEIGHT, PlayError, PlayOptions, RunError, apply_script_tick, authored_frame,
+        campath_placement, clip_assign_lines, cull_report, format_utc, player_camera_world,
+        resolve_clip_assignments, run_script_ticks, third_person_mvp, write_clip_assign,
     };
     use crate::engine::clock::ObjectTick;
     use crate::engine::collision::CollisionMesh;
@@ -3761,6 +3783,16 @@ mod tests {
             unit_id: None,
             objects,
         }
+    }
+
+    #[test]
+    fn one_authored_frame_is_two_engine_ticks() {
+        // The sampler clock is 1/30 s per authored frame and the engine ticks at
+        // 60 Hz, so the campath must advance one frame every two ticks.
+        assert_eq!(authored_frame(0), 0);
+        assert_eq!(authored_frame(1), 0);
+        assert_eq!(authored_frame(2), 1);
+        assert_eq!(authored_frame(11), 5);
     }
 
     #[test]
