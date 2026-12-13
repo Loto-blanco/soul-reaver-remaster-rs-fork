@@ -58,6 +58,8 @@ pub struct ModelAsset {
     pub monster: Option<crate::monster_data::MonsterAttributes>,
     /// The player's attacks, for Raziel's model with its `.SRA` beside it.
     pub moves: Option<crate::player_moves::PlayerMoves>,
+    /// What walls stop, from the model's collision spheres.
+    pub body: Option<crate::engine::collision::Body>,
 }
 
 /// The result of one load. Completions carry their request so a later
@@ -189,6 +191,7 @@ impl AssetSource for ImmediateSource {
                     actor,
                     monster,
                     moves,
+                    body: crate::engine::collision::Body::of(&object::body_spheres(&bytes)),
                 },
             ));
         }

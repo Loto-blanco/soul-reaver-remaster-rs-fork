@@ -47,7 +47,7 @@ use crate::engine::actor::{ActorProfile, ActorRuntime};
 use crate::engine::axis::{HORIZONTAL_A, HORIZONTAL_B, UP};
 use crate::engine::class::{CLASS_TABLE, Hooks, Query, RenderClass, classify};
 use crate::engine::clock::{ObjectTick, SimClock};
-use crate::engine::collision::{CollisionMesh, GroundProbe, MAX_STEP_UP_UNITS, PLAYER_PROBE_DOWN};
+use crate::engine::collision::{Body, CollisionMesh, GroundProbe, MAX_STEP_UP_UNITS, PLAYER_PROBE_DOWN};
 use crate::engine::player_physics::{
     AIR_CONTROL_FORWARD, FALL_STATE_BELOW, GLIDE_OPEN_TICKS, HIGH_JUMP_AIR_CONTROL_FORWARD, HIGH_JUMP_VELOCITY,
     HIGH_TAKEOFF_TICKS, MOVING_HIGH_TAKEOFF_TICKS, GLIDE_DESCENT, GLIDE_FORWARD, GRAVITY, JUMP_VELOCITY, KEYBOARD_MAGNITUDE, RUNNING_JUMP_FORWARD,
@@ -175,12 +175,11 @@ pub const PLAYER_NAME: &str = "raziel";
 /// at keyboard magnitude): 60 units per 1/30 s frame, 30 per tick.
 pub const PLAYER_SPEED_UNITS_PER_TICK: i32 = 30;
 
-/// Player collision radius in integer world units.
-///
-/// The original radius is UNKNOWN; this is a documented synthetic value that
-/// keeps the sweep small relative to the room scale (rooms span thousands of
-/// units) while giving a visible stand-off from walls.
-pub const PLAYER_RADIUS_UNITS: i32 = 16;
+/// How far a slope over 45 degrees carries him per tick. The original slides him
+/// too; its speed is UNKNOWN.
+const SLIDE_PER_TICK: f32 = 45.0;
+/// How far under the lowest floor of a unit a fall has left it.
+const LOST_BELOW: i32 = 2000;
 
 /// Default cull radius, in integer world units.
 pub const DEFAULT_CULL_RADIUS: i32 = 4096;
@@ -413,11 +412,11 @@ const MONSTER_STEP_HEIGHT: i32 = 128;
 
 /// Move a monster by its clip's step: stopped by walls, by the player's body
 /// and at the edge of the floor.
-fn monster_step(walls: &CollisionMesh, from: [i32; 3], step: [i32; 2], player: [i32; 3]) -> [i32; 3] {
+fn monster_step(walls: &CollisionMesh, from: [i32; 3], step: [i32; 2], player: [i32; 3], body: Body) -> [i32; 3] {
     let mut delta = [0; 3];
     delta[HORIZONTAL_A] = step[0];
     delta[HORIZONTAL_B] = step[1];
-    let mut to = walls.sweep(from, delta, PLAYER_RADIUS_UNITS);
+    let mut to = walls.sweep(from, delta, body);
     let gap = |point: [i32; 3]| {
         let part = |axis: usize| i64::from(point[axis]) - i64::from(player[axis]);
         crate::engine::player_health::approx_distance(part(HORIZONTAL_A), part(HORIZONTAL_B))
@@ -505,6 +504,11 @@ pub struct FrameState {
     sense_turn: Option<LiveId>,
     /// The point of the player's model the monsters' line of sight aims at.
     player_sight_point: [i32; 3],
+    /// What walls and ceilings stop of him.
+    player_body: Body,
+    /// Where he last stood in this unit, and how often he was put back there.
+    player_stood: Option<[i32; 3]>,
+    player_rescues: u64,
     /// Player-driven open/closed state, closed-door collision and the activation
     /// log. See [`crate::engine::interaction`].
     interaction: InteractionLayer,
@@ -582,6 +586,9 @@ impl FrameState {
             sense_turns: SenseTurns::default(),
             sense_turn: None,
             player_sight_point: [0; 3],
+            player_body: Body::default(),
+            player_stood: None,
+            player_rescues: 0,
             interaction: InteractionLayer::new(true),
             spawn_queue: Vec::new(),
             despawn_queue: Vec::new(),
@@ -733,6 +740,7 @@ impl FrameState {
             self.player = Some(self.live.spawn(player));
         }
         (self.player_before, self.crossing) = (None, None);
+        self.player_stood = None;
         self.scene.clear();
         self.scratch = FrameScratch::default();
         self.view = CullView::default();
@@ -788,6 +796,7 @@ impl FrameState {
     /// Change the loaded unit under the player; what belongs to the player stays.
     fn replace_unit(&mut self, world: World, player_position: [i32; 3]) {
         (self.player_before, self.crossing) = (None, None);
+        self.player_stood = None;
         if Realm::is_underworld_unit(&world.level.name) {
             self.realm = Realm::settled_spectral();
         }
@@ -1228,6 +1237,10 @@ impl FrameState {
         }))
     }
 
+    pub fn set_player_body(&mut self, body: Body) {
+        self.player_body = body;
+    }
+
     /// The model-space point of the player that monsters try to see.
     pub fn set_player_sight_point(&mut self, point: [i32; 3]) {
         self.player_sight_point = point;
@@ -1267,7 +1280,9 @@ impl FrameState {
             };
             let act = brain.think(object.position, &prey, zone, &self.world.collision);
             if act.step != [0; 2] {
-                object.position = monster_step(&self.world.collision, object.position, act.step, prey.position);
+                let spheres = brain.setup.moves.as_ref().map(|moves| Body::of(&moves.body));
+                let body = spheres.flatten().unwrap_or_default();
+                object.position = monster_step(&self.world.collision, object.position, act.step, prey.position, body);
             }
             if let Some(damage) = act.damage {
                 if self.player.is_some() {
@@ -1847,6 +1862,17 @@ impl FrameState {
                 step_along(ground_forward_per_frame(KEYBOARD_MAGNITUDE), facing)
             }),
         };
+        // A slope over 45 degrees carries him down faster than he climbs.
+        let slide = self.player_position().filter(|_| self.player_grounded && self.player_jump.is_none()).and_then(
+            |at| self.world.collision.downhill(at[HORIZONTAL_A], at[HORIZONTAL_B], at[UP]),
+        );
+        let planned = match slide {
+            Some(down) => {
+                let step = planned.unwrap_or([0; 2]);
+                Some([0, 1].map(|axis| step[axis] + (down[axis] * SLIDE_PER_TICK).round() as i32))
+            }
+            None => planned,
+        };
         let mut horizontal_delta = None;
         if let Some([step_a, step_b]) = planned {
             let mut delta = [0i32; 3];
@@ -1860,7 +1886,7 @@ impl FrameState {
                 .combined()
                 .unwrap_or(&self.world.collision);
             let before = self.live.get(player).map_or([0; 3], |object| object.position);
-            let mut after = collision.sweep(before, delta, PLAYER_RADIUS_UNITS);
+            let mut after = collision.sweep(before, delta, self.player_body);
             if self.body_in_the_way(before, after) {
                 after = before;
             }
@@ -1911,7 +1937,7 @@ impl FrameState {
         let step = if self.world.is_shaft() {
             CollisionMesh::free_step(position, velocity, acceleration)
         } else {
-            self.world.collision.vertical_step_with(position, velocity, acceleration, probe)
+            self.world.collision.vertical_step_with(position, velocity, acceleration, probe, self.player_body.to)
         };
         self.player_vertical_velocity = step.velocity;
         self.player_grounded = step.grounded;
@@ -1932,6 +1958,28 @@ impl FrameState {
         if let Ok(object) = self.live.get_mut(player) {
             object.position[UP] = step.vertical;
         }
+        self.catch_fall(player);
+    }
+
+    /// Nothing is under the floors of a unit: a fall that leaves it ends where
+    /// he last stood.
+    fn catch_fall(&mut self, player: LiveId) {
+        let Ok(object) = self.live.get_mut(player) else { return };
+        if self.player_grounded {
+            self.player_stood = Some(object.position);
+            return;
+        }
+        let lost = self.world.collision.lowest().is_some_and(|floor| object.position[UP] < floor - LOST_BELOW);
+        if let Some(stood) = self.player_stood.filter(|_| lost && !self.world.is_shaft()) {
+            object.position = stood;
+            (self.player_vertical_velocity, self.player_jump, self.player_air_clip) = (0, None, None);
+            self.player_rescues += 1;
+        }
+    }
+
+    /// How often Raziel fell out of a unit.
+    pub fn player_rescues(&self) -> u64 {
+        self.player_rescues
     }
 
     /// The glide entry (`player-physics.md` §5c): a jump press in the air is
@@ -2663,6 +2711,43 @@ mod tests {
             frame.take_crossing().is_some()
         });
         assert!(crossed, "{:?}", frame.player_position());
+    }
+
+    #[test]
+    fn a_fall_out_of_the_level_ends_where_he_last_stood() {
+        let mut world = world_with_raziel();
+        world.collision = floor_mesh(&[(0, -300, 300, -300, 300)]);
+        let mut frame = FrameState::new(world);
+        frame.place_player([0, 0, 0]);
+        frame.queue_input(InputEvent::press(InputButton::Right));
+        for index in 0..200 {
+            tick(&mut frame, index);
+            if frame.player_rescues() > 0 {
+                break;
+            }
+        }
+        assert_eq!(frame.player_rescues(), 1);
+        let at = frame.player_position().expect("a player");
+        assert!((200..=300).contains(&at[0]) && at[2] == 0, "{at:?}");
+    }
+
+    #[test]
+    fn a_steep_slope_carries_him_down_and_a_gentle_one_does_not() {
+        let slope = |rise: i32| {
+            let mut world = world_with_raziel();
+            let vertices = [[0, -9000, 0], [2000, -9000, rise], [2000, 9000, rise], [0, 9000, 0]];
+            world.collision = CollisionMesh::from_room_triangles(&vertices, &[[0, 1, 2], [0, 2, 3]]);
+            let mut frame = FrameState::new(world);
+            frame.set_player_sight_point([0, 0, 400]);
+            frame.place_player([1000, 0, rise / 2]);
+            frame.queue_input(InputEvent::press(InputButton::Right));
+            (0..10).for_each(|index| tick(&mut frame, index));
+            frame.player_position().expect("a player")
+        };
+        let gentle = slope(1900);
+        assert!(gentle[0] > 1200 && gentle[2] > 1100, "43 degrees: he climbs, {gentle:?}");
+        let steep = slope(2800);
+        assert!(steep[0] < 950, "54 degrees: he slides, {steep:?}");
     }
 
     #[test]
@@ -3851,7 +3936,7 @@ mod tests {
         tick(&mut frame, 0);
         assert!(frame.player_grounded());
 
-        let clearance = 60 - crate::engine::collision::PLAYER_HEIGHT_UNITS;
+        let clearance = 60 - super::Body::default().to;
         frame.queue_input(InputEvent::press(InputButton::Jump));
         let mut peak = 0;
         let mut landed = false;
@@ -4142,7 +4227,7 @@ mod tests {
 
         let mut blocked = FrameState::new(world_with_wall());
         assert!(
-            blocked.place_player([100 - super::PLAYER_RADIUS_UNITS, 0, 0]),
+            blocked.place_player([100 - super::Body::default().radius, 0, 0]),
             "the player is bound"
         );
         blocked.queue_input(InputEvent::press(InputButton::Right));
