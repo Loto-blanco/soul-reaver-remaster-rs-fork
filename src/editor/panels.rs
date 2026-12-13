@@ -20,8 +20,9 @@ const PLAY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F5);
 /// The longest name a new level can have: a link stores it with a number.
 const LONGEST_NAME: usize = 8;
 
-const HELP: [(&str, &str); 15] = [
+const HELP: [(&str, &str); 16] = [
     ("Clic", "elegir un objeto"),
+    ("Doble clic en un nivel vecino", "abrirlo sin mover la cámara"),
     ("Arrastrar un objeto", "moverlo por el suelo"),
     ("Mayús + arrastrar", "subirlo o bajarlo"),
     ("Arrastrar el fondo", "mirar alrededor"),
@@ -190,6 +191,7 @@ impl Editor {
                 ui.toggle_value(&mut self.names, "Nombres").on_hover_text("Escribe el nombre sobre cada objeto");
                 ui.toggle_value(&mut self.follow_floor, "Seguir el suelo")
                     .on_hover_text("Al mover un objeto, sube y baja con el suelo");
+                self.nearby_switch(ui);
             });
         });
         ui.add_space(4.0);
@@ -209,6 +211,7 @@ impl Editor {
                     _ if self.page == Page::Doors => "Clic en la pared donde va la puerta · Mayús: varias partes",
                     _ if self.page == Page::Textures => "Clic en una pared o en el suelo para elegir su textura",
                     (_, _, true) => "Mayús: subir o bajar",
+                    _ if self.nearby.hovered.is_some() => "Es otro nivel: doble clic para abrirlo",
                     (_, Some(_), _) => "Arrastra para mover · R gira · F enfoca · Supr quita",
                     _ => "Clic en un objeto para elegirlo · arrastra el fondo para mirar · W A S D para volar",
                 });
@@ -227,6 +230,7 @@ impl Editor {
             }
         });
         ui.separator();
+        self.nearby_list(ui);
         if self.loading.is_some() {
             ui.horizontal(|ui| {
                 ui.spinner();

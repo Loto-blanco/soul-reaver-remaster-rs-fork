@@ -8,6 +8,7 @@ mod doors;
 mod geometry;
 pub mod library;
 mod materials;
+mod nearby;
 mod panels;
 pub mod pick;
 pub mod view;
@@ -137,6 +138,8 @@ pub struct Editor {
     everywhere: bool,
     palette: materials::Palette,
     pictures: materials::Pictures,
+    /// The levels joined to the open one.
+    nearby: nearby::Nearby,
     /// Keep a moved object as high over the floor as it was.
     follow_floor: bool,
     names: bool,
@@ -190,6 +193,7 @@ impl Editor {
             everywhere: false,
             palette: materials::Palette::default(),
             pictures: materials::Pictures::open(&options.textures),
+            nearby: nearby::Nearby::default(),
             follow_floor: true,
             names: false,
             help: false,
@@ -225,11 +229,14 @@ impl Editor {
         let view = View::new(&level, &mut self.models)?;
         let objects = level.facts.objects.objects.len();
         self.message = (format!("{}: {objects} objetos.", level.unit), false);
-        self.open = Some(Open { shown: level.revision, level, view });
+        if let Some(before) = self.open.replace(Open { shown: level.revision, level, view }) {
+            self.nearby.forget(&before.level.unit);
+        }
         (self.selected, self.hovered, self.drag, self.adding) = (None, None, None, None);
         (self.texture, self.piece, self.pasting) = (None, None, false);
         self.faces.clear();
         self.arrive();
+        self.stay();
         Ok(())
     }
 
@@ -346,6 +353,7 @@ impl Editor {
             self.read_doors();
             self.report(outcome, "");
         }
+        self.look_around();
     }
 }
 
@@ -446,6 +454,30 @@ mod tests {
 
         desk.key(Key::Z, Modifiers::COMMAND);
         assert_eq!(desk.torch(), Some([0; 3]), "one undo takes the whole drag back");
+    }
+
+    #[test]
+    fn a_double_click_on_a_level_beside_goes_to_it() {
+        let mut desk = Desk::new();
+        let (nearby, door) = super::nearby::Nearby::with_a_box("lair36");
+        (desk.editor.nearby, desk.editor.side.doors) = (nearby, vec![door]);
+        desk.frame([]);
+        desk.frame([]);
+        let open = desk.editor.open.as_ref().expect("a level");
+        assert_eq!((desk.editor.nearby.places.len(), open.view.beside_count()), (1, 1));
+        let before = open.level.revision;
+        let at = (0..300).step_by(10).map(|x| TORCH + vec2(x as f32, 0.0)).find(|&at| {
+            desk.frame([Event::PointerMoved(at)]);
+            desk.editor.nearby.hovered.is_some()
+        });
+        let at = at.expect("to the right");
+        for pressed in [true, false, true, false] {
+            assert!(!desk.editor.message.1, "not with one click");
+            desk.button(at, pressed);
+        }
+        let open = desk.editor.open.as_ref().expect("a level");
+        assert_eq!((open.level.revision, desk.editor.selected), (before, None), "this level was not clicked");
+        assert_eq!(desk.editor.message.0, "there is no level lair36", "the one it went to");
     }
 
     #[test]

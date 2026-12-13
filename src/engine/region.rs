@@ -62,38 +62,12 @@ impl Region {
     /// Find the places around `main`. Returns the nearest unit that is not
     /// loaded yet and how many doorways away it is.
     fn join(&mut self, main: &FrameState) -> Option<(String, usize)> {
-        let mut places: Vec<Place> = Vec::new();
-        let mut next = None;
-        let mut queue: VecDeque<Option<usize>> = VecDeque::from([None]);
-        while let Some(from) = queue.pop_front() {
-            let from = from.map(|index| places[index].clone());
-            let (world, shift, doors) = match &from {
-                None => (main.world(), [0; 3], Vec::new()),
-                Some(place) => (self.units[&place.name].world(), place.shift, place.doors.clone()),
-            };
-            for door in &world.doorways {
-                let target = key(&door.target);
-                let back = key(&main.world().level.name) == target || doors.iter().any(|door| key(&door.target) == target);
-                if back || self.missing.contains(&target) {
-                    continue;
-                }
-                let Some(unit) = self.units.get(&target) else {
-                    next.get_or_insert((target, doors.len() + 1));
-                    continue;
-                };
-                let Some(twin) = twin(unit.world(), door) else { continue };
-                let here = moved(door, shift);
-                let place = Place {
-                    name: target,
-                    shift: std::array::from_fn(|axis| here.corner[axis] - twin.corner[axis]),
-                    doors: doors.iter().cloned().chain([here]).collect(),
-                };
-                if place.doors.len() < DEPTH {
-                    queue.push_back(Some(places.len()));
-                }
-                places.push(place);
-            }
-        }
+        let world = main.world();
+        let (places, next) = around(&world.level.name, &world.doorways, DEPTH, false, |name| match self.units.get(name) {
+            Some(unit) => Known::Loaded(&unit.world().doorways),
+            None if self.missing.contains(name) => Known::Missing,
+            None => Known::Unknown,
+        });
         self.places = places;
         next
     }
@@ -151,7 +125,7 @@ impl Region {
             None => load(main, assets, bigfile, &target)?,
         };
         let there = unit.and_then(|unit| {
-            let corner = twin(unit.world(), door)?.corner;
+            let corner = twin(&unit.world().doorways, door)?.corner;
             Some((unit, corner))
         });
         let Some((mut unit, corner)) = there else {
@@ -166,9 +140,62 @@ impl Region {
     }
 }
 
-/// The other side of `door` in the unit behind it.
-fn twin<'a>(world: &'a World, door: &Doorway) -> Option<&'a Doorway> {
-    world.doorways.iter().find(|twin| twin.number == door.target_number)
+/// What is known of a unit that a doorway names.
+pub enum Known<'a> {
+    /// Its doorways.
+    Loaded(&'a [Doorway]),
+    /// It does not exist.
+    Missing,
+    /// It was not looked for yet.
+    Unknown,
+}
+
+/// The places up to `depth` doorways around the unit `main`, and the nearest
+/// unknown unit with how many doorways away it is. With `once` a unit has only
+/// its nearest place, not one for every way to it.
+pub fn around<'a>(
+    main: &str,
+    doorways: &[Doorway],
+    depth: usize,
+    once: bool,
+    find: impl Fn(&str) -> Known<'a>,
+) -> (Vec<Place>, Option<(String, usize)>) {
+    let mut places: Vec<Place> = Vec::new();
+    let mut next = None;
+    let start = Place { name: key(main), shift: [0; 3], doors: Vec::new() };
+    let mut queue = VecDeque::from([(start.clone(), doorways)]);
+    while let Some((from, doorways)) = queue.pop_front().filter(|(from, _)| from.doors.len() < depth) {
+        for door in doorways {
+            let target = key(&door.target);
+            let back = start.name == target || from.doors.iter().any(|door| key(&door.target) == target);
+            if back || once && places.iter().any(|place| place.name == target) {
+                continue;
+            }
+            let there = match find(&target) {
+                Known::Loaded(there) => there,
+                Known::Missing => continue,
+                Known::Unknown => {
+                    next.get_or_insert((target, from.doors.len() + 1));
+                    continue;
+                }
+            };
+            let Some(twin) = twin(there, door) else { continue };
+            let here = moved(door, from.shift);
+            let place = Place {
+                name: target,
+                shift: std::array::from_fn(|axis| here.corner[axis] - twin.corner[axis]),
+                doors: from.doors.iter().cloned().chain([here]).collect(),
+            };
+            queue.push_back((place.clone(), there));
+            places.push(place);
+        }
+    }
+    (places, next)
+}
+
+/// The other side of `door` among the doorways of the unit behind it.
+fn twin<'a>(doorways: &'a [Doorway], door: &Doorway) -> Option<&'a Doorway> {
+    doorways.iter().find(|twin| twin.number == door.target_number)
 }
 
 fn moved(door: &Doorway, shift: [i32; 3]) -> Doorway {
@@ -239,5 +266,18 @@ mod tests {
             region.places().iter().map(|place| (place.name.as_str(), place.shift, place.doors.len())).collect();
         assert_eq!(found, [("b", [150, 0, 0], 1), ("c", [100, 400, 0], 2)]);
         assert_eq!(region.places()[1].doors[1].corner, [100, 400, 0], "the second doorway, seen from a");
+    }
+
+    #[test]
+    fn a_unit_with_two_ways_to_it_can_have_one_place() {
+        let door = |number: i32, target: &str| Doorway { target: target.into(), target_number: number, number, ..Doorway::default() };
+        let (a, b, c) = ([door(1, "b"), door(2, "c")], [door(1, "a"), door(3, "c")], [door(2, "a"), door(3, "b")]);
+        let names = |once: bool, depth: usize| {
+            let find = |name: &str| Known::Loaded(if name == "b" { &b } else { &c });
+            around("A", &a, depth, once, find).0.into_iter().map(|place| place.name).collect::<Vec<_>>()
+        };
+        assert_eq!(names(false, 2), ["b", "c", "c", "b"]);
+        assert_eq!(names(true, 2), ["b", "c"]);
+        assert_eq!(names(true, 0), [""; 0]);
     }
 }

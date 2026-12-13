@@ -39,8 +39,13 @@ impl Editor {
             }
         };
 
+        self.nearby.hovered = response
+            .hover_pos()
+            .filter(|_| self.drag.is_none() && self.adding.is_none() && !self.pasting)
+            .and_then(|at| Self::beside(&open.view, &open.view.ray(to_view(at))?));
+        let away = self.nearby.hovered.is_some();
         self.hovered = match response.hover_pos() {
-            Some(at) if self.drag.is_none() && self.adding.is_none() && !self.page.on_walls() => on_object(&open.view, at).map(|(object, _)| object),
+            Some(at) if !away && self.drag.is_none() && self.adding.is_none() && !self.page.on_walls() => on_object(&open.view, at).map(|(object, _)| object),
             _ => None,
         };
         let spot = self.adding.as_ref().and(response.hover_pos()).and_then(|at| {
@@ -67,7 +72,9 @@ impl Editor {
         } else {
             open.view.show_ghost(self.adding.as_deref().zip(spot), &mut self.models);
         }
-        if response.clicked() && self.pasting {
+        if away {
+            // Another level is in front: it is only to look at.
+        } else if response.clicked() && self.pasting {
             if let Some(place) = put {
                 self.put_piece(place);
                 self.pasting = shift;
@@ -108,6 +115,7 @@ impl Editor {
         let pressed = ui.input(|input| input.pointer.press_origin());
         if response.drag_started_by(egui::PointerButton::Primary)
             && !self.pasting
+            && !away
             && self.page == Page::Geometry
             && let Some(ray) = pressed.and_then(|at| open.view.ray(to_view(at)))
             && let Some(faces) = open.view.part(&ray)
@@ -120,6 +128,7 @@ impl Editor {
         let Some(open) = &mut self.open else { return area };
         if response.drag_started_by(egui::PointerButton::Primary)
             && self.adding.is_none()
+            && !away
             && !self.page.on_walls()
             && let Some((object, grip)) = pressed.and_then(|at| on_object(&open.view, at))
         {
@@ -160,6 +169,9 @@ impl Editor {
 
         self.fly(ui, response.hovered());
         self.draw_marks(ui, area);
+        if let Some(place) = self.nearby.hovered.filter(|_| response.double_clicked()) {
+            self.go_beside(place, true);
+        }
         area
     }
 
@@ -198,6 +210,20 @@ impl Editor {
                 painter.line_segment([from, to], stroke);
             }
         };
+        for (index, place) in self.nearby.places.iter().enumerate() {
+            let hovered = self.nearby.hovered == Some(index);
+            let color = if hovered { ACCENT } else { Color32::LIGHT_GRAY };
+            for [from, to] in place.doors.last().map(|door| super::nearby::rim(&door.faces)).unwrap_or_default() {
+                let [from, to] = [from, to].map(|point| point.map(|value| value as f32));
+                line(from, to, Stroke::new(if hovered { 2.5 } else { 1.0 }, color));
+            }
+            if let Some(middle) = open.view.middle_of(index).and_then(&at) {
+                let text = painter.layout_no_wrap(place.name.clone(), FontId::proportional(if hovered { 18.0 } else { 14.0 }), color);
+                let place = Rect::from_center_size(middle, text.size());
+                painter.rect_filled(place.expand(3.0), 3.0, Color32::from_black_alpha(170));
+                painter.galley(place.min, text, color);
+            }
+        }
         if self.page.on_walls() {
             for [a, b, c] in open.view.outline(&self.faces) {
                 if let (Some(a), Some(b), Some(c)) = (at(a), at(b), at(c)) {
