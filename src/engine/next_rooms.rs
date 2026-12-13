@@ -1,12 +1,13 @@
-//! The rooms behind the doorways of the loaded unit, drawn through them
+//! The units around the player's, drawn through the doorways
 //! (`docs/notes/unit-doorways.md`). Presentation only: nothing here simulates.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
-use crate::engine::doorway::Doorway;
-use crate::engine::realm::Realm;
+use crate::engine::actors::ActorAnimations;
+use crate::engine::frame::FrameState;
+use crate::engine::region::{Place, Region};
 use crate::engine::scene::{SceneTransform, SourceMesh, load_room, morph_room};
-use crate::engine::world::World;
 
 /// A part of the screen: left, top, right and bottom, `0..=65535` across it.
 pub type ScreenPart = [u16; 4];
@@ -25,83 +26,82 @@ pub enum Sight {
     Follow { player: [i32; 3], eye: [i32; 3] },
 }
 
+/// What the window needs to draw one of those units.
 #[derive(Debug)]
-pub struct NextRoom {
-    name: String,
-    world: World,
+pub struct Look {
     pub mesh: SourceMesh,
     weight: Option<i32>,
-}
-
-#[derive(Debug)]
-struct Way {
-    room: usize,
-    /// What to add to the next room's coordinates.
-    shift: [i32; 3],
-    door: Doorway,
+    pub actors: ActorAnimations,
 }
 
 #[derive(Debug, Default)]
 pub struct NextRooms {
-    rooms: Vec<NextRoom>,
-    ways: Vec<Way>,
+    looks: BTreeMap<String, Look>,
 }
 
 impl NextRooms {
-    /// Load the units behind `world`'s doorways, reusing those of `before`. One
-    /// that cannot be read is left out: its doorway shows nothing.
-    pub fn load(path: &Path, world: &World, mut before: Self) -> Self {
-        let mut next = Self::default();
-        for door in &world.doorways {
-            let known = next.rooms.iter().position(|room| room.name == door.target);
-            let room = known.or_else(|| {
-                let kept = before.rooms.iter().position(|room| room.name == door.target);
-                let room = match kept {
-                    Some(index) => before.rooms.swap_remove(index),
-                    None => {
-                        let world = World::load_with(path, &door.target, world.level.experience.clone()).ok()?;
-                        let mesh = SourceMesh::from_room(load_room(path, &world.level).ok()?);
-                        NextRoom { name: door.target.clone(), world, mesh, weight: None }
-                    }
-                };
-                next.rooms.push(room);
-                Some(next.rooms.len() - 1)
-            });
-            let Some(room) = room else { continue };
-            let twins = &next.rooms[room].world.doorways;
-            if let Some(twin) = twins.iter().find(|twin| twin.number == door.target_number) {
-                let shift = std::array::from_fn(|axis| door.corner[axis] - twin.corner[axis]);
-                next.ways.push(Way { room, shift, door: door.clone() });
-            }
-        }
-        next
+    /// Prepare the nearest unit that cannot be drawn yet. `actors` loads its
+    /// animations. Returns whether there was one.
+    pub fn load_next(
+        &mut self,
+        path: &Path,
+        region: &Region,
+        actors: impl FnOnce(&FrameState) -> Result<ActorAnimations, String>,
+    ) -> Result<bool, String> {
+        let names: Vec<&str> = region.places().iter().map(|place| place.name.as_str()).collect();
+        self.looks.retain(|name, _| names.contains(&name.as_str()));
+        let next = names.into_iter().find(|name| !self.looks.contains_key(*name));
+        let Some((name, unit)) = next.and_then(|name| Some((name, region.unit(name)?))) else {
+            return Ok(false);
+        };
+        // A unit whose room cannot be drawn still shows its objects.
+        let mesh = load_room(path, &unit.world().level).map(SourceMesh::from_room).unwrap_or_default();
+        self.looks.insert(name.to_string(), Look { mesh, weight: None, actors: actors(unit)? });
+        Ok(true)
     }
 
-    pub fn room(&self, index: usize) -> &NextRoom {
-        &self.rooms[index]
+    pub fn get(&self, name: &str) -> Option<&Look> {
+        self.looks.get(name)
+    }
+
+    pub fn get_mut(&mut self, name: &str) -> Option<&mut Look> {
+        self.looks.get_mut(name)
+    }
+
+    pub fn clear(&mut self) {
+        self.looks.clear();
     }
 
     /// The next rooms change realm together with the loaded one.
-    pub fn apply_realm(&mut self, realm: &Realm) {
-        for room in &mut self.rooms {
-            morph_room(&mut room.mesh, &mut room.weight, &room.world, realm);
+    pub fn apply_realm(&mut self, region: &Region) {
+        for (name, look) in &mut self.looks {
+            if let Some(unit) = region.unit(name) {
+                morph_room(&mut look.mesh, &mut look.weight, unit.world(), unit.realm());
+            }
         }
     }
+}
 
-    /// What a camera sees of the next rooms: room, place and part of the screen.
-    pub fn seen(
-        &self,
-        mvp: &[[f32; 4]; 4],
-        transform: &SceneTransform,
-        sight: Sight,
-    ) -> Vec<(usize, [i32; 3], ScreenPart)> {
-        let through = |way: &Way| match sight {
-            Sight::Closed => None,
-            Sight::Follow { player, eye } if way.door.crossed(player, eye) => Some(WHOLE_SCREEN),
-            _ => opening(&way.door.faces, mvp, transform),
-        };
-        self.ways.iter().filter_map(|way| Some((way.room, way.shift, through(way)?))).collect()
-    }
+/// What a camera sees of the units around: the place and the part of the screen.
+pub fn seen<'a>(
+    places: &'a [Place],
+    mvp: &[[f32; 4]; 4],
+    transform: &SceneTransform,
+    sight: Sight,
+) -> Vec<(&'a Place, ScreenPart)> {
+    let through = |place: &Place| {
+        let mut part = WHOLE_SCREEN;
+        for (index, door) in place.doors.iter().enumerate() {
+            let next = match sight {
+                Sight::Closed => None,
+                Sight::Follow { player, eye } if index == 0 && door.crossed(player, eye) => Some(WHOLE_SCREEN),
+                _ => opening(&door.faces, mvp, transform),
+            }?;
+            part = [part[0].max(next[0]), part[1].max(next[1]), part[2].min(next[2]), part[3].min(next[3])];
+        }
+        (part[0] < part[2] && part[1] < part[3]).then_some(part)
+    };
+    places.iter().filter_map(|place| Some((place, through(place)?))).collect()
 }
 
 /// The part of the screen an opening covers, from its inner side. `None` when
@@ -162,7 +162,9 @@ fn in_front(corners: [[f32; 3]; 3]) -> Vec<[f32; 3]> {
 
 #[cfg(test)]
 mod tests {
-    use super::opening;
+    use super::{Sight, opening, seen};
+    use crate::engine::doorway::Doorway;
+    use crate::engine::region::Place;
     use crate::engine::scene::SceneTransform;
     use crate::render::FlyCamera;
 
@@ -191,5 +193,22 @@ mod tests {
         let [left, top, right, bottom] = look([0.0, 9.9, 0.0], [10.0, 9.9, 0.0]).expect("in view");
         assert_eq!([left, top, bottom], [0, 0, u16::MAX]);
         assert!(right < u16::MAX / 2, "{right}");
+    }
+
+    #[test]
+    fn a_unit_two_doorways_away_shows_only_where_both_open() {
+        let mvp = FlyCamera::looking_at_with_up([0.0, 0.0, 0.0], [0.0, 10.0, 0.0], true).mvp(1.0);
+        let door = |aside: i32, deep: i32| Doorway {
+            faces: DOOR.iter().map(|face| face.map(|[x, y, z]| [x + aside, y + deep, z])).collect(),
+            ..Doorway::default()
+        };
+        let part = |doors| {
+            let place = [Place { name: "far".into(), shift: [0; 3], doors }];
+            seen(&place, &mvp, &SceneTransform::identity(), Sight::Free).first().map(|(_, part)| *part)
+        };
+        let near = part(vec![door(0, 0)]).expect("seen");
+        let far = part(vec![door(0, 0), door(0, 10)]).expect("seen through both");
+        assert!(far[0] > near[0] && far[2] < near[2], "{far:?} inside {near:?}");
+        assert_eq!(part(vec![door(0, 0), door(30, 10)]), None, "hidden by the first wall");
     }
 }

@@ -52,6 +52,7 @@ pub mod player_health;
 pub mod player_physics;
 #[allow(dead_code)]
 pub mod realm;
+pub mod region;
 #[allow(dead_code)]
 pub mod render_backend;
 #[allow(dead_code)]
