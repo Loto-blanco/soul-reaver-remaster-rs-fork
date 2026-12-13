@@ -259,5 +259,5 @@ Synthetic only; no game file is read by the suite.
   (ceiling below his upper end at the start of the tick) clamps
   the feet at their current height instead of pushing them down; it does not
   model a crouch or a squeeze.
-- Slopes steeper than about 60 degrees from horizontal are not barriers, and
-  slopes steeper than about 30 degrees from horizontal are not ground.
+- A face up to 60 degrees from horizontal is ground and a steeper one is a
+  barrier; on ground over 45 degrees the player slides.
