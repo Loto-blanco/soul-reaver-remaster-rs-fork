@@ -35,18 +35,23 @@ duration. Time before the first key cannot occur with the unsigned tick type
 and time at zero therefore clamps to the first key. Empty blocks hold the
 placed `+0x20` position and report zero keys.
 
-## The time unit is UNKNOWN (INFERRED)
+## The time base: one authored frame is two engine ticks
 
-One unit of the accumulated frame deltas is treated as **one engine tick**. The
-authored unit is UNKNOWN; the mapping is INFERRED from the sampler rule that
-advances keys by accumulating deltas (`spline-animation.md` section 2), not
-CONFIRMED. A different authored rate would change playback speed, not the path.
+The deltas accumulate in **authored frames**, and the engine's authored frame is
+**1/30 s**: the spline sampler advances `timeMult = 0x1000` per authored frame
+(`docs/notes/monster-animation.md`, `docs/notes/realm-morph.md`,
+`docs/notes/player-physics.md`), while this engine ticks at 60 Hz. Playback
+therefore advances one authored frame every **two** ticks
+(`TICKS_PER_AUTHORED_FRAME` in `engine/play.rs`).
 
-How a stored tangent scales against the segment duration is likewise UNKNOWN.
-This slice treats each tangent as the Hermite derivative on the normalized
-segment parameter and documents the choice here rather than guessing a frame
-rate. The acceptance tests pin that the tangents are used: a non-zero tangent
-moves the midpoint away from the linear midpoint.
+The campath-specific step is INFERRED, not confirmed: `campath-consumer.md`
+measured **zero per-frame reads** of the `+0x38` blocks over 60 s at steady
+state, so the block is expanded at load and played by the **generic** spline
+sampler, the one whose clock is above. A capture of a scene is the only way to
+confirm the step, and a step of one would halve the camera speed.
+
+The tangent scale is settled separately, in "Tangent scale" below: the tangent is
+the change across the whole segment and is not multiplied by the delta.
 
 ## What it does not do
 
@@ -70,13 +75,14 @@ soul-reaver-remaster-rs --play --bigfile <BIGFILE.DAT> --textures <TEXTURES.BIG>
 The appended line is:
 
 ```text
-campath index=N keys=K duration=T tick=N pos=x,y,z
+campath index=N keys=K frames=F ticks=T tick=N pos=x,y,z
 ```
 
-`index` is the flag value, `keys` the decoded key count, `duration` the summed
-frame deltas, `tick` the final tick of the run and `pos` the integer camera
-position at that tick. Without `--cam-path` the headless output and both
-60-tick digests are unchanged.
+`index` is the flag value, `keys` the decoded key count, `frames` the summed
+authored frame deltas, `ticks` that same duration in engine ticks (two per
+frame), `tick` the final tick of the run and `pos` the integer camera position
+at that tick. Without `--cam-path` the headless output and both 60-tick digests
+are unchanged.
 
 Windowed, where the same spline drives the camera:
 
@@ -89,11 +95,11 @@ soul-reaver-remaster-rs --play --bigfile <BIGFILE.DAT> --textures <TEXTURES.BIG>
 
 - `under1` places 66 campath records; `pillars1` places 131.
 - `--cam-path 0 --ticks 30` on `under1` prints
-  `campath index=0 keys=2 duration=300 tick=30 pos=-154,297,123`.
+  `campath index=0 keys=2 frames=300 ticks=600 tick=30 pos=-154,297,119`.
 - `--play --headless` without the flag keeps `under1`
   `ede39c540a10ee39` and `skinnr1` `37b012b75f371587`.
 
-## Tangent census (CONFIRMED counts, UNKNOWN scale)
+## Tangent scale (CONFIRMED: normalized, no delta factor)
 
 The cubic is not decorative. Over the shipped corpus (1,973 paths, 5,394 keys):
 
@@ -110,13 +116,30 @@ So roughly a quarter of the keys actually bend the curve. The first paths of
 they degenerate to a straight line and the endpoint check passes without
 exercising the cubic.
 
-**This makes the tangent scale load-bearing, and it stays UNKNOWN.** Playback
-uses the authored tangent multiplied by the segment delta, with no conversion
-factor. Whether the original scales a tangent by a frames-per-second constant,
-by `1/16`, or by nothing is not established, and a 13,306 magnitude against
-`i16` positions means a wrong factor shows up as an overshoot. A future probe
-should compare a curved path (for example `city2`, with 198 keys carrying
-non-zero tangents) against the same camera in a RenderDoc capture.
+**The tangent is used in normalized parameter units: it is NOT multiplied by the
+segment delta.** Three independent findings:
+
+1. **Magnitude.** In `aluka44` path 6, key 8's outgoing tangent is
+   `(-443, 569, -244)` while the whole segment moves `(-266, 795, -252)` across
+   145 frames. The tangent is the same order as the entire displacement, so
+   multiplying it by the delta would move the point by about 64,000 units.
+2. **The delta form leaves the map.** At tick 200 of that path it yields
+   `(-3375, 13934, -1516)`; every key of the path sits inside a 5,000-unit box.
+3. **Playback matches the normalized form.** An independent 12-bit fixed-point
+   evaluation gives `(5325, 6669, 1978)`, `(5231, 6833, 1919)` and
+   `(5125, 7131, 1829)` at ticks 166, 200 and 250, against the engine's
+   `(5326, 6670, 1979)`, `(5231, 6834, 1919)` and `(5126, 7131, 1829)`. The
+   difference of one unit is fixed-point truncation.
+
+So the authored tangent is the **change across the whole segment**, and
+`spline-animation.md` section 2.1 is consistent with it: its `4096 = 1.0` is the
+fraction resolution, not a tangent divisor.
+
+This also explains the census that preceded it. Comparing the authored tangent
+against a per-tick central difference produces a ratio that scales with the
+segment length, which is why it clustered at 45, 65, 75 and 175 instead of near
+1.0. That spread was the measurement saying the tangent is per-segment, not
+per-tick.
 
 ## Related notes
 

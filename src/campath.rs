@@ -553,6 +553,24 @@ mod tests {
     }
 
     #[test]
+    fn a_tangent_spans_the_whole_segment_instead_of_scaling_with_its_duration() {
+        // With p0 = 0, p1 = 100 and an outgoing tangent of 80 across a 10-tick
+        // segment, the normalized Hermite gives 60 at the midpoint. Scaling the
+        // tangent by the segment duration would give 150 instead, which the
+        // shipped paths rule out (`docs/notes/campath-playback.md`, "Tangent
+        // scale").
+        let mut keys = [Key::new(10, [0, 0, 0]), Key::new(10, [100, 0, 0])];
+        keys[0].outgoing = [80, 0, 0];
+        keys[1].incoming = [0, 0, 0];
+        let campath = parse(&keys).expect("well formed");
+        let midpoint = campath.position_at(5).expect("inside the first segment");
+        assert!(
+            (midpoint[0] - 60.0).abs() < 1e-3,
+            "the tangent is not scaled by the delta, got {midpoint:?}"
+        );
+    }
+
+    #[test]
     fn time_at_zero_clamps_to_the_first_key_and_past_the_end_to_the_last() {
         let keys = [Key::new(30, [5, 6, 7]), Key::new(70, [8, 9, 10])];
         let campath = parse(&keys).expect("well formed");
