@@ -47,6 +47,9 @@ pub struct World {
     pub morph: RoomMorph,
     /// The ways into the next units; none in a `--group` world.
     pub doorways: Vec<Doorway>,
+    /// Every placed `campath` record, in placed order. The camera path flag
+    /// selects one of them; the world never parses a spline by itself.
+    pub campaths: Vec<level::CampathPlacement>,
 }
 
 /// Why a world could not be built.
@@ -118,6 +121,7 @@ impl World {
         let placed = PlacedDb::from_records(
             report.objects.iter().map(PlacedObject::from_record).collect(),
         );
+        let campaths = level::campath_placements(&report.objects);
         Self {
             level: LevelData { name, entry, rooms: 1, unit_id: report.unit_id, ..LevelData::default() },
             placed,
@@ -125,6 +129,7 @@ impl World {
             room: RoomTriangles::default(),
             morph: RoomMorph::default(),
             doorways: Vec::new(),
+            campaths,
         }
     }
 
@@ -157,9 +162,11 @@ impl World {
     ) -> Self {
         let room_count = rooms.len();
         let mut records = Vec::new();
+        let mut campaths = Vec::new();
         let mut vertices: Vec<[i32; 3]> = Vec::new();
         let mut faces: Vec<[u32; 3]> = Vec::new();
         for room in rooms {
+            campaths.extend(level::campath_placements(&room.objects.objects));
             records.extend(
                 room.objects
                     .objects
@@ -190,6 +197,7 @@ impl World {
             room: RoomTriangles::default(),
             morph: RoomMorph::default(),
             doorways: Vec::new(),
+            campaths,
         }
     }
 }
@@ -217,6 +225,7 @@ mod tests {
             rotation: [0; 3],
             spectral_offset: [0; 3],
             params: Vec::new(),
+            spline_offset: 0,
         }
     }
 

@@ -30,7 +30,7 @@ game and its numbers are the same. Where something differs, the note says how.
 | Pushing blocks, climbing walls, swimming | **no** | |
 | Finishing vampires, eating souls, the Soul Reaver, glyphs | **no** | |
 | Coming back after dying, warp gates, saving | **no** | |
-| Bosses and scenes | **no** | bosses use the rules of common monsters |
+| Bosses and scenes | **no** | bosses use the rules of common monsters. A placed `campath` can drive the camera with `--cam-path` ([notes](docs/notes/campath-playback.md)), but no scene sequencing runs |
 | Sound, music, effects, health on screen, menus | **no** | |
 
 So you can walk through the world, shift between realms and fight. You cannot

@@ -167,6 +167,35 @@ pub struct ObjectRecord {
     /// The per-instance parameter list behind `+0x30` (empty when the pointer
     /// is null). See [`InstanceParam`].
     pub params: Vec<InstanceParam>,
+    /// Data-base-relative offset at `+0x38` to the object's position-spline
+    /// block; zero when it has none. A `campath` record uses it as its camera
+    /// path (`docs/notes/campath-format.md` section 4).
+    pub spline_offset: u32,
+}
+
+/// One `campath` placed record, in placed order. `index` is the record's slot
+/// in the full placed array, `position` its authored `+0x20` world position,
+/// and `spline_offset` its data-base-relative `+0x38` block offset.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct CampathPlacement {
+    pub index: usize,
+    pub position: [i16; 3],
+    pub spline_offset: u32,
+}
+
+/// Every placed `campath` record, in placed order. Names compare
+/// case-insensitively, the same rule the engine uses for names elsewhere.
+pub fn campath_placements(objects: &[ObjectRecord]) -> Vec<CampathPlacement> {
+    objects
+        .iter()
+        .enumerate()
+        .filter(|(_, object)| object.name.eq_ignore_ascii_case("campath"))
+        .map(|(index, object)| CampathPlacement {
+            index,
+            position: object.position,
+            spline_offset: object.spline_offset,
+        })
+        .collect()
 }
 
 /// One per-instance parameter command of a placed object: `u16 command`,
@@ -473,6 +502,8 @@ const OBJECT_ARCHETYPE: usize = 0x26;
 const OBJECT_TYPE: usize = 0x28;
 const OBJECT_FLAGS: usize = 0x2C;
 const OBJECT_PARAMS: usize = 0x30;
+/// Data-base-relative offset to the object's position-spline block.
+const OBJECT_SPLINE_OFFSET: usize = 0x38;
 /// Spectral offset `dx, dy, dz` (`i16`) added to the position in the spectral
 /// realm (`docs/notes/realm-morph.md`).
 const OBJECT_SPECTRAL_OFFSET: usize = 0x44;
@@ -958,6 +989,7 @@ fn object_report(data: &[u8]) -> Result<ObjectReport, LevelError> {
                 Some(offset) => instance_params(data, offset as usize)
                     .ok_or(LevelError::ObjectArrayOutOfRange)?,
             },
+            spline_offset: read_u32(data, at + OBJECT_SPLINE_OFFSET).unwrap_or(0),
         });
     }
     Ok(report)

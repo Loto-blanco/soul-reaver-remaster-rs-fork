@@ -52,6 +52,7 @@ mod bigfile;
 // `--object-mesh --hierarchy` consume it. Some pure accessors stay test-only.
 #[allow(dead_code)]
 mod bone_hierarchy;
+mod campath;
 mod cli_argv;
 mod cli_catalog;
 mod cli_out;

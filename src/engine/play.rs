@@ -24,6 +24,7 @@ use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
 
 use crate::cli_out::outln;
+use crate::campath::Campath;
 use crate::engine::doorway::Doorway;
 use crate::engine::next_rooms::{self, NextRooms, Sight};
 use crate::engine::region::Region;
@@ -377,6 +378,9 @@ pub struct PlayOptions {
     /// Repeatable `--interact-at <TICK>:<live-slot|nearest>` activations
     /// (headless only).
     pub interact_at: Vec<InteractAt>,
+    /// `--cam-path <N>`: the N-th placed `campath` object, in placed order, is
+    /// the camera source. `None` keeps the selected `--camera` mode.
+    pub cam_path: Option<usize>,
 }
 
 impl PlayOptions {
@@ -556,6 +560,7 @@ impl PlayOptions {
             warp_cycle: None,
             interactions: true,
             interact_at: Vec::new(),
+            cam_path: None,
         };
         let mut bigfile = None;
         let mut unit_given = false;
@@ -695,6 +700,13 @@ impl PlayOptions {
                         .interact_at
                         .push(InteractAt::parse(raw).map_err(PlayError::InvalidInteractAt)?);
                 }
+                "--cam-path" => {
+                    let raw = value(args, index, "--cam-path")?;
+                    options.cam_path = Some(
+                        raw.parse::<usize>()
+                            .map_err(|_| PlayError::InvalidCamPath(raw.to_string()))?,
+                    );
+                }
                 "--no-interactions" => {
                     options.interactions = false;
                     index += 1;
@@ -771,6 +783,16 @@ impl PlayOptions {
         }
         if !options.interact_at.is_empty() && !options.headless {
             return Err(PlayError::InteractAtRequiresHeadless);
+        }
+        if options.cam_path.is_some() && options.group.is_some() {
+            return Err(PlayError::CamPathWithGroup);
+        }
+        if options.cam_path.is_some()
+            && (options.warp_to.is_some()
+                || !options.warp_at.is_empty()
+                || options.warp_cycle.is_some())
+        {
+            return Err(PlayError::CamPathWithWarp);
         }
         if options.warp_cycle.is_some() && (options.headless || !options.clip_assign.is_empty()) {
             return Err(PlayError::WarpCycleRequiresWindow);
@@ -869,6 +891,9 @@ pub enum PlayError {
     WarpConflict { detail: String },
     InvalidInteractAt(String),
     InteractAtRequiresHeadless,
+    InvalidCamPath(String),
+    CamPathWithGroup,
+    CamPathWithWarp,
 }
 
 impl fmt::Display for PlayError {
@@ -970,6 +995,18 @@ impl fmt::Display for PlayError {
                 f,
                 "--interact-at requires --headless: the schedule is a fixed-tick run"
             ),
+            Self::InvalidCamPath(value) => write!(
+                f,
+                "invalid value '{value}' for --cam-path: expected a non-negative integer"
+            ),
+            Self::CamPathWithGroup => write!(
+                f,
+                "--cam-path requires one loaded unit: it cannot be combined with --group"
+            ),
+            Self::CamPathWithWarp => write!(
+                f,
+                "--cam-path cannot be combined with a warp schedule: the camera path belongs to the loaded unit"
+            ),
         }
     }
 }
@@ -997,6 +1034,8 @@ pub enum RunError {
     Invariant(String),
     /// A world-swap target the archive does not carry, with a few valid names.
     WarpUnitNotFound { name: String, examples: Vec<String> },
+    /// `--cam-path` could not resolve or decode the selected campath.
+    CamPath(String),
 }
 
 impl RunError {
@@ -1053,6 +1092,7 @@ impl fmt::Display for RunError {
                     )
                 }
             }
+            Self::CamPath(detail) => write!(f, "--cam-path: {detail}"),
         }
     }
 }
@@ -1078,6 +1118,10 @@ pub fn run(options: &PlayOptions) -> Result<(), RunError> {
         None => World::load_with(&options.bigfile, &options.unit, options.experience.clone()),
     }
     .map_err(RunError::World)?;
+    let camera_path = match options.cam_path {
+        Some(index) => Some(load_camera_path(&world, &options.bigfile, index)?),
+        None => None,
+    };
     let textures = if windowless {
         None
     } else {
@@ -1132,12 +1176,12 @@ pub fn run(options: &PlayOptions) -> Result<(), RunError> {
     if windowless {
         let ticks = options.ticks.unwrap_or(60);
         if let Some(script) = &options.input_script {
-            return run_scripted(frame, script, ticks, options, &mut assets);
+            return run_scripted(frame, script, ticks, options, &mut assets, camera_path.as_ref());
         }
         if options.has_warp_schedule() {
             return run_headless_warp(frame, ticks, options, &mut assets);
         }
-        return run_headless(frame, ticks, options, &mut assets);
+        return run_headless(frame, ticks, options, &mut assets, camera_path.as_ref());
     }
 
     run_windowed(
@@ -1147,7 +1191,97 @@ pub fn run(options: &PlayOptions) -> Result<(), RunError> {
         options,
         animation,
         clip_selector,
+        camera_path,
     )
+}
+
+/// The `--cam-path` camera: one decoded campath and the placed position to
+/// fall back to when the block is empty.
+struct CampathCamera {
+    index: usize,
+    keys: usize,
+    duration: u32,
+    campath: Campath,
+    fallback: [f32; 3],
+}
+
+impl CampathCamera {
+    /// The camera position at `tick`. An empty spline holds the placed
+    /// position; a one-key spline holds its only key.
+    fn eye(&self, tick: u32) -> [f32; 3] {
+        self.campath.position_at(tick).unwrap_or(self.fallback)
+    }
+
+    /// The exact headless diagnostic line: integer world positions.
+    fn line(&self, tick: u32) -> String {
+        let position = self.eye(tick);
+        format!(
+            "campath index={} keys={} duration={} tick={} pos={},{},{}",
+            self.index,
+            self.keys,
+            self.duration,
+            tick,
+            position[0].round() as i64,
+            position[1].round() as i64,
+            position[2].round() as i64,
+        )
+    }
+}
+
+/// Resolve the N-th placed campath of the loaded unit and decode its spline.
+///
+/// The bytes are read through the same [`crate::level_edit::UnitSource`] that
+/// built the world, so an experience's edits and a loose unit both resolve the
+/// spline the world was seeded from. A unit with no campath, an index out of
+/// range, a zero `+0x38` offset and every malformed block are typed
+/// [`RunError::CamPath`] failures.
+fn load_camera_path(
+    world: &World,
+    bigfile: &Path,
+    index: usize,
+) -> Result<CampathCamera, RunError> {
+    let placement = campath_placement(world, index)?;
+    let bytes = world
+        .level
+        .source
+        .bytes(bigfile)
+        .map_err(|error| RunError::Asset(error.to_string()))?;
+    let unit = crate::level::parse_pcm_bytes(&bytes)
+        .map_err(|error| RunError::Asset(error.to_string()))?;
+    let data = bytes.get(unit.structure.data_base..).unwrap_or(&[]);
+    let campath = Campath::parse(data, placement.spline_offset).map_err(|error| {
+        RunError::CamPath(format!(
+            "unit '{}' campath {index} (placed record {}): {error}",
+            world.level.name, placement.index
+        ))
+    })?;
+    Ok(CampathCamera {
+        index,
+        keys: campath.keys.len(),
+        duration: campath.duration(),
+        campath,
+        fallback: placement.position.map(f32::from),
+    })
+}
+
+/// Select the N-th placed campath. A unit with none and an index past the end
+/// are distinct, clear errors, never a panic.
+fn campath_placement(
+    world: &World,
+    index: usize,
+) -> Result<crate::level::CampathPlacement, RunError> {
+    let count = world.campaths.len();
+    match world.campaths.get(index).copied() {
+        Some(placement) => Ok(placement),
+        None if count == 0 => Err(RunError::CamPath(format!(
+            "unit '{}' places no campath object; --cam-path {index} cannot resolve",
+            world.level.name
+        ))),
+        None => Err(RunError::CamPath(format!(
+            "unit '{}' places {count} campath object(s); --cam-path {index} is out of range",
+            world.level.name
+        ))),
+    }
 }
 
 /// The stable one-line headless acceptance contract.
@@ -1787,6 +1921,7 @@ fn run_headless(
     ticks: u32,
     options: &PlayOptions,
     assets: &mut SceneAssets,
+    camera_path: Option<&CampathCamera>,
 ) -> Result<(), RunError> {
     let report =
         headless_run_with_actors(&mut frame, &options.bigfile, ticks, assets, options)?;
@@ -1794,6 +1929,10 @@ fn run_headless(
     outln!("{}", report.line());
     if options.cull_report {
         outln!("{}", cull_report(&frame).line());
+    }
+    if let Some(camera) = camera_path {
+        let tick = u32::try_from(frame.ticks()).unwrap_or(u32::MAX);
+        outln!("{}", camera.line(tick));
     }
     Ok(())
 }
@@ -1948,6 +2087,7 @@ fn run_scripted(
     ticks: u32,
     options: &PlayOptions,
     assets: &mut SceneAssets,
+    camera_path: Option<&CampathCamera>,
 ) -> Result<(), RunError> {
     let _counts = boot_world(&mut frame, &options.bigfile)?;
     let mut region = Region::default();
@@ -1991,6 +2131,10 @@ fn run_scripted(
     }
     if options.cull_report {
         outln!("{}", cull_report(&frame).line());
+    }
+    if let Some(camera) = camera_path {
+        let tick = u32::try_from(frame.ticks()).unwrap_or(u32::MAX);
+        outln!("{}", camera.line(tick));
     }
     Ok(())
 }
@@ -2041,9 +2185,10 @@ fn run_windowed(
     options: &PlayOptions,
     animation: Option<crate::sra::SraAnimation>,
     clip_selector: Option<ClipSelector>,
+    camera_path: Option<CampathCamera>,
 ) -> Result<(), RunError> {
     boot_before_window(frame, &options.bigfile, |frame| {
-        open_window(frame, assets, bank, options, animation, clip_selector)
+        open_window(frame, assets, bank, options, animation, clip_selector, camera_path)
     })
 }
 
@@ -2071,6 +2216,7 @@ fn open_window(
     options: &PlayOptions,
     animation: Option<crate::sra::SraAnimation>,
     clip_selector: Option<ClipSelector>,
+    camera_path: Option<CampathCamera>,
 ) -> Result<(), RunError> {
     let mode = options.camera;
     let unit = options.unit.as_str();
@@ -2152,6 +2298,7 @@ fn open_window(
         warp_cycle: options.warp_cycle.clone(),
         warp_cycle_index: None,
         actor_reload_after: None,
+        cam_path: camera_path,
     };
     event_loop
         .run_app(&mut app)
@@ -2858,6 +3005,8 @@ struct PlayApp {
     /// Global tick at the last swap; the per-actor reload waits past it so the
     /// new unit's boot actors are live before they are bound to animations.
     actor_reload_after: Option<u64>,
+    /// `--cam-path`: the authored camera spline, when one was selected.
+    cam_path: Option<CampathCamera>,
 }
 
 impl PlayApp {
@@ -3180,6 +3329,18 @@ impl PlayApp {
     }
 
     fn camera_view(&mut self, aspect: f32) -> CameraView {
+        if let Some(camera) = &self.cam_path {
+            let tick = u32::try_from(self.frame.ticks()).unwrap_or(u32::MAX);
+            let eye_world = camera.eye(tick);
+            // Look toward the next sample; the shared MVP builder keeps a
+            // sane basis when the spline has stopped and both points coincide.
+            let target_world = camera.eye(tick.saturating_add(1));
+            let transform = self.assets.transform();
+            self.sight = Sight::Free;
+            return CameraView {
+                mvp: third_person_mvp(transform.apply(eye_world), transform.apply(target_world), aspect),
+            };
+        }
         match self.mode {
             CameraMode::Orbit => {
                 self.orbit.tick(self.last_dt);
@@ -3567,9 +3728,9 @@ mod tests {
     use super::{
         CameraMode, ClipAssignment, ClipInspector, CullReport, InputScript,
         PLAYER_CAMERA_DISTANCE, PLAYER_CAMERA_HEIGHT, PLAYER_FALLBACK_YAW_BINARY,
-        PLAYER_LOOK_HEIGHT, PlayError, PlayOptions, RunError, apply_script_tick, clip_assign_lines,
-        cull_report, format_utc, player_camera_world, resolve_clip_assignments, run_script_ticks,
-        third_person_mvp, write_clip_assign,
+        PLAYER_LOOK_HEIGHT, PlayError, PlayOptions, RunError, apply_script_tick, campath_placement,
+        clip_assign_lines, cull_report, format_utc, player_camera_world, resolve_clip_assignments,
+        run_script_ticks, third_person_mvp, write_clip_assign,
     };
     use crate::engine::clock::ObjectTick;
     use crate::engine::collision::CollisionMesh;
@@ -3602,6 +3763,34 @@ mod tests {
         }
     }
 
+    #[test]
+    fn cam_path_is_rejected_when_the_unit_places_no_campath() {
+        let world = World::from_report(
+            "empty".to_string(),
+            1,
+            &report(vec![record("raziel", [0, 0, 0])]),
+        );
+        let error = campath_placement(&world, 0).expect_err("no campath is an error");
+        assert!(
+            matches!(&error, RunError::CamPath(detail) if detail.contains("places no campath")),
+            "unexpected error: {error:?}"
+        );
+    }
+
+    #[test]
+    fn cam_path_index_past_the_placed_campaths_is_a_clear_error() {
+        let world = World::from_report(
+            "under1".to_string(),
+            1,
+            &report(vec![record("campath", [1, 2, 3])]),
+        );
+        let error = campath_placement(&world, 1).expect_err("index 1 of 1");
+        assert!(
+            matches!(&error, RunError::CamPath(detail) if detail.contains("out of range")),
+            "unexpected error: {error:?}"
+        );
+    }
+
     fn record(name: &str, position: [i16; 3]) -> ObjectRecord {
         ObjectRecord {
             name: name.to_string(),
@@ -3613,6 +3802,7 @@ mod tests {
             rotation: [0; 3],
             spectral_offset: [0; 3],
             params: Vec::new(),
+            spline_offset: 0,
         }
     }
 

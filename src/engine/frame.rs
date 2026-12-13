@@ -2348,6 +2348,7 @@ mod tests {
             rotation: [0; 3],
             spectral_offset: [0; 3],
             params: Vec::new(),
+            spline_offset: 0,
         }
     }
 
