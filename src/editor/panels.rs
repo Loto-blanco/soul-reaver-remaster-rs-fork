@@ -9,7 +9,7 @@ use super::{Editor, Leave, Page};
 /// The spectral blue of the chosen thing, and the warm one of its facing.
 pub(super) const ACCENT: Color32 = Color32::from_rgb(88, 214, 196);
 pub(super) const WARM: Color32 = Color32::from_rgb(255, 170, 70);
-const FAULT: Color32 = Color32::from_rgb(255, 120, 110);
+pub(super) const FAULT: Color32 = Color32::from_rgb(255, 120, 110);
 
 const SAVE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::S);
 const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
@@ -87,10 +87,14 @@ impl Editor {
             self.change(|level| level.redo());
         }
         if hit(&COPY) {
-            if self.page != Page::Geometry {
-                self.duplicate();
-            } else if self.copy_faces() {
-                self.paste();
+            match self.page {
+                Page::Level | Page::Add => self.duplicate(),
+                Page::Geometry => {
+                    if self.copy_faces() {
+                        self.paste();
+                    }
+                }
+                Page::Textures | Page::Doors => {}
             }
         }
         if self.page == Page::Geometry {
@@ -112,15 +116,24 @@ impl Editor {
         }
         let key = |modifiers, key| ctx.input_mut(|input| input.consume_key(modifiers, key));
         if key(Modifiers::NONE, Key::Delete) {
-            if self.page == Page::Geometry { self.erase_faces() } else { self.remove_selected() }
+            match self.page {
+                Page::Geometry => self.erase_faces(),
+                Page::Doors => self.remove_door(),
+                Page::Textures => {}
+                Page::Level | Page::Add => self.remove_selected(),
+            }
         }
         if key(Modifiers::NONE, Key::Escape) && !std::mem::take(&mut self.pasting) && self.adding.take().is_none() {
-            (self.selected, self.piece) = (None, None);
+            (self.selected, self.piece, self.door) = (None, None, None);
             self.faces.clear();
         }
-        if self.page == Page::Geometry {
+        // The chosen object is not what these pages are about.
+        if self.page.on_walls() {
             if key(Modifiers::NONE, Key::F) {
                 self.look_at_faces();
+            }
+            if self.page != Page::Geometry {
+                return;
             }
             if key(Modifiers::SHIFT, Key::R) {
                 self.turn_piece(-1024);
@@ -193,6 +206,7 @@ impl Editor {
                     _ if self.pasting => "Clic para ponerlo · R gira · Mayús: poner varios · Esc cancela",
                     _ if self.page == Page::Geometry && self.piece.is_some() => "Arrastra para mover · Mayús: subir o bajar · R gira · Supr quita",
                     _ if self.page == Page::Geometry => "Clic en una pared o en el suelo · Mayús: varios · Ctrl+C copia · Supr abre un hueco",
+                    _ if self.page == Page::Doors => "Clic en la pared donde va la puerta · Mayús: varias partes",
                     _ if self.page == Page::Textures => "Clic en una pared o en el suelo para elegir su textura",
                     (_, _, true) => "Mayús: subir o bajar",
                     (_, Some(_), _) => "Arrastra para mover · R gira · F enfoca · Supr quita",
@@ -270,7 +284,7 @@ impl Editor {
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            for (page, name) in [(Page::Level, "Objetos"), (Page::Add, "Añadir"), (Page::Textures, "Texturas"), (Page::Geometry, "Geometría")] {
+            for (page, name) in [(Page::Level, "Objetos"), (Page::Add, "Añadir"), (Page::Textures, "Texturas"), (Page::Geometry, "Geometría"), (Page::Doors, "Puertas")] {
                 if ui.selectable_value(&mut self.page, page, RichText::new(name).size(14.0)).clicked() {
                     (self.adding, self.pasting) = (None, false);
                 }
@@ -282,6 +296,7 @@ impl Editor {
             Page::Add => return self.palette(ui),
             Page::Textures => return self.textures(ui),
             Page::Geometry => return self.geometry(ui),
+            Page::Doors => return self.doors(ui),
         }
         let Some(open) = &self.open else { return };
         match self.selected.and_then(|object| Some((object, open.level.facts.objects.objects.get(object)?.clone()))) {

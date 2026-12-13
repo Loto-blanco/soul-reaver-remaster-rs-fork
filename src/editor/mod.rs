@@ -4,6 +4,7 @@
 //! and `viewport` draw it, `window` connects it to the system.
 
 pub mod document;
+mod doors;
 mod geometry;
 pub mod library;
 mod materials;
@@ -56,12 +57,13 @@ enum Page {
     Add,
     Textures,
     Geometry,
+    Doors,
 }
 
 impl Page {
     /// Whether clicks choose walls and floors instead of objects.
     fn on_walls(self) -> bool {
-        matches!(self, Self::Textures | Self::Geometry)
+        matches!(self, Self::Textures | Self::Geometry | Self::Doors)
     }
 }
 
@@ -119,6 +121,18 @@ pub struct Editor {
     snap: bool,
     /// The height of the last ground the pointer was on.
     ground: f32,
+    /// This level's doors, and those of the levels they lead to.
+    side: doors::Side,
+    other_sides: doors::OtherSides,
+    /// The number of the chosen door.
+    door: Option<i32>,
+    /// Where a new door leads, and whether it opens the wall.
+    door_to: String,
+    door_gap: bool,
+    /// The half of a door that is to be made next.
+    half: Option<doors::Half>,
+    /// The door to show once its level is open.
+    arrive: Option<i32>,
     /// Exchange it in the whole level, not only on those faces.
     everywhere: bool,
     palette: materials::Palette,
@@ -166,6 +180,13 @@ impl Editor {
             pasting: false,
             snap: true,
             ground: 0.0,
+            side: doors::Side::default(),
+            other_sides: doors::OtherSides::new(),
+            door: None,
+            door_to: String::new(),
+            door_gap: true,
+            half: None,
+            arrive: None,
             everywhere: false,
             palette: materials::Palette::default(),
             pictures: materials::Pictures::open(&options.textures),
@@ -208,6 +229,7 @@ impl Editor {
         (self.selected, self.hovered, self.drag, self.adding) = (None, None, None, None);
         (self.texture, self.piece, self.pasting) = (None, None, false);
         self.faces.clear();
+        self.arrive();
         Ok(())
     }
 
@@ -321,6 +343,7 @@ impl Editor {
             open.shown = open.level.revision;
             let outcome = open.view.update(&open.level, &mut self.models);
             self.check_chosen_faces();
+            self.read_doors();
             self.report(outcome, "");
         }
     }

@@ -24,6 +24,11 @@ pub fn normal([a, b, c]: [[f32; 3]; 3]) -> [f32; 3] {
     normal.map(|value| value / length)
 }
 
+pub fn area([a, b, c]: [[f32; 3]; 3]) -> f32 {
+    let normal = cross(sub(b, a), sub(c, a));
+    dot(normal, normal).sqrt() / 2.0
+}
+
 pub fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }

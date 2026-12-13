@@ -272,13 +272,26 @@ impl Document {
 
     /// Open a gap.
     pub fn erase(&mut self, faces: &BTreeSet<usize>) -> Result<(), String> {
+        self.change(false, |edit, _| erase(edit, faces))
+    }
+
+    /// Make a door, and the gap in the wall it goes through.
+    pub fn add_door(&mut self, door: Change, gap: &BTreeSet<usize>) -> Result<(), String> {
+        // The file must read back.
+        LevelEdit::parse(&door.to_string())?;
         self.change(false, |edit, _| {
-            let mut all = faces.clone();
-            if let Some(Change::Erase { faces }) = edit.changes.last() {
-                all.extend(faces.iter());
-                edit.changes.pop();
+            if !gap.is_empty() {
+                erase(edit, gap);
             }
-            edit.changes.extend(Faces::new(all).map(|faces| Change::Erase { faces }));
+            edit.changes.push(door);
+        })
+    }
+
+    pub fn place_door(&mut self, change: usize, position: [i16; 3], joined: bool) -> Result<(), String> {
+        self.change(joined, |edit, _| {
+            if let Some(Change::Door { opening, .. }) = edit.changes.get_mut(change) {
+                opening.position = position;
+            }
         })
     }
 
@@ -301,6 +314,16 @@ impl Document {
             }
         }
     }
+}
+
+/// Gaps that follow each other are one line.
+fn erase(edit: &mut LevelEdit, faces: &BTreeSet<usize>) {
+    let mut all = faces.clone();
+    if let Some(Change::Erase { faces }) = edit.changes.last() {
+        all.extend(faces.iter());
+        edit.changes.pop();
+    }
+    edit.changes.extend(Faces::new(all).map(|faces| Change::Erase { faces }));
 }
 
 /// Remove a change and the comment above it.
@@ -507,6 +530,20 @@ mod tests {
         assert_eq!(text(&open), format!("{piece}erase 1\npaint 2 6:0,0,30,30\nerase 3\n"));
         open.undo().expect("undoes");
         assert_eq!(open.changes().len(), 6, "one step");
+    }
+
+    #[test]
+    fn a_door_and_its_gap_are_one_step() {
+        let mut open = building("erase 1");
+        let door = LevelEdit::parse("door lair3 1 2 3 0 0 0 0 200 300").expect("parses").changes.remove(0);
+        open.add_door(door, &[0].into()).expect("opens");
+        assert_eq!(text(&open), "erase 0-1\ndoor lair3 1 2 3 0 0 0 0 200 300\n");
+        open.place_door(1, [5, 6, 7], false).expect("moves");
+        assert_eq!(open.changes()[1].to_string(), "door lair3 1 2 3 5 6 7 0 200 300");
+        assert_eq!(open.piece_of(2), Some(1), "it has faces too");
+        open.undo().expect("undoes");
+        open.undo().expect("undoes");
+        assert_eq!(text(&open), "erase 1\n");
     }
 
     #[test]

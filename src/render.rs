@@ -961,6 +961,11 @@ impl FlyCamera {
         self
     }
 
+    /// Where the camera is, in world units.
+    pub fn position(&self) -> [f32; 3] {
+        self.position
+    }
+
     /// Start at `position` facing `target` under the chosen world up axis.
     ///
     /// The fitted scene is centred on the origin, so this aims the eye at the

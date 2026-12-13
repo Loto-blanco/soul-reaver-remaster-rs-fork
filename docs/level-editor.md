@@ -154,6 +154,13 @@ The controls are in the README. How it behaves:
   is chosen and moved whole. `Encajar con las esquinas` joins the two nearest
   corners that are less than 250 units apart. Taking a piece away renumbers the
   later lines about faces.
+- `Puertas` writes a `door` line in each of the two levels, and an `erase` line
+  for the gap. The second side takes its size and its way from the first, so only
+  its place is chosen; a wall that looks another way does not serve, because the
+  levels are not turned. On a floor the door stands on the edge that is farthest
+  the way the camera looks. The list tells which doors are open and which lack
+  their other side.
+- A level opens at its player's start, or over its largest floor without one.
 - A level of the demo opens as a sample: it can be copied from, not changed.
 - A moved object keeps its height over the floor. `Seguir el suelo` turns that
   off.
@@ -164,8 +171,8 @@ The controls are in the README. How it behaves:
   object in the level.
 
 The code is in `src/editor/`: `document` (changes, undo, files), `view` (what is
-drawn and hit), `library` (the list), `materials` and
-`geometry` (two of the tabs), `viewport` and `panels` (the interface)
+drawn and hit), `library` (the list), `materials`, `geometry` and `doors`
+(three of the tabs), `viewport` and `panels` (the interface)
 and `window` (the system). The panels use `egui`, over the same renderer as the
 game.
 
@@ -193,5 +200,5 @@ those units with `--unit` or `--warp-to`.
 1. Doors for the three links that the Original experience adds (§7).
 2. Joining Turel's fortress, Kain's Retreat and the forges.
 3. Settings for added monsters.
-4. In the window: doors and the checker.
+4. The checker in the window.
 5. The Plus experience.

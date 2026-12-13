@@ -49,6 +49,8 @@ pub struct View {
     known: BTreeMap<u16, u16>,
     /// The model that is about to be placed.
     ghost: Option<String>,
+    /// A point inside the room, where the player starts or over the floor.
+    home: Option<[f32; 3]>,
 }
 
 /// What the pointer is on.
@@ -64,8 +66,6 @@ impl View {
         let room = room(open)?;
         let (center, scale) = render::fit_bounds(&room.positions)?;
         let transform = SceneTransform { center, scale };
-        let start = open.facts.objects.objects.iter().find(|object| object.name.eq_ignore_ascii_case("raziel"));
-        let start = start.map(|start| start.position.map(f32::from));
         let mut view = Self {
             camera: FlyCamera::looking_at_with_up([-1.2, -1.2, 1.2], [0.0; 3], true),
             scene: RenderScene {
@@ -85,9 +85,18 @@ impl View {
             models: BTreeMap::new(),
             known: BTreeMap::new(),
             ghost: None,
+            home: None,
         };
         view.update(open, models)?;
+        // Inside the room: where the player starts, or over its largest floor.
+        let start = open.facts.objects.objects.iter().find(|object| object.name.eq_ignore_ascii_case("raziel"));
+        let start = start.map(|start| start.position.map(f32::from)).or_else(|| {
+            let floors = (0..view.faces.len()).map(|face| view.corners_of(face)).filter(|&face| pick::normal(face)[2] > FLAT);
+            let [a, b, c] = floors.max_by(|a, b| pick::area(*a).total_cmp(&pick::area(*b)))?;
+            Some(std::array::from_fn(|axis| (a[axis] + b[axis] + c[axis]) / 3.0))
+        });
         if let Some([x, y, z]) = start {
+            view.home = Some([x, y, z + 300.0]);
             view.look_from_near([x, y, z + 300.0]);
         }
         Ok(view)
@@ -117,6 +126,7 @@ impl View {
             models: BTreeMap::new(),
             known: BTreeMap::new(),
             ghost: None,
+            home: None,
         };
         view.update(open, models).expect("the same room");
         view
@@ -332,7 +342,39 @@ impl View {
     }
 
     pub fn look_at_faces(&mut self, faces: &BTreeSet<usize>) {
-        let corners: Vec<[f32; 3]> = self.outline(faces).into_iter().flatten().collect();
+        self.look_at_corners(&self.outline(faces).into_iter().flatten().collect::<Vec<_>>());
+    }
+
+    /// Where the camera is, in the world.
+    pub fn eye(&self) -> [f32; 3] {
+        let SceneTransform { center, scale } = self.scene.transform;
+        std::array::from_fn(|axis| self.camera.position()[axis] / scale + center[axis])
+    }
+
+    /// The way the camera looks over the ground, in 4096 units per turn.
+    pub fn looking(&self) -> Option<i16> {
+        let [x, y, _] = self.ray([0.0; 2])?.step;
+        Some(((x.atan2(-y) * 4096.0 / std::f32::consts::TAU).round() as i32).rem_euclid(4096) as i16)
+    }
+
+    /// Look one way over the room, from as far back as its start leaves room
+    /// for. `facing` is in 4096 units per turn.
+    pub fn look_towards(&mut self, facing: i16) {
+        let (sin, cos) = (f32::from(facing) * std::f32::consts::TAU / 4096.0).sin_cos();
+        let back = Ray { from: self.home.unwrap_or_else(|| self.eye()), step: [-sin * FOCUS.0, cos * FOCUS.0, 0.0] };
+        let place = back.at(self.clear(&back));
+        let ahead = [place[0] + sin * FOCUS.0, place[1] - cos * FOCUS.0, place[2]];
+        let transform = &self.scene.transform;
+        self.camera = FlyCamera::looking_at_with_up(transform.apply(place), transform.apply(ahead), true);
+    }
+
+    /// How much of a step is free, to stay clear of the wall behind.
+    fn clear(&self, ray: &Ray) -> f32 {
+        let wall = ray.mesh(&self.room.positions, &self.room.indices, [0.0; 3]).map_or(f32::INFINITY, |(at, _)| at);
+        (wall * 0.85).min(1.0)
+    }
+
+    pub fn look_at_corners(&mut self, corners: &[[f32; 3]]) {
         if !corners.is_empty() {
             let middle = std::array::from_fn(|axis| corners.iter().map(|corner| corner[axis]).sum::<f32>() / corners.len() as f32);
             self.look_from_near(middle);
@@ -344,9 +386,7 @@ impl View {
         let free = |side: usize| {
             let (sin, cos) = (side as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
             let ray = Ray { from: point, step: [-sin * FOCUS.0, -cos * FOCUS.0, FOCUS.1] };
-            // Stay clear of the wall behind.
-            let wall = ray.mesh(&self.room.positions, &self.room.indices, [0.0; 3]).map_or(f32::INFINITY, |(at, _)| at);
-            (ray, (wall * 0.85).min(1.0))
+            (ray, self.clear(&ray))
         };
         let (ray, distance) = (1..8).map(free).fold(free(0), |best, next| if next.1 > best.1 { next } else { best });
         let transform = &self.scene.transform;
