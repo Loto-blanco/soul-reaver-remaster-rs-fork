@@ -28,7 +28,7 @@ const OFFERED: usize = 40;
 #[derive(Debug, Clone, Default)]
 pub(super) struct Side {
     id: i32,
-    doors: Vec<Doorway>,
+    pub(super) doors: Vec<Doorway>,
     /// The connection numbers that are taken.
     numbers: BTreeSet<i32>,
 }

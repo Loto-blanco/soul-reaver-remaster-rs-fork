@@ -73,6 +73,7 @@ objects. The window's text is in Spanish.
 | Control | Action |
 |---|---|
 | Click | choose an object |
+| Double click on a level beside | open it |
 | Drag an object | move it along the ground; with `Shift`, up and down |
 | Drag the background | look around |
 | `W` `A` `S` `D`, `Q` `E`, wheel | fly; `Shift` is faster |
@@ -81,6 +82,12 @@ objects. The window's text is in Spanish.
 | `Ctrl`+`D`, `Del` | duplicate it, remove it |
 | `Ctrl`+`Z`, `Ctrl`+`Y`, `Ctrl`+`S` | undo, redo, save |
 | `F5` | save and play the level in the game |
+
+**Connected levels:** the levels that the doors join to the open one are drawn
+around it, where they lie in the game. Point at one to see its name and its door;
+a double click opens it and the camera stays where it is. `Conectados`, in the
+bar, switches them off and sets how many doors away they reach (2 at first, up to
+5). Only the open level can be changed.
 
 **Adding objects:** the `Añadir` tab lists every object of the released game, the
 cut levels and the demo. Choose one and click on the ground; with `Shift` you

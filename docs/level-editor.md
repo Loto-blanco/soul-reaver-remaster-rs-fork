@@ -161,6 +161,11 @@ The controls are in the README. How it behaves:
   levels are not turned. On a floor the door stands on the edge that is farthest
   the way the camera looks. The list tells which doors are open and which lack
   their other side.
+- The levels around the open one are read one at a time, the nearest first, as
+  they were last saved. They are placed by the same walk over the doorways as in
+  the game (`engine::region::around`), but each has only its nearest place. In a
+  level of the demo they come from the demo. A door whose other side is missing
+  shows nothing behind it.
 - A level opens at its player's start, or over its largest floor without one.
 - A level of the demo opens as a sample: it can be copied from, not changed.
 - A moved object keeps its height over the floor. `Seguir el suelo` turns that
@@ -172,8 +177,8 @@ The controls are in the README. How it behaves:
   object in the level.
 
 The code is in `src/editor/`: `document` (changes, undo, files), `view` (what is
-drawn and hit), `library` (the list), `materials`, `geometry` and `doors`
-(three of the tabs), `viewport` and `panels` (the interface)
+drawn and hit), `library` (the list), `nearby` (the levels around), `materials`,
+`geometry` and `doors` (three of the tabs), `viewport` and `panels` (the interface)
 and `window` (the system). The panels use `egui`, over the same renderer as the
 game.
 

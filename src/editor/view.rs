@@ -1,6 +1,7 @@
 //! The level in 3D: the camera, the scene to draw and what the pointer is on.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use super::document::Document;
 use super::pick::{self, Ray};
@@ -44,6 +45,8 @@ pub struct View {
     shape: RoomTriangles,
     floors: CollisionMesh,
     objects: Vec<Shown>,
+    /// The levels around this one and where they lie.
+    beside: Vec<(Rc<SourceMesh>, [i32; 3])>,
     models: BTreeMap<String, Option<SourceMesh>>,
     /// Where each texture page is in the scene's list.
     known: BTreeMap<u16, u16>,
@@ -82,6 +85,7 @@ impl View {
             shape: triangles.clone(),
             floors: CollisionMesh::from_room_triangles(&triangles.vertices, &triangles.faces),
             objects: Vec::new(),
+            beside: Vec::new(),
             models: BTreeMap::new(),
             known: BTreeMap::new(),
             ghost: None,
@@ -123,6 +127,7 @@ impl View {
             shape: open.facts.triangles.clone(),
             floors: CollisionMesh::from_room_triangles(&[], &[]),
             objects: Vec::new(),
+            beside: Vec::new(),
             models: BTreeMap::new(),
             known: BTreeMap::new(),
             ghost: None,
@@ -145,17 +150,56 @@ impl View {
             self.shape = triangles.clone();
         }
         self.objects = open.facts.objects.objects.iter().map(|object| shown(object, self.model(&object.name, models))).collect();
+        self.compose();
+        Ok(())
+    }
 
+    /// Put the room, the objects and the levels around into the scene.
+    fn compose(&mut self) {
         let (mut pages, mut known) = (vec![None], BTreeMap::new());
         let mut meshes: Vec<MeshData> = vec![remap_mesh(&self.room, &mut pages, &mut known)];
         meshes.extend(self.objects.iter().map(|object| remap_mesh(&object.mesh, &mut pages, &mut known)));
-        let places = std::iter::once([0; 3]).chain(self.objects.iter().map(|object| object.place.map(|value| value as i32)));
+        meshes.extend(self.beside.iter().map(|(mesh, _)| remap_mesh(mesh, &mut pages, &mut known)));
+        let places = std::iter::once([0; 3])
+            .chain(self.objects.iter().map(|object| object.place.map(|value| value as i32)))
+            .chain(self.beside.iter().map(|(_, place)| *place));
         self.scene.items = (0..).zip(places).map(|(mesh, world)| {
             DrawItem { mesh: MeshHandle(mesh), world, visible: true, class: 0, part: None }
         }).collect();
         (self.scene.meshes, self.scene.material_pages) = (meshes, pages);
         (self.known, self.ghost) = (known, None);
-        Ok(())
+    }
+
+    /// Show these levels around this one.
+    pub fn set_beside(&mut self, beside: Vec<(Rc<SourceMesh>, [i32; 3])>) {
+        self.beside = beside;
+        self.compose();
+    }
+
+    pub fn beside_count(&self) -> usize {
+        self.beside.len()
+    }
+
+    /// The nearest of the levels around on the ray, and how far it is.
+    pub fn hit_beside(&self, ray: &Ray) -> Option<(usize, f32)> {
+        let hit = |(index, (mesh, place)): (usize, &(Rc<SourceMesh>, [i32; 3]))| {
+            Some((index, ray.mesh(&mesh.positions, &mesh.indices, place.map(|value| value as f32))?.0))
+        };
+        self.beside.iter().enumerate().filter_map(hit).min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    /// The middle of a level around this one.
+    pub fn middle_of(&self, beside: usize) -> Option<[f32; 3]> {
+        let (mesh, place) = self.beside.get(beside)?;
+        let count = mesh.positions.len().max(1) as f32;
+        let sum = |axis: usize| mesh.positions.iter().map(|point| point[axis]).sum::<f32>();
+        Some(std::array::from_fn(|axis| sum(axis) / count + place[axis] as f32))
+    }
+
+    /// Put the camera at a point, looking at another.
+    pub fn look_from(&mut self, eye: [f32; 3], ahead: [f32; 3]) {
+        let transform = &self.scene.transform;
+        self.camera = FlyCamera::looking_at_with_up(transform.apply(eye), transform.apply(ahead), true);
     }
 
     fn model(&mut self, name: &str, models: &mut ModelResolver) -> Option<&SourceMesh> {
@@ -175,7 +219,7 @@ impl View {
 
     /// The same with any mesh. It is made when the name changes.
     pub fn show_mesh(&mut self, ghost: Option<(&str, [i16; 3])>, mesh: impl FnOnce(&mut Self) -> SourceMesh) {
-        let own = self.objects.len() + 1;
+        let own = self.objects.len() + self.beside.len() + 1;
         let name = ghost.map(|(name, _)| name.to_string());
         if self.ghost != name {
             self.scene.meshes.truncate(own);
@@ -408,6 +452,13 @@ fn faces(open: &Document) -> Result<Vec<(usize, Option<FaceTexture>)>, String> {
     level::drawn_faces(&open.bytes).map_err(|error| error.to_string())
 }
 
+/// The model of an object in its place, unless it has none.
+pub(super) fn solid(object: &ObjectRecord, models: &mut ModelResolver) -> Option<(SourceMesh, [f32; 3])> {
+    let model = models.textured(&object.name).filter(|mesh| !mesh.indices.is_empty()).map(SourceMesh::from_textured)?;
+    let Shown { mesh, place, .. } = shown(object, Some(&model));
+    Some((mesh, place))
+}
+
 /// The model turned as the record says, or a box.
 fn shown(object: &ObjectRecord, model: Option<&SourceMesh>) -> Shown {
     let mut mesh = model.cloned().unwrap_or_else(marker);
@@ -424,7 +475,7 @@ fn shown(object: &ObjectRecord, model: Option<&SourceMesh>) -> Shown {
     Shown { mesh, place: object.position.map(f32::from), low, high }
 }
 
-fn marker() -> SourceMesh {
+pub(super) fn marker() -> SourceMesh {
     let positions: Vec<[f32; 3]> =
         (0..8).map(|corner| std::array::from_fn(|axis| if corner >> axis & 1 == 0 { -MARKER } else { MARKER })).collect();
     let quads = [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]];
