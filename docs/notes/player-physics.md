@@ -299,8 +299,8 @@ units under their floor. With a 4-unit tolerance he fell forever in 34 of the
 
 **In the engine:** `GroundProbe` in `engine::collision`. The top uses the rest
 pose. Surfaces above the feet must face up, so a ceiling never counts.
-Not reproduced: sliding on slopes over 45 degrees, and floors between 30 and 45
-degrees, which the collision mesh still leaves out. `tower11` has a two-sided
+Slopes over 45 degrees slide him down; the speed (90 units per frame) is ours,
+the original's is UNKNOWN. Faces over 60 degrees are walls. `tower11` has a two-sided
 sheet 161 units over its start and Raziel is lifted onto it; whether the
 original skips such faces is UNKNOWN.
 
@@ -316,8 +316,32 @@ original skips such faces is UNKNOWN.
 - **Other jumps and moves.** Wall grab, swimming, the crouch state's own
   animation, and the short hop (a two-thirds vertical velocity in one branch)
   are not reproduced.
-- **Player height.** The collision height (48) and radius are still synthetic.
-  The jump clears 741 units, so some fixtures' walls were raised.
+- **Body against walls.** Only the two body spheres are used, as one cylinder
+  in the rest pose (§7). The original moves them with the clip, so crouching
+  lowers them.
 - **Message order.** Whether take-off lands on the 16th or the 17th tick
   depends on the order of the animation and state passes within a frame
   (INFERRED: the 16th).
+
+## 7. His body (CONFIRMED data, simplified use)
+
+His model has two body spheres on bone 1 (`player-combat.md` §4). At rest, with
+the bone 317 units over the feet, they make a body of:
+
+| | Units |
+|---|---|
+| radius | 108 |
+| lower end | 212 over the feet |
+| upper end | 515 over the feet |
+
+Walls that end under 212 do not touch him and the ground probe lifts him onto
+what is behind them, so he walks up kerbs and steps. Ceilings stop him at 515.
+`engine::collision::Body` reads this from the model; monsters use their own.
+
+**Falls out of a level.** Nothing lies under the floors of a unit. When he is
+2000 units under the lowest one, the engine puts him back where he last stood.
+This is ours: what the original does is UNKNOWN. A headless run prints
+`raziel fell out=N`.
+
+`tools/py/roam_levels.py` walks him at random through every level to find such
+places: with seed 1, 23 of 326 levels have one.

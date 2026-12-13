@@ -1281,6 +1281,7 @@ pub(super) fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedC
     let player = frame.player();
     let mut player_profile: Option<ActorProfile> = None;
     let mut player_sight_point = None;
+    let mut player_body = None;
     let mut player_moves = None;
     let mut counts = SeedCounts::default();
     type Resolved = (bool, Option<ActorProfile>, RenderClass, Option<MonsterAttributes>);
@@ -1320,6 +1321,7 @@ pub(super) fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedC
             if let Some(profile) = completion.asset().and_then(|asset| asset.actor.clone()) {
                 player_profile = Some(profile);
             }
+            player_body = completion.asset().and_then(|asset| asset.body);
             player_sight_point = completion
                 .asset()
                 .and_then(|asset| crate::object::bone_rest_position(&asset.model, PLAYER_SIGHT_BONE));
@@ -1372,6 +1374,9 @@ pub(super) fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedC
     }
     if let (Some(player), Some(profile)) = (player, player_profile) {
         let _ = frame.attach_actor(player, profile);
+    }
+    if let Some(body) = player_body {
+        frame.set_player_body(body);
     }
     if let Some(point) = player_sight_point {
         frame.set_player_sight_point(point);
@@ -1980,6 +1985,9 @@ fn run_scripted(
     }
     if frame.player_swings() > 0 {
         outln!("raziel attacks={} hits={}", frame.player_swings(), frame.player_hits());
+    }
+    if frame.player_rescues() > 0 {
+        outln!("raziel fell out={}", frame.player_rescues());
     }
     if options.cull_report {
         outln!("{}", cull_report(&frame).line());

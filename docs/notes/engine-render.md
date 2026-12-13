@@ -142,7 +142,7 @@ from the rooms stacked above and below `0,0,0` became phantom barriers at that
 
 `WallTriangle` now keeps `min_up`/`max_up`, and `first_contact` skips a wall
 whose source triangle does not overlap the body span
-`[feet, feet + PLAYER_HEIGHT_UNITS]`. After the fix the same command prints:
+of the player. After the fix the same command prints:
 
 ```
 movement ticks=60 start=0,0,0 end=0,240,0 dx=0 dy=240 dz=0 blocked_ticks=0 grounded=1 player_bound=1
@@ -152,10 +152,8 @@ The full 4-units-per-tick translation now commits from the authored spawn in
 every direction, and the default headless digest is unchanged because no input
 is applied without a script.
 
-Known limitation: the collision body height is the documented synthetic
-`PLAYER_HEIGHT_UNITS` (48), so a wall whose bottom edge starts more than 48
-units above the feet is not a barrier even though the visible model is ~509
-units tall. Real walls sit on the floor, so the overlapping case still blocks.
+The span is now the one of his own model, 212 to 515 units over the feet
+(`player-physics.md` §7).
 
 ## Player camera contract
 

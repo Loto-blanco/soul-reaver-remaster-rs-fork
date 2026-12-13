@@ -47,12 +47,11 @@
 //!
 //! - **wall**: the normal is within about 30 degrees of horizontal
 //!   (`nA^2 + nB^2 >= 3 * nUp^2`), the horizontal barrier;
-//! - **walkable floor**: the normal points up and is within about 30 degrees of
-//!   vertical (`nUp > 0 && nUp^2 >= 3 * (nA^2 + nB^2)`); gentle slopes count as
-//!   walkable;
-//! - **ceiling**: the same near-vertical test with the normal pointing down
-//!   (`nUp < 0`); ceilings block rising motion (see below);
-//! - **other**: steeper slopes and degenerate faces are kept out.
+//! - **floor**: every other face whose normal points up, so slopes up to 60
+//!   degrees; on those over 45 a body slides ([`CollisionMesh::downhill`]);
+//! - **ceiling**: the same with the normal pointing down (`nUp < 0`); ceilings
+//!   block rising motion (see below);
+//! - **other**: degenerate faces are kept out.
 //!
 //! The winding sign is the only normal-direction source the parser provides, and
 //! a plane supports a body from either side. Ground detection therefore uses
@@ -140,12 +139,32 @@ impl GroundProbe {
     pub const CONTACT: Self = Self { up: MAX_STEP_UP_UNITS, down: 0 };
 }
 
-/// Player height in integer world units, from the feet to the top of the head.
-///
-/// The height is what turns an upward velocity into a ceiling contact: the feet
-/// may rise until `feet + height` reaches the surface above. This is a
-/// documented synthetic value; the original player height is UNKNOWN.
-pub const PLAYER_HEIGHT_UNITS: i32 = 48;
+/// What walls and ceilings stop, as an upright cylinder over the feet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Body {
+    pub radius: i32,
+    /// Its lower and upper end. Walls that end below `from` are stepped over.
+    pub from: i32,
+    pub to: i32,
+}
+
+/// The stand-in of a body without collision spheres.
+impl Default for Body {
+    fn default() -> Self {
+        Self { radius: 16, from: 0, to: 48 }
+    }
+}
+
+impl Body {
+    /// The body around a model's collision spheres, as they are at rest.
+    pub fn of(spheres: &[([i32; 3], i32)]) -> Option<Self> {
+        Some(Self {
+            radius: spheres.iter().map(|(_, radius)| *radius).max()?,
+            from: spheres.iter().map(|(centre, radius)| centre[UP] - radius).min()?.max(0),
+            to: spheres.iter().map(|(centre, radius)| centre[UP] + radius).max()?,
+        })
+    }
+}
 
 /// One floor triangle kept for ground detection, with its geometric normal.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -280,7 +299,7 @@ impl CollisionMesh {
     ///
     /// Every face is classified once from its geometric normal: walls feed the
     /// horizontal grid, floors feed ground detection, ceilings are counted, and
-    /// steeper slopes or degenerate faces are skipped. The grid is filled in
+    /// degenerate faces are skipped. The grid is filled in
     /// ascending wall index, so each cell's `Vec<u32>` is in source order.
     pub fn from_room_triangles(vertices: &[[i32; 3]], faces: &[[u32; 3]]) -> Self {
         let mut walls = Vec::new();
@@ -401,6 +420,11 @@ impl CollisionMesh {
     /// This is a diagnostic split. Ground detection uses every near-horizontal
     /// surface, because the winding sign is the only normal-direction source and
     /// a plane supports a body from either side.
+    /// The height of the lowest point that can hold a body.
+    pub fn lowest(&self) -> Option<i32> {
+        self.surfaces.iter().flat_map(|floor| floor.vertices).map(|point| point[UP]).min()
+    }
+
     pub fn floor_count(&self) -> usize {
         self.up_facing
     }
@@ -425,7 +449,7 @@ impl CollisionMesh {
     }
 
     /// Number of faces not kept as horizontal wall barriers: floors, ceilings,
-    /// steeper slopes and degenerate faces.
+    /// degenerate faces.
     pub fn skipped_faces(&self) -> usize {
         self.skipped_faces
     }
@@ -503,7 +527,7 @@ impl CollisionMesh {
             candidate,
             remaining,
             fixed_radius,
-            BodySpan::at(from[UP]),
+            BodySpan::at(from[UP], Body { radius, ..Body::default() }),
         )
         .is_some()
     }
@@ -574,10 +598,10 @@ impl CollisionMesh {
     /// cost and keeps the result deterministic.
     ///
     /// A wall only takes part when its source triangle's vertical span overlaps
-    /// the body span `[from[UP], from[UP] + PLAYER_HEIGHT_UNITS]`. The shipped
+    /// the body's span over the feet. The shipped
     /// rooms stack several floors over the same `X`/`Y`, so a projection without
     /// this test turns every upper/lower floor wall into a phantom barrier.
-    pub fn sweep(&self, from: [i32; 3], delta: [i32; 3], radius: i32) -> [i32; 3] {
+    pub fn sweep(&self, from: [i32; 3], delta: [i32; 3], body: Body) -> [i32; 3] {
         let direct = add_world(from, delta);
         let from_h = horizontal_of(from);
         let delta_h = horizontal_of(delta);
@@ -585,8 +609,8 @@ impl CollisionMesh {
             return direct;
         }
 
-        let body = BodySpan::at(from[UP]);
-        let radius = radius.max(0);
+        let radius = body.radius.max(0);
+        let body = BodySpan::at(from[UP], body);
         let fixed_radius = i64::from(radius) * SUBUNITS;
         let mut current = [
             i64::from(from_h[0]) * SUBUNITS,
@@ -661,6 +685,23 @@ impl CollisionMesh {
         best
     }
 
+    /// The horizontal way down, of length 1, when the floor at this point and
+    /// height is too steep to stand on.
+    pub fn downhill(&self, h0: i32, h1: i32, height: i32) -> Option<[f32; 2]> {
+        let (pa, pb) = (i64::from(h0) * SUBUNITS, i64::from(h1) * SUBUNITS);
+        let here = self.surfaces.iter().filter(|floor| floor.height_at(pa, pb).map(to_world) == Some(height));
+        // A level floor at the same height holds him.
+        let normals: Option<Vec<[f32; 3]>> = here
+            .map(|floor| {
+                let normal = floor.normal.map(|axis| axis as f32 * floor.normal[UP].signum() as f32);
+                let across = normal[HORIZONTAL_A].hypot(normal[HORIZONTAL_B]);
+                // `0xb50 / 0x1000`: 45 degrees.
+                (across * 4096.0 > normal[UP] * 4098.0).then(|| normal.map(|axis| axis / across))
+            })
+            .collect();
+        normals?.first().map(|normal| [normal[HORIZONTAL_A], normal[HORIZONTAL_B]])
+    }
+
     /// Lowest surface at horizontal point `(h0, h1)` that is strictly above
     /// `min_up`, in integer world units.
     ///
@@ -698,7 +739,7 @@ impl CollisionMesh {
     ///
     /// - **Rising**: the candidate feet are `from.y + velocity`. The lowest
     ///   surface strictly above the feet is the ceiling. The feet may rise until
-    ///   the head (`feet + [`PLAYER_HEIGHT_UNITS`]`) reaches that surface; at
+    ///   the head (`feet + height`) reaches that surface; at
     ///   contact the feet are clamped below it, the velocity resets to zero and
     ///   the next tick falls. Hitting a ceiling is not landing, so `grounded` is
     ///   `false`.
@@ -712,7 +753,7 @@ impl CollisionMesh {
     /// `grounded = false`: there is no ground geometry, so gravity and the jump
     /// impulse both do nothing.
     pub fn vertical_step(&self, from: [i32; 3], velocity: i64) -> VerticalStep {
-        self.vertical_step_with(from, velocity, crate::engine::player_physics::GRAVITY, GroundProbe::CONTACT)
+        self.vertical_step_with(from, velocity, crate::engine::player_physics::GRAVITY, GroundProbe::CONTACT, Body::default().to)
     }
 
     /// One vertical step with nothing above or below.
@@ -723,13 +764,14 @@ impl CollisionMesh {
     }
 
     /// [`Self::vertical_step`] with an explicit vertical acceleration (gravity
-    /// `-16`, or `0` while gliding) and ground probe.
+    /// `-16`, or `0` while gliding), ground probe and height.
     pub fn vertical_step_with(
         &self,
         from: [i32; 3],
         velocity: i64,
         acceleration: i64,
         probe: GroundProbe,
+        height: i32,
     ) -> VerticalStep {
         let up = from[UP];
         let horizontal = horizontal_of(from);
@@ -746,8 +788,8 @@ impl CollisionMesh {
             if let Some(ceiling) =
                 self.ceiling_height(horizontal[0], horizontal[1], up)
             {
-                let max_feet = ceiling.saturating_sub(PLAYER_HEIGHT_UNITS);
-                if candidate_up.saturating_add(PLAYER_HEIGHT_UNITS) >= ceiling {
+                let max_feet = ceiling.saturating_sub(height);
+                if candidate_up.saturating_add(height) >= ceiling {
                     // Clamp below the ceiling, but never push the feet down
                     // through the floor the player is already standing on.
                     return VerticalStep {
@@ -823,12 +865,9 @@ struct BodySpan {
 }
 
 impl BodySpan {
-    /// The span from `feet` up to the player's collision height.
-    const fn at(feet: i32) -> Self {
-        Self {
-            min_up: feet,
-            max_up: feet.saturating_add(PLAYER_HEIGHT_UNITS),
-        }
+    /// The span of `body` over its feet.
+    const fn at(feet: i32, body: Body) -> Self {
+        Self { min_up: feet.saturating_add(body.from), max_up: feet.saturating_add(body.to) }
     }
 
     /// Inclusive overlap test against a wall's vertical extent.
@@ -1095,20 +1134,20 @@ fn face_normal(a: [i32; 3], b: [i32; 3], c: [i32; 3]) -> [i64; 3] {
 enum FaceClass {
     /// Near-vertical: a horizontal barrier.
     Wall,
-    /// Near-horizontal with an upward normal: a walkable surface.
+    /// Up to 60 degrees with an upward normal: what a body stands on.
     Floor,
-    /// Near-horizontal with a downward normal: a ceiling (classified, unused).
+    /// Up to 60 degrees with a downward normal: a ceiling.
     Ceiling,
-    /// Steeper slope or degenerate face: kept out.
+    /// A degenerate face: kept out.
     Other,
 }
 
 /// Classify a face by the direction of its geometric normal.
 ///
-/// The wall test is the existing one: within about 30 degrees of vertical
-/// (`horizontal >= 3 * nUp^2`). The floor/ceiling tests are its mirror: within
-/// about 30 degrees of vertical normal (`vertical >= 3 * horizontal`), split by
-/// the sign of the up component relative to [`UP_SIGN`]. Squared magnitudes use
+/// A wall is within about 30 degrees of vertical (`horizontal >= 3 * nUp^2`).
+/// Every other face holds a body, so that no slope is a hole; they are split by
+/// the sign of the up component relative to [`UP_SIGN`]. Those over 45 degrees
+/// make it slide ([`CollisionMesh::downhill`]). Squared magnitudes use
 /// `i128` so large room coordinates cannot overflow.
 fn classify_face(a: [i32; 3], b: [i32; 3], c: [i32; 3]) -> FaceClass {
     let normal = face_normal(a, b, c);
@@ -1118,7 +1157,7 @@ fn classify_face(a: [i32; 3], b: [i32; 3], c: [i32; 3]) -> FaceClass {
     let vertical = i128::from(n_up) * i128::from(n_up);
     if horizontal > 0 && horizontal >= 3 * vertical {
         FaceClass::Wall
-    } else if vertical > 0 && vertical >= 3 * horizontal {
+    } else if vertical > 0 {
         if n_up * i64::from(UP_SIGN) > 0 {
             FaceClass::Floor
         } else {
@@ -1139,7 +1178,9 @@ fn fixed_horizontal(vertex: [i32; 3]) -> [i64; 2] {
 
 #[cfg(test)]
 mod tests {
-    use super::{CELL_UNITS, CollisionMesh, GroundProbe, MAX_STEP_UP_UNITS, PLAYER_PROBE_DOWN};
+    use super::{Body, CELL_UNITS, CollisionMesh, GroundProbe, MAX_STEP_UP_UNITS, PLAYER_PROBE_DOWN};
+
+    const SMALL: Body = Body { radius: 16, from: 0, to: 48 };
 
     /// Two triangles forming a vertical wall at world `x`, spanning the
     /// horizontal `h0..h1` and the vertical `up0..up1`. Its horizontal
@@ -1275,7 +1316,7 @@ mod tests {
 
     #[test]
     fn an_empty_mesh_moves_freely() {
-        let end = CollisionMesh::default().sweep([1, 2, 3], [4, -1, 4], 16);
+        let end = CollisionMesh::default().sweep([1, 2, 3], [4, -1, 4], SMALL);
         assert_eq!(end, [5, 1, 7]);
         assert!(!CollisionMesh::default().blocked([1, 2, 3], [4, -1, 4], 16));
         assert_eq!(CollisionMesh::default().bounds(), None);
@@ -1321,7 +1362,7 @@ mod tests {
         let (vertices, faces) = floor(-100, -500, 500, -500, 500);
         let mesh = CollisionMesh::from_room_triangles(&vertices, &faces);
         assert!(mesh.is_empty());
-        assert_eq!(mesh.sweep([0, 0, 0], [40, 0, 0], 16), [40, 0, 0]);
+        assert_eq!(mesh.sweep([0, 0, 0], [40, 0, 0], SMALL), [40, 0, 0]);
     }
 
     #[test]
@@ -1351,7 +1392,7 @@ mod tests {
     #[test]
     fn a_sweep_stops_before_a_wall() {
         let mesh = wall_mesh();
-        let end = mesh.sweep([0, 0, 0], [200, 0, 0], 16);
+        let end = mesh.sweep([0, 0, 0], [200, 0, 0], SMALL);
         let contact_x = 100 - 16;
         assert!(end[0] < 100, "the endpoint must stay on the near side: {end:?}");
         assert!(
@@ -1367,7 +1408,7 @@ mod tests {
         let mesh = wall_mesh();
         let mut position = [0, 0, 0];
         for _ in 0..100 {
-            position = mesh.sweep(position, [4, 0, 0], 16);
+            position = mesh.sweep(position, [4, 0, 0], SMALL);
             assert!(position[0] < 100, "crossed the wall: {position:?}");
         }
         assert!((80..=84).contains(&position[0]), "final {position:?}");
@@ -1378,7 +1419,7 @@ mod tests {
         let mesh = wall_mesh();
         let mut position = [0, 0, 0];
         for _ in 0..60 {
-            position = mesh.sweep(position, [4, 4, 0], 16);
+            position = mesh.sweep(position, [4, 4, 0], SMALL);
             assert!(position[0] < 100, "crossed the wall: {position:?}");
         }
         assert!(
@@ -1393,12 +1434,12 @@ mod tests {
         // Two walls that meet in a corner pointing at him.
         let vertices = [[100, 0, -50], [100, 0, 500], [200, 100, -50], [200, 100, 500], [200, -100, -50], [200, -100, 500]];
         let mesh = CollisionMesh::from_room_triangles(&vertices, &[[0, 2, 1], [2, 3, 1], [0, 1, 4], [4, 1, 5]]);
-        let touching = mesh.sweep([0, 0, 0], [200, 0, 0], 16);
+        let touching = mesh.sweep([0, 0, 0], [200, 0, 0], SMALL);
         assert!((82..=84).contains(&touching[0]), "{touching:?}");
-        let pressed = mesh.sweep([85, 0, 0], [30, 0, 0], 16);
+        let pressed = mesh.sweep([85, 0, 0], [30, 0, 0], SMALL);
         assert_eq!(pressed, [85, 0, 0], "not into it");
-        assert_eq!(mesh.sweep([85, 0, 0], [-30, 0, 0], 16), [55, 0, 0]);
-        assert_eq!(mesh.sweep([85, 0, 0], [-20, 20, 0], 16), [65, 20, 0]);
+        assert_eq!(mesh.sweep([85, 0, 0], [-30, 0, 0], SMALL), [55, 0, 0]);
+        assert_eq!(mesh.sweep([85, 0, 0], [-20, 20, 0], SMALL), [65, 20, 0]);
     }
 
     #[test]
@@ -1414,7 +1455,7 @@ mod tests {
                     2 => [4, -2, 0],
                     _ => [0, 4, 0],
                 };
-                position = mesh.sweep(position, delta, 16);
+                position = mesh.sweep(position, delta, SMALL);
                 observed.push(position);
             }
             observed
@@ -1444,7 +1485,7 @@ mod tests {
         ];
         for (from, delta, radius) in probes {
             let to = [from[0] + delta[0], from[1] + delta[1]];
-            let grid = mesh.first_contact(from, to, delta, radius, super::BodySpan::at(0));
+            let grid = mesh.first_contact(from, to, delta, radius, super::BodySpan::at(0, SMALL));
             let mut brute: Option<super::Contact> = None;
             for wall in &mesh.walls {
                 for edge in 0..3 {
@@ -1507,16 +1548,31 @@ mod tests {
     }
 
     #[test]
-    fn a_slope_steeper_than_the_threshold_is_kept_out() {
-        // Normal (-100, -100, 100): no axis dominates, so it is not a wall,
-        // floor or ceiling in the Z-up frame.
-        let vertices = vec![[0, 0, 0], [10, 0, 10], [0, 10, 10]];
-        let mesh = CollisionMesh::from_room_triangles(&vertices, &[[0, 1, 2]]);
-        assert_eq!(mesh.wall_count(), 0);
-        assert_eq!(mesh.floor_count(), 0);
-        assert_eq!(mesh.ceiling_count(), 0);
-        assert_eq!(mesh.skipped_faces(), 1);
-        assert!(!mesh.has_ground());
+    fn slopes_up_to_sixty_degrees_hold_a_body_and_the_steep_ones_lead_down() {
+        // Rising one unit per unit of x, and 1.5 units per unit of x.
+        let slope = |rise: i32| {
+            let vertices = [[0, -100, 0], [100, -100, rise], [100, 100, rise], [0, 100, 0]];
+            CollisionMesh::from_room_triangles(&vertices, &[[0, 1, 2], [0, 2, 3]])
+        };
+        let gentle = slope(100);
+        assert_eq!((gentle.wall_count(), gentle.floor_count()), (0, 2));
+        assert_eq!(gentle.ground_height(50, 0, 200), Some(50));
+        assert_eq!(gentle.downhill(50, 0, 50), None, "45 degrees can be walked");
+        let steep = slope(150);
+        assert_eq!((steep.wall_count(), steep.floor_count()), (0, 2));
+        assert_eq!(steep.downhill(50, 0, 75), Some([-1.0, 0.0]));
+        assert_eq!(steep.downhill(50, 0, 300), None, "not on it");
+        assert_eq!(slope(200).wall_count(), 2);
+    }
+
+    #[test]
+    fn a_body_passes_over_what_is_lower_than_its_spheres() {
+        let body = Body::of(&[([-4, 10, 319], 107), ([-4, 2, 407], 108)]).expect("a body");
+        assert_eq!(body, Body { radius: 108, from: 212, to: 515 });
+        let (vertices, faces) = vertical_wall(300, -900, 900, 0, 120);
+        let kerb = CollisionMesh::from_room_triangles(&vertices, &faces);
+        assert_eq!(kerb.sweep([0; 3], [400, 0, 0], body), [400, 0, 0]);
+        assert_eq!(kerb.sweep([0, 0, -200], [400, 0, 0], body), [192, 0, -200], "from a lower floor it is a wall");
     }
 
     #[test]
@@ -1630,7 +1686,7 @@ mod tests {
     fn the_ground_probe_lifts_a_player_that_starts_under_the_floor() {
         let probe = GroundProbe { up: 400, down: PLAYER_PROBE_DOWN };
         let step = |mesh: &CollisionMesh, z| {
-            mesh.vertical_step_with([0, 0, z], 0, crate::engine::player_physics::GRAVITY, probe)
+            mesh.vertical_step_with([0, 0, z], 0, crate::engine::player_physics::GRAVITY, probe, 48)
         };
         let floor = floor_mesh(0);
         // Shipped start positions sit up to 99 units under their floor.
@@ -1744,7 +1800,7 @@ mod tests {
         assert_eq!(mesh.ceiling_count(), 2, "the downward plane is a ceiling");
 
         let arc = jump_arc(&mesh, 0);
-        let clearance = 60 - super::PLAYER_HEIGHT_UNITS;
+        let clearance = 60 - SMALL.to;
         let peak = arc.iter().map(|sample| sample.0).max().expect("an arc");
         assert_eq!(peak, clearance, "the head stops at the ceiling");
         assert!(
@@ -1765,12 +1821,12 @@ mod tests {
         let (vertices, faces) = vertical_wall(100, -500, 500, 200, 400);
         let above = CollisionMesh::from_room_triangles(&vertices, &faces);
         assert_eq!(
-            above.sweep([0, 0, 0], [200, 0, 0], 16),
+            above.sweep([0, 0, 0], [200, 0, 0], SMALL),
             [200, 0, 0],
             "a wall above the 48-unit body span does not block"
         );
         assert_eq!(
-            above.sweep([0, 0, 300], [200, 0, 0], 16)[0],
+            above.sweep([0, 0, 300], [200, 0, 0], SMALL)[0],
             84,
             "the same wall blocks when the body is on its floor"
         );
@@ -1778,7 +1834,7 @@ mod tests {
         // A wall that overlaps the body span still blocks, exactly as before.
         let (vertices, faces) = vertical_wall(100, -500, 500, -100, 100);
         let level = CollisionMesh::from_room_triangles(&vertices, &faces);
-        assert!(level.sweep([0, 0, 0], [200, 0, 0], 16)[0] < 100);
+        assert!(level.sweep([0, 0, 0], [200, 0, 0], SMALL)[0] < 100);
     }
 
     #[test]

@@ -78,8 +78,8 @@ hash order. There is no `HashMap` or `HashSet` on this path; 512 units is about
 
 1. A zero `X`/`Z` delta returns `from + delta` immediately. No query and no
    write happen, so a no-input tick is byte-identical.
-2. The moving player is a circle of `PLAYER_RADIUS_UNITS` (16 world units;
-   the original radius is UNKNOWN) swept from `from` to `from + delta`.
+2. The moving player is the circle of his `Body` (radius 108, from his model,
+   `player-physics.md` §7; 16 without a model) swept from `from` to `from + delta`.
 3. For every candidate wall edge, the earliest contact is the minimum of:
    - the infinite line test `|signed distance| = radius`, restricted to the
      segment extent;
@@ -104,7 +104,7 @@ is rising (a jump), negative is falling, zero is grounded or at the apex.
 2. The candidate height is `from.y` plus the integrator's position delta.
 3. **Rising**: `ceiling_height(x, z, from.y)` returns the lowest near-horizontal
    surface strictly above the feet. The feet may rise until the head
-   (`feet + PLAYER_HEIGHT_UNITS`, a synthetic 48 units) reaches that surface.
+   (the upper end of his `Body`, 515; 48 without a model) reaches that surface.
    At contact the feet are clamped below the ceiling, the velocity resets to
    zero and the next tick's gravity pulls the player back down. Hitting a
    ceiling is not landing, so `grounded` stays `false`. If the room is shorter
@@ -250,13 +250,14 @@ Synthetic only; no game file is read by the suite.
 
 - The original solver order and its player height are UNKNOWN. The gravity, the
   jump and the ground probe are now the original's (`player-physics.md`).
-- The player radius and height are documented synthetic values.
+- The player is one upright cylinder around his two body spheres at rest; the
+  original tests the spheres where the clip puts them.
 - The winding sign of a room face is the only normal-direction source; ground
   and ceiling detection therefore treat both floor- and ceiling-facing
   horizontal triangles as planar surfaces.
 - A ceiling is resolved only above the feet. A room shorter than the player
-  (ceiling below `feet + PLAYER_HEIGHT_UNITS` at the start of the tick) clamps
+  (ceiling below his upper end at the start of the tick) clamps
   the feet at their current height instead of pushing them down; it does not
   model a crouch or a squeeze.
-- Slopes steeper than about 60 degrees from horizontal are not barriers, and
-  slopes steeper than about 30 degrees from horizontal are not ground.
+- A face up to 60 degrees from horizontal is ground and a steeper one is a
+  barrier; on ground over 45 degrees the player slides.
