@@ -22,9 +22,36 @@ loop. `main` maps a texture-page failure to exit code 2.
 - `items: Vec<DrawItem>` - draw order, each with `mesh`, integer `world`
   translation, `visible` and `class`;
 - `meshes: Vec<MeshData>` - shared source meshes with scene-wide material
-  indices;
+  indices and a per-vertex `r, g, b` buffer parallel to `positions` (empty when
+  the room authors no colour lists);
 - `material_pages: Vec<Option<u16>>` - material 1 is the flat fallback
-  (`None`), later entries are `TEXTURES.BIG` pages in first-use order.
+  (`None`), later entries are `TEXTURES.BIG` pages in first-use order;
+- `background: [u8; 3]` and `fog: Option<Fog>` - the realm-blended clear colour
+  and, when the unit authors a usable `[far, near]` range, its linear fog.
+
+## Vertex colour and fog
+
+The shared `TVertex` keeps stride 24. The former 4-byte pad slot at offset 20 is
+now the vertex colour: `wgpu::VertexFormat::Unorm8x4` at `shader_location 2`,
+holding `[r, g, b, 255]` little-endian. `merge_scene` builds it from each mesh's
+`colors` (white when the room authors no colour lists), and the textured viewer
+fills it with opaque white so its output is unchanged. The vertex shader passes
+it through as a varying and the fragment shader multiplies it into the final
+colour: `lit * color.rgb`.
+
+The fog uniform travels with the MVP in the same buffer and in the same WGSL
+`Uniforms` block: `fog_color` (`vec4<f32>`) followed by `fog_params`
+(`near`, `far`, `enabled`, unused). The buffer is 96 bytes (64 + 16 + 16), which
+satisfies the 16-byte alignment rule. The fragment shader carries the clip-space
+`w` from the vertex stage as the view depth and computes
+`fog = clamp((far - depth) / (far - near), 0, 1)`, then
+`mix(fog_color, lit, fog)`. `clip.w` is exact for a standard perspective
+projection and is a distance in **render** units, so the level-unit `near`/`far`
+are multiplied by `SceneTransform.scale` when the uniform is written; the fog
+factor is therefore independent of the scene transform. The fog colour is the
+realm-blended back colour (INFERRED), decoded to linear for an sRGB surface with
+the same helper as the clear value. A unit with no fog range sets `enabled` to
+`0`, which keeps the factor at `1.0`.
 
 Handles are stable: the room is handle 0, live-object names get `1..` in
 first-use live order, and duplicate names share one handle. The level mesh is

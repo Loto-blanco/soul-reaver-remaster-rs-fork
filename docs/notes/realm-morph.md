@@ -115,7 +115,9 @@ the player realm but does not restart the world; the engine keeps that.
 | State and arithmetic | `engine::realm::Realm` | integer/`f32` steps as above; tests pin the curve, the 100-tick timeline and the colours |
 | Step | stage 3 | rebuilds the room collision from the morphed vertices every step, like the original's in-place vertex list |
 | Request | stage 9, `Shift` button (`Q` in player mode, `shift` in `--input-script`) | `Q` is this engine's binding, not the remaster's |
-| Render | `SceneAssets::apply_realm` | moves every render copy of a morphed vertex; the clear colour is the blended back colour |
+| Render | `SceneAssets::apply_realm` | moves every render copy of a morphed vertex and takes the blended back colour and fog; the clear colour is the blended back colour |
+| Vertex colour | `engine::realm::vertex_color` via `scene::morph_room` | per-vertex `Unorm8x4` at offset 20, multiplied into the lit texture. The material side is the scaled material colour and the level carries no light-scale field, so `scale` is always `realm::ONE` |
+| Fog | `engine::realm::fog` via `RenderScene::fog_params` | linear distance fog toward the back colour; depth is clip-space `w`, `near`/`far` are level units scaled by `SceneTransform.scale` |
 | Diagnostic | `realm ...` line after `--input-script` runs | player plane, world plane, `morph_time`, weight, fog, back colour |
 
 Measured on `cathy28` (322 morph records): `shift:1,forward:99` ends mid-morph
@@ -152,9 +154,15 @@ Measured after `shift:1,forward:100`: `fill1` and `add1` move 5 objects each,
 - **Health gate.** Now modelled (`player-health.md`): the return to material
   needs full spectral health, and material health running out forces the shift.
   The planar-portal requirement is modelled too (`player-health.md` §3a).
-- **Vertex colours and fog are computed, not drawn**: the engine renderer has
-  no per-vertex colour or fog term yet. How the remaster's own shader consumes
-  the lit colour is UNKNOWN.
+- **Vertex colours and fog are drawn.** The engine shader now multiplies the
+  lit texture by the per-vertex `rgb15` colour and applies linear distance fog.
+  A room without colour lists draws white and a unit without a usable fog range
+  draws no fog, so nothing changes there. The material side is the scaled
+  material colour; the level has no light-scale field, so the scale is always
+  `realm::ONE` (CONFIRMED: the original multiplies by a unit light scale, but
+  no such field is read here). Fog fades toward the realm's blended back colour;
+  that colour choice is **INFERRED** from the original fading toward the
+  background, not confirmed. The spectral blue light is still not drawn.
 - **Normals and BSP spheres** are swapped by the original at the end of a
   morph; this engine derives collision from triangles and does not use either.
 - **Instances** are now reproduced (section 5). The original also moves the

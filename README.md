@@ -20,7 +20,7 @@ game and its numbers are the same. Where something differs, the note says how.
 | Raziel: walk, jump, high jump, crouch, glide, fall | **like the original** | [notes](docs/notes/player-physics.md) |
 | Raziel against walls, steps and slopes | **works** | his real size, as one simple shape |
 | Animations | **like the original** for what each one already does | [how they were deciphered](docs/how-it-was-deciphered.md) |
-| Material and spectral realm, deformation | **like the original**, without the blue light and the fog | [how they were deciphered](docs/how-it-was-deciphered.md) |
+| Material and spectral realm, deformation | **like the original**, without the blue light | [how they were deciphered](docs/how-it-was-deciphered.md) |
 | Health, damage, dying | **like the original**, without coming back to life | [notes](docs/notes/player-health.md) |
 | Fighting with claws | **like the original** | combos standing and running, no held weapons ([notes](docs/notes/player-combat.md)) |
 | Monsters: see, hear, chase, attack, dodge, be stunned, die | **mostly** | no path around obstacles, projectiles, grabs or fleeing ([notes](docs/notes/monster-combat.md)) |
@@ -350,9 +350,9 @@ no screen shader: the remaster's hooks for one are empty in this build.
 
 **In this engine:**
 
-- Reproduced 1:1: geometry, collision, placed objects, timing and the back
-  colour.
-- Computed but not drawn yet: vertex colours and fog.
+- Reproduced 1:1: geometry, collision, placed objects, timing, the back
+  colour, per-vertex colour and linear distance fog.
+- Not drawn: the spectral blue light.
 
 To author your own spectral variant, see `docs/level-format.md` §5.1 (morph
 rules) and §6.1 (object offsets).
@@ -424,11 +424,12 @@ The summary is in [State of the game](#state-of-the-game).
 - **The way is not always open.** In a random walk through 326 levels Raziel fell
   out of 23 of them; he is put back where he last stood
   (`docs/notes/player-physics.md` §7). There is no water and no lava.
-- **The realm shift moves geometry, collision, placed objects and the back
-  colour only.** The original morph (`docs/notes/realm-morph.md`) is reproduced
-  1:1 for room vertices, placed objects with a spectral offset, timing,
-  collision and the clear colour, but the spectral vertex colours and fog are
-  computed and not drawn and `--group` worlds do not morph.
+- **The realm shift moves geometry, collision, placed objects, the back
+  colour, per-vertex colour and distance fog.** The original morph
+  (`docs/notes/realm-morph.md`) is reproduced 1:1 for room vertices, placed
+  objects with a spectral offset, timing, collision, the clear colour, the
+  vertex colour and the fog, but the spectral blue light is not drawn and
+  `--group` worlds do not morph.
 - **No sound sequences.** `.SND` waves export to WAV and loops are reported, but
   they are decoded one-shot; there is no `QSMa`/sequence playback, mixing or ADSR.
 - **Objects are real archived models, not markers.** `--level-render --objects`
