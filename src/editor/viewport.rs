@@ -80,6 +80,14 @@ impl Editor {
                         (self.faces, self.texture, self.piece) = (faces, Some(tile), None);
                     }
                 }
+                (None, _) if self.page == Page::Doors => {
+                    let faces = part(&open.view, response.interact_pointer_pos()).unwrap_or_default();
+                    if !shift {
+                        self.faces.clear();
+                    }
+                    (self.piece, self.door) = (None, None);
+                    self.faces.extend(faces);
+                }
                 (None, _) if self.page == Page::Geometry => {
                     if let Some(faces) = part(&open.view, response.interact_pointer_pos()) {
                         self.choose(faces, shift);
@@ -197,6 +205,23 @@ impl Editor {
                 }
                 for (from, to) in [(a, b), (b, c), (c, a)] {
                     line(from, to, Stroke::new(2.0, ACCENT));
+                }
+            }
+        }
+        if self.page == Page::Doors {
+            for (name, faces, chosen) in self.door_marks() {
+                let color = if chosen { ACCENT } else { WARM };
+                for [a, b, c] in &faces {
+                    // The third side is the diagonal of the opening.
+                    for (from, to) in [(a, b), (a, c)] {
+                        line(*from, *to, Stroke::new(if chosen { 3.0 } else { 1.5 }, color));
+                    }
+                }
+                let corners = faces.as_flattened();
+                let count = corners.len().max(1) as f32;
+                let middle = std::array::from_fn(|axis| corners.iter().map(|corner| corner[axis]).sum::<f32>() / count);
+                if let (Some(place), false) = (at(middle), corners.is_empty()) {
+                    painter.text(place, Align2::CENTER_CENTER, name, FontId::proportional(15.0), color);
                 }
             }
         }

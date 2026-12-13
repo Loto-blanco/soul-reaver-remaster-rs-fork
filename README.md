@@ -106,6 +106,17 @@ another.
 A part that was added can be dragged, turned, duplicated and removed like an
 object.
 
+**Doors to other levels:** the `Puertas` tab lists the doors of the level and
+makes new ones. A door has two sides, one in each level.
+
+1. Click on the wall where the door goes. If the corridor ends open, click on its
+   last piece of floor while looking out.
+2. Write the level it leads to and press `Crear puerta`. The gap opens by itself.
+3. Press `Poner el otro lado`. That level opens, looking the way the door needs.
+4. Click on the wall, press `Poner aquí` and save.
+
+A door marked `falta el otro lado` stays shut in the game until it has both.
+
 **A new level:** right-click a level in the list and give it a name. It starts as
 a copy; the original stays as it is. The levels of the demo can be opened to copy
 from them, but not changed.
