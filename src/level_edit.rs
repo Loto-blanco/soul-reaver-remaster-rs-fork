@@ -37,6 +37,13 @@ const FACE_ATTRIBUTES: usize = 6;
 const FACE_TEXTURE: usize = 10;
 /// A face with this attribute is neither drawn nor solid.
 const FACE_TRIGGER: u8 = 0x40;
+/// A change of unit reads its link record from here, by a face's number.
+const ROOM_SIGNALS: usize = 0x50;
+const ROOM_DOORWAYS: usize = 0x30;
+const DOORWAY_STRIDE: usize = 0x5C;
+const DOORWAY_NAME: usize = 16;
+/// What the trigger faces of most shipped doorways have.
+const DOORWAY_FACE: u8 = 0x44;
 const MORPH_STRIDE: usize = 14;
 /// The end mark of the list: a record up to its vertex number.
 const MORPH_MARK: usize = 8;
@@ -58,6 +65,10 @@ pub enum Change {
     Remove { object: usize },
     /// `link <unit> <number> <own number> <unit id>`: one more link.
     Link { target: String, number: u32, own: i32, id: i32 },
+    /// `door <unit> <number> <own number> <unit id> <x> <y> <z> <facing>
+    /// <width> <height>`: a way through to another level, with its link. The
+    /// point is the middle of its threshold; it faces out of this level.
+    Door { target: String, number: u32, own: i32, id: i32, opening: Opening },
     /// `page <from> <to>`: every face that uses a texture page uses another.
     Page { from: u16, to: u16 },
     /// `texture <from> <to>`: every face that shows a texture shows another.
@@ -76,8 +87,43 @@ pub enum Change {
 impl Change {
     /// How many faces it adds after those that are there.
     pub fn added_faces(&self) -> usize {
-        if let Self::Piece { faces, .. } = self { faces.0.len() } else { 0 }
+        match self {
+            Self::Piece { faces, .. } => faces.0.len(),
+            Self::Door { .. } => 2,
+            _ => 0,
+        }
     }
+}
+
+/// An upright rectangle that one walks through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Opening {
+    /// The middle of the threshold.
+    pub position: [i16; 3],
+    /// The way out, in 4096 units per turn.
+    pub facing: i16,
+    pub width: i16,
+    pub height: i16,
+}
+
+impl Opening {
+    /// Two triangles across it whose front is inside the level; `None` when a
+    /// corner is outside the level's space.
+    pub fn triangles(&self) -> Option<[[[i16; 3]; 3]; 2]> {
+        let (sin, cos) = turn(self.facing);
+        let corner = |side: f64, up: i16| {
+            let half = f64::from(self.width) / 2.0 * side;
+            let [x, y, z] = self.position.map(f64::from);
+            short([x + cos * half, y + sin * half, z + f64::from(up)])
+        };
+        let [left, right] = [corner(-1.0, 0)?, corner(1.0, 0)?];
+        let [left_top, right_top] = [corner(-1.0, self.height)?, corner(1.0, self.height)?];
+        Some([[left, left_top, right], [right_top, right, left_top]])
+    }
+}
+
+fn turn(facing: i16) -> (f64, f64) {
+    (f64::from(facing) * std::f64::consts::TAU / 4096.0).sin_cos()
 }
 
 /// Faces of a room by their numbers, written `3,8-12`. There is at least one.
@@ -146,7 +192,7 @@ impl Placing {
     pub fn new(points: &[[i16; 3]], place: [i16; 3], facing: i16) -> Self {
         let edge = |axis: usize, pick: fn(f64, f64) -> f64| points.iter().map(|point| f64::from(point[axis])).reduce(pick).unwrap_or(0.0);
         let middle = |axis| ((edge(axis, f64::min) + edge(axis, f64::max)) / 2.0).round();
-        let (sin, cos) = (f64::from(facing) * std::f64::consts::TAU / 4096.0).sin_cos();
+        let (sin, cos) = turn(facing);
         Self { sin, cos, pivot: [middle(0), middle(1), edge(2, f64::min)], place: place.map(f64::from) }
     }
 
@@ -205,6 +251,9 @@ impl std::fmt::Display for Change {
             Self::Turn { object, facing } => write!(f, "turn {object} {facing}"),
             Self::Remove { object } => write!(f, "remove {object}"),
             Self::Link { target, number, own, id } => write!(f, "link {target} {number} {own} {id}"),
+            Self::Door { target, number, own, id, opening: Opening { position: [x, y, z], facing, width, height } } => {
+                write!(f, "door {target} {number} {own} {id} {x} {y} {z} {facing} {width} {height}")
+            }
             Self::Page { from, to } => write!(f, "page {from} {to}"),
             Self::Texture { from, to } => write!(f, "texture {from} {to}"),
             Self::Paint { face, to } => write!(f, "paint {face} {to}"),
@@ -260,6 +309,12 @@ fn name(word: &str, longest: usize) -> Result<String, String> {
     if plain && word.len() <= longest { Ok(word.to_string()) } else { Err(format!("'{word}' is not a valid name")) }
 }
 
+/// The field holds "name,number" and may be full.
+fn link_name(target: &str, link: &str) -> Result<(String, u32), String> {
+    let number: u32 = number(link)?;
+    Ok((name(target, NAME_LEN.saturating_sub(1 + number.to_string().len()))?, number))
+}
+
 impl LevelEdit {
     /// Parse a `.level` file: one change per line, `#` starts a comment.
     pub fn parse(text: &str) -> Result<Self, String> {
@@ -291,10 +346,21 @@ impl LevelEdit {
             ["remove", object] => Change::Remove { object: number(object)? },
             ["turn", object, facing] => Change::Turn { object: number(object)?, facing: number(facing)? },
             ["link", target, link, own, id] => {
-                let number: u32 = number(link)?;
-                // The field holds "name,number" and may be full.
-                let room = NAME_LEN.saturating_sub(1 + number.to_string().len());
-                Change::Link { target: name(target, room)?, number, own: self::number(own)?, id: self::number(id)? }
+                let (target, number) = link_name(target, link)?;
+                Change::Link { target, number, own: self::number(own)?, id: self::number(id)? }
+            }
+            ["door", target, link, own, id, x, y, z, facing, width, height] => {
+                let (target, link) = link_name(target, link)?;
+                let opening = Opening {
+                    position: point(x, y, z)?,
+                    facing: number(facing)?,
+                    width: number(width)?,
+                    height: number(height)?,
+                };
+                if opening.width <= 0 || opening.height <= 0 {
+                    return Err("a door is wider and higher than 0".to_string());
+                }
+                Change::Door { target, number: link, own: number(own)?, id: number(id)?, opening }
             }
             ["page", from, to] => {
                 let (from, to) = (number(from)?, number(to)?);
@@ -421,6 +487,7 @@ impl Container {
             Change::Turn { object, facing } => self.put_shorts(self.object(*object)? + OBJECT_ROTATION + 4, &[*facing]),
             Change::Remove { object } => self.remove(*object),
             Change::Link { target, number, own, id } => self.link(&format!("{target},{number}"), *own, *id),
+            Change::Door { target, number, own, id, opening } => self.door(&format!("{target},{number}"), *own, *id, opening),
             Change::Page { from, to } => self.page(*from, *to),
             Change::Texture { from, to } => self.texture(*from, *to),
             Change::Paint { face, to } => self.paint(*face, *to),
@@ -472,13 +539,113 @@ impl Container {
 
     fn link(&mut self, name: &str, own: i32, id: i32) -> Result<(), String> {
         let (start, end) = (self.word(HEADER_LINKS)?, self.word(HEADER_LINKS + 4)?);
-        let last = level::link_records_end(&self.data).ok_or("the unit has no link to put it after")?;
+        // What triggers do is in the same table, from a point in it that the
+        // room has. The first link of a unit comes after that.
+        let last = level::link_records_end(&self.data).unwrap_or(end);
+        let room = self.word(0)?;
+        let signals = Some(self.word(room + ROOM_SIGNALS)?).filter(|at| (start..=end).contains(at));
         let mut record: Vec<u8> = [1, own, 18, own, id].iter().flat_map(|field| field.to_le_bytes()).collect();
         record.extend(name.as_bytes());
         record.resize(LINK_STRIDE, 0);
         let place = self.grow(start, last, end, &record)?;
+        if let Some(signals) = signals {
+            // Those after the new record moved up.
+            for face in self.trigger_faces()? {
+                let offset = self.word(face + FACE_TEXTURE - 2)? >> 16;
+                if offset != usize::from(NOTHING) && signals + offset >= last {
+                    self.put(face + FACE_TEXTURE, &((offset + LINK_STRIDE) as u16).to_le_bytes())?;
+                }
+            }
+        }
+        self.point(room + ROOM_SIGNALS, place + signals.map_or(0, |at| at - start))?;
         self.point(HEADER_LINKS, place)?;
         self.point(HEADER_LINKS + 4, place + end - start + LINK_STRIDE)
+    }
+
+    /// Where the room's trigger faces are.
+    fn trigger_faces(&self) -> Result<Vec<usize>, String> {
+        let (start, count) = self.array(ROOM_FACES, ROOM_FACE_COUNT)?;
+        let is_trigger = |face: &usize| self.data.get(face + FACE_ATTRIBUTES).is_some_and(|bits| bits & FACE_TRIGGER != 0);
+        Ok((0..count).map(|face| start + face * FACE_STRIDE).filter(is_trigger).collect())
+    }
+
+    /// The link record of one end of a connection.
+    fn link_place(&self, name: &str, own: i32) -> Result<Option<usize>, String> {
+        let (start, end) = (self.word(HEADER_LINKS)?, self.word(HEADER_LINKS + 4)?);
+        let table = self.data.get(start..end).ok_or("outside the level data")?;
+        let head: Vec<u8> = [1, own, 18, own].iter().flat_map(|field| field.to_le_bytes()).collect();
+        let is_it = |record: &[u8]| {
+            let field = &record[20..20 + NAME_LEN];
+            let field = &field[..field.iter().position(|&byte| byte == 0).unwrap_or(NAME_LEN)];
+            record.starts_with(&head) && field.eq_ignore_ascii_case(name.as_bytes())
+        };
+        Ok(table.windows(LINK_STRIDE).step_by(4).position(is_it).map(|index| start + index * 4))
+    }
+
+    /// A link with a way through: the doorway in the room's list and two trigger
+    /// faces across it that name the link.
+    fn door(&mut self, name: &str, own: i32, id: i32, opening: &Opening) -> Result<(), String> {
+        let triangles = opening.triangles().ok_or("the door reaches outside the level's space")?;
+        if self.link_place(name, own)?.is_none() {
+            self.link(name, own, id)?;
+        }
+        let room = self.word(0)?;
+        let link = self.link_place(name, own)?.and_then(|link| link.checked_sub(self.word(room + ROOM_SIGNALS).ok()?));
+        let link = link.and_then(|offset| u16::try_from(offset).ok()).ok_or("the link is out of reach of the room")?;
+
+        let corners = triangles.as_flattened();
+        let edge = |pick: fn(i16, i16) -> i16| [0, 1, 2].map(|axis| corners.iter().map(|corner| corner[axis]).reduce(pick).unwrap_or(0));
+        let mut record = name.as_bytes().to_vec();
+        record.resize(DOORWAY_NAME, 0);
+        record.extend([own, id].iter().flat_map(|field| field.to_le_bytes()));
+        let points = [edge(i16::min), edge(i16::max), [0; 3]].into_iter().chain(corners.iter().copied());
+        // The two words before the triangles are 0.
+        record.extend(points.flat_map(|[x, y, z]| [x, y, z, 0]).flat_map(|value| value.to_le_bytes()).take(8 * 9));
+        record.truncate(DOORWAY_STRIDE);
+
+        let list = self.word(room + ROOM_DOORWAYS)?;
+        let list = if list == 0 {
+            let end = self.data.len();
+            self.grow(end, end, end, &0u32.to_le_bytes())?
+        } else {
+            list
+        };
+        let count = self.word(list)?;
+        let end = list + 4 + count * DOORWAY_STRIDE;
+        let list = self.grow(list, end, end, &record)?;
+        self.put(list, &(count as u32 + 1).to_le_bytes())?;
+        self.point(room + ROOM_DOORWAYS, list)?;
+
+        let (_, first) = self.array(ROOM_VERTICES, ROOM_VERTEX_COUNT)?;
+        let mut vertices = Vec::new();
+        for corner in corners {
+            vertices.extend(corner.iter().flat_map(|value| value.to_le_bytes()));
+            vertices.resize(vertices.len() + VERTEX_STRIDE - VERTEX_COLOR, 0);
+        }
+        self.add_vertices(&vertices, &[0; 12])?;
+        let mut faces = Vec::new();
+        for start in [first, first + 3] {
+            for corner in start..start + 3 {
+                faces.extend(u16::try_from(corner).map_err(|_| "the level has no room for more corners")?.to_le_bytes());
+            }
+            faces.extend([DOORWAY_FACE, 0, 0, 0]);
+            faces.extend(link.to_le_bytes());
+        }
+        self.extend(ROOM_FACES, ROOM_FACE_COUNT, FACE_STRIDE, &faces)
+    }
+
+    /// Put corners after those that are there. `colors` are their colours in
+    /// the spectral realm, for a room that has any.
+    fn add_vertices(&mut self, vertices: &[u8], colors: &[u8]) -> Result<(), String> {
+        let (_, count) = self.array(ROOM_VERTICES, ROOM_VERTEX_COUNT)?;
+        let room = self.word(0)?;
+        let list = self.word(room + ROOM_SPECTRAL_COLORS)?;
+        if list != 0 {
+            let end = list + 2 * count;
+            let place = self.grow(list, end, end, colors)?;
+            self.point(room + ROOM_SPECTRAL_COLORS, place)?;
+        }
+        self.extend(ROOM_VERTICES, ROOM_VERTEX_COUNT, VERTEX_STRIDE, vertices)
     }
 
     /// Where the room's texture records are.
@@ -652,13 +819,7 @@ impl Container {
             let place = self.grow(end - known.len() * MORPH_STRIDE, end, end + MORPH_MARK, &moves)?;
             self.point(room + ROOM_MORPH, place)?;
         }
-        let list = self.word(room + ROOM_SPECTRAL_COLORS)?;
-        if list != 0 {
-            let end = list + 2 * first;
-            let place = self.grow(list, end, end, &colors)?;
-            self.point(room + ROOM_SPECTRAL_COLORS, place)?;
-        }
-        self.extend(ROOM_VERTICES, ROOM_VERTEX_COUNT, VERTEX_STRIDE, &vertices)?;
+        self.add_vertices(&vertices, &colors)?;
         self.extend(ROOM_FACES, ROOM_FACE_COUNT, FACE_STRIDE, &added)
     }
 
@@ -887,7 +1048,7 @@ pub(crate) mod tests {
         let text = "# The start.\n# On the bridge.\nbase e3:city9\nadd raziel 1 -2 3 4\nmove 0 1 2 3\n# Why.\nturn 0 -5\n\
                     remove 2\nlink lair35 1 2 -3\npage 4 5\n\
                     texture 4:0,0,62,62 1400:64,0,126,62\npaint 7 5:0,0,30,30\n\
-                    piece lost:lair1 0,3-5,9 1 -2 3 1024\nerase 7-8\n# To do: more.\n";
+                    piece lost:lair1 0,3-5,9 1 -2 3 1024\nerase 7-8\ndoor lair35 1 2 -3 1 -2 3 1024 640 900\n# To do: more.\n";
         assert_eq!(LevelEdit::parse(text).expect("parses").to_string(), text);
         let loose = LevelEdit::parse("\n  turn   0 7 # beside it\n").expect("parses");
         assert_eq!(loose.to_string(), "# beside it\nturn 0 7\n");
@@ -1042,6 +1203,43 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_door_leads_out_of_the_level() {
+        // It looks to +x: one leaves towards higher x.
+        let text = "door lair3 7 8 -99 1000 50 10 1024 200 300\ndoor lair2 6 5 900 0 -500 10 0 100 300";
+        let unit = with_source(text, &moving().close()).expect("applies");
+        assert_eq!(unit.spectral_color(11), Ok(Some(0)), "a colour for every corner");
+        let bytes = unit.close();
+        let facts = level::unit_facts(&bytes).expect("decodes");
+        assert_eq!(facts.unit.link_table.len(), 2, "lair2 had a link already, lair3 gets one");
+        assert_eq!(facts.triangles.faces.len(), 2, "nothing more to see or to hit");
+        assert_eq!((facts.unit.structure.reloc.zero, facts.unit.structure.reloc.out_of_range), (0, 0));
+
+        let doors = level::unit_world(&bytes).expect("decodes").4;
+        let [first, second] = &doors[..] else { panic!("two doors: {doors:?}") };
+        assert_eq!((first.target.as_str(), first.target_number, first.number, first.target_id), ("lair3", 7, 8, -99));
+        assert_eq!((first.corner, first.faces.len()), ([1000, -50, 10], 2));
+        assert_eq!((second.target.as_str(), second.number, second.corner, second.faces.len()), ("lair2", 5, [-50, -500, 10], 2));
+        for (from, to, out) in [
+            ([990, 0, 50], [1010, 0, 50], true),
+            ([990, 100, 280], [1010, 100, 280], true),
+            ([1010, 0, 50], [990, 0, 50], false),
+            ([990, 200, 50], [1010, 200, 50], false),
+        ] {
+            assert_eq!(first.crossed(from, to), out, "{from:?}");
+        }
+        assert!(second.crossed([0, -490, 20], [0, -510, 20]));
+    }
+
+    #[test]
+    fn a_level_without_links_gets_its_first() {
+        let mut unit = moving();
+        unit.data[LINKS + 4] = 0;
+        assert!(level::link_records_end(&unit.data).is_none());
+        let bytes = with_source("door lair3 7 8 -99 1000 50 10 1024 200 300", &unit.close()).expect("applies").close();
+        assert_eq!(level::unit_world(&bytes).expect("decodes").4[0].faces.len(), 2);
+    }
+
+    #[test]
     fn erased_faces_are_gone_but_counted() {
         let unit = with_source("erase 0", &moving().close()).expect("applies");
         let bytes = unit.close();
@@ -1083,6 +1281,7 @@ pub(crate) mod tests {
             ("erase 5-3", "not a range"),
             ("erase 0-999999999", "not a range"),
             ("erase", "unknown change"),
+            ("door lair35 1 2 3 0 0 0 0 0 9", "wider"),
             ("move 1 0 0 0", "only 1 objects"),
             ("page 7 8", "no face uses that page"),
         ] {
