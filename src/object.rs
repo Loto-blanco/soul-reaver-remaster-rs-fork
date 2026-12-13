@@ -288,6 +288,54 @@ pub fn parse_object(bytes: &[u8]) -> Result<ObjectModel, ObjectError> {
     })
 }
 
+/// A collision sphere of a bone, in the bone's frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sphere {
+    pub bone: usize,
+    /// `8` = the body that gets hit, `9` = what hits.
+    pub id: u8,
+    pub centre: [i32; 3],
+    pub radius: i32,
+}
+
+/// The collision spheres of every bone (`docs/notes/player-combat.md` section 4).
+pub fn spheres(bytes: &[u8]) -> Vec<Sphere> {
+    let mut found = Vec::new();
+    let Some((data, _)) = object_view(bytes) else { return found };
+    let word = |at: usize| read_u32(data, at).map(|word| word as usize);
+    let half = |at: usize| data.get(at..at + 2).map(|half| i32::from(i16::from_le_bytes([half[0], half[1]])));
+    let table = word(0x0C).and_then(word).and_then(|model| word(model + 0x18).zip(word(model + 0x1C)));
+    let Some((bones, start)) = table else { return found };
+    for bone in 0..bones.min(MAX_SPHERE_BONES) {
+        let Some(shapes) = word(start + bone * BONE_STRIDE + 0x14).filter(|&shapes| shapes != 0) else {
+            continue;
+        };
+        let Some((count, list)) = word(shapes + 8).zip(word(shapes + 12)) else { continue };
+        for at in (0..count.min(MAX_BONE_SPHERES)).map(|index| list + index * SPHERE_STRIDE) {
+            let fields = (half(at + 8), half(at + 10), half(at + 12), half(at + 14));
+            if let ((Some(x), Some(y), Some(z), Some(radius)), Some(&id)) = (fields, data.get(at + 4)) {
+                found.push(Sphere { bone, id, centre: [x, y, z], radius });
+            }
+        }
+    }
+    found
+}
+
+/// The spheres of the body in the resting model: `(centre, radius)`.
+pub fn body_spheres(bytes: &[u8]) -> Vec<([i32; 3], i32)> {
+    let Ok(model) = parse_object(bytes) else { return Vec::new() };
+    let place = |sphere: &Sphere| {
+        let bone = bone_rest_position(&model, sphere.bone)?;
+        Some(([0, 1, 2].map(|axis| bone[axis] + sphere.centre[axis]), sphere.radius))
+    };
+    spheres(bytes).iter().filter(|sphere| sphere.id == BODY_SPHERE).filter_map(place).collect()
+}
+
+const BODY_SPHERE: u8 = 8;
+const MAX_SPHERE_BONES: usize = 256;
+const MAX_BONE_SPHERES: usize = 16;
+const SPHERE_STRIDE: usize = 0x14;
+
 /// The object header and data region, without decoding the model arrays.
 /// `None` means the entry is not an object container (levels, textures, ...).
 pub(crate) fn object_view(bytes: &[u8]) -> Option<(&[u8], String)> {

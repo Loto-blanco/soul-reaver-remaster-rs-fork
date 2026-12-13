@@ -16,7 +16,7 @@ The monster record's `+0x38` points to a list of 32-byte attacks.
 |---|---|
 | `+0x00` i16 | distance it is thrown from, scaled by the variant's scale |
 | `+0x02` i16 | height it aims at, above the monster |
-| `+0x04` i16, `+0x06` u8 | passed on with the hit; meaning UNKNOWN |
+| `+0x04` i16, `+0x06` u8 | how far the hit pushes back, and in how many frames |
 | `+0x07` i8 | damage × `0x100`. `0x1000` is one unit, a fifth of a health bar |
 | `+0x08` u8 | the bone whose collision sphere hits |
 | `+0x09`, `+0x0A` | the hit starts at this frame, of this clip of the chain |
@@ -39,9 +39,12 @@ attacks; the soul has none.
 
 | File | Field | Values |
 |---|---|---|
+| `+0x00`, `+0x02`, `+0x04` i16 | stun, weakness and healing (§8) | |
 | `+0x0A` i16 | reach: closer it fights, farther it chases | 1200..2000, 5000 (`walboss`). `0` is replaced at load by the longest attack distance + 200 |
 | `+0x0E` i16 | distance kept behind an ally while low on health | 700, 3000 or 9600 |
+| `+0x10`, `+0x12` i16 | how near Raziel's attack worries it, standing and running | 750, 1000 |
 | `+0x14` i16 | crowded: closer it steps back | 500 |
+| `+0x1C` i8 | health, × `0x100` (§8) | 0..96 |
 | `+0x1D` u8 | attack count | 0..7 |
 | `+0x1E` i8 | projectile record, `-1` = none | |
 | `+0x20` i8[12] | dodge chances (§3) | |
@@ -61,13 +64,13 @@ the enemy is doing. Positive entries combine as independent chances
 |---|---|
 | 0 | is moving |
 | 1 | has its back turned (beyond 90°) |
-| 2 | stopped attacking without hitting |
+| 2 | stopped attacking without hitting it |
 | 3 | is inside the reach |
 | 4 | has stood still for 4.95 s |
 | 5 | attacks while moving, close and facing the monster |
 | 6, 7 | escaped a grab (INFERRED) |
 | 9 | was just missed by this monster |
-| 10 | hit something |
+| 10 | hit it |
 | 11 | attacks, close and facing the monster |
 
 So a `skinner` (close 70, back turned 50) attacks 70% of the seconds Raziel
@@ -164,12 +167,54 @@ the attack bone's sphere can hit: the first body it meets takes the damage and
 closes the window. A window that closes without a hit sets chance entry 9.
 After the chain it returns to state 13.
 
-## 8. In the engine
+## 8. Hits on a monster (CONFIRMED)
+
+A hit takes its damage from the health and sends the monster to a state. It is
+ignored by a dead one, and only one counts per frame.
+
+| Health left | Monster | State |
+|---|---|---|
+| some | all | 8, reeling |
+| none | vampires | 9, stunned |
+| none | humans (model flag `8`) | 16, then 23: dead |
+| none | `sluagh`, `vwraith` | 16, their own version: they flee |
+
+So **bare hands never kill a vampire**. They stun it, and something else has to
+finish it.
+
+- **The blow.** From the front the monster turns to the attacker, plays action 0
+  and is pushed back. From behind it plays action 1 and is pushed ahead. The
+  push covers its distance in its frames, fast at first and at rest at the end.
+- **State 8** ends with the push, then it fights on (13).
+- **State 9** plays action 5 until the stun ends (`+0x00` ms), then action
+  `0x0C` once and fights on.
+- **Healing**: `+0x04` per 1/30 s, up to the start value. It stops for `+0x02`
+  ms after the blow that stunned it. Humans never heal.
+- **States 16 and 23**: the clip of the blow, action `0x24`, and the body
+  disappears 4096 ms after it fell.
+- A hit also tells the monster where the attacker is.
+
+| Monster | Health (variant 0 / others) | Stunned | No healing |
+|---|---|---|---|
+| `skinner` | `0x1E00` / `0x3C00` | 5000 / 4500 ms | 7500 / 7000 ms |
+| `ronin` | `0x1E00` / `0x3C00` | 6000 / 5500 | 8500 / 8000 |
+| `wallcr` | `0x1E00` / `0x3C00` | 3000 / 2500 | 5500 / 5000 |
+| `morlock` | `0x1E00` / `0x3C00` | 2000 / 1500 | 4500 / 4000 |
+| `aluka` | `0x1E00` / `0x3C00` | 4000 / 3500 | 6500 / 6000 |
+| `hunter` | `0x2000` | - | - |
+| `vlgra`, `vlgrc` / `vlgrb` | `0x800` / `0x600` | - | - |
+| `wrshp` | `0x2000` / `0x3000` | - | - |
+
+Raziel's whole standing combo is `0x2F40`: it stuns variant 0, the others need a
+second one.
+
+## 9. In the engine
 
 - `monster_moves`: attacks, combat blocks and clips, read when a model loads.
   The clips come from `OBJECT/<NAME>.SRA` beside the archive; without the file
   the monster has no clip data.
 - `--actor-census` prints them per model.
+- `monster_hurt`: health, the blow and states 8, 9, 16 and 23.
 - `monster_fight`: the clip that moves the body, the chase, the decision and the
   attack.
 - `actors`: a monster is drawn facing where its AI faces, with the clip its
@@ -190,7 +235,12 @@ After the chain it returns to state 13.
 - The room around it is measured when it is needed. The original refreshes one
   of eight directions per frame.
 - Each monster has its own random sequence. The original shares one.
-- Chance entries 2, 5, 6, 7, 10 and 11 stay off: Raziel does not attack yet.
+- Chance entries 6 and 7 stay off: nothing grabs him yet.
+- `sluagh` and `vwraith` are stunned like vampires instead of fleeing.
+- The bodies that Raziel hits are the spheres of the resting model, not of the
+  clip the monster plays.
+- A push has no effect on Raziel yet: he only loses health.
+- A dead human's soul does not come out, and bodies do not burn or break.
 - Projectiles (state 28), grabs (27) and fleeing (19) are not modelled.
 - The way back into an allowed unit is not modelled: it waits.
 - It does not call its allies.
@@ -199,7 +249,7 @@ After the chain it returns to state 13.
 **Measured**, 10 s standing at the start: Raziel is hit in 19 of the game's
 units. In `fill1` a `morlock` hits for 18750 (`0xF00`) about once per second.
 
-## 9. UNKNOWN
+## 10. UNKNOWN
 
-- Attack `+0x04` and `+0x06`; chance entry 8.
+- Chance entry 8.
 - Which grab messages set chance entries 6 and 7.

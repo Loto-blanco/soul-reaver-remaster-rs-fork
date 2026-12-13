@@ -70,11 +70,32 @@ switches the hands on, 2 off.
 | 139 | 31 | 7 | 10 | 18 |
 | 223 | 41 | 7 | 10 | 18 |
 
-## 4. In the engine
+## 4. The spheres
+
+Contact is sphere against sphere. A bone record (24 bytes) may point at `+0x14`
+to its shapes: `+0x08` the sphere count and `+0x0C` the list, 20 bytes each.
+
+| Offset | Meaning |
+|---|---|
+| `+0x04` u8 | `8` = a body that gets hit, `9` = what hits |
+| `+0x08` i16[3] | centre, in the bone's frame |
+| `+0x0E` u16 | radius |
+| `+0x10` u32 | radius squared |
+
+Raziel's hands have a radius of 47, his body two of 108 and 107 on bone 1.
+Monsters have one or two body spheres of 85 to 157; bosses up to 850. The first
+body a hand touches takes the blow, and that attack hits no one else.
+`tools/py/body_spheres.py` prints them all.
+
+## 5. In the engine
 
 - `player_moves` reads the table, and the clips from `OBJECT/RAZIEL.SRA` beside
   the archive. Without that file the attack button does nothing.
-- `engine::player_attack` is the state, `FrameState::tick_swing` moves him.
+- `engine::player_attack` is the state, `FrameState::tick_swing` moves him and
+  `FrameState::strike_monsters` tests the hands, at their place in the clip,
+  against the monsters of his plane.
+- What the blow does: `monster-combat.md` §8. He stops 150 units from a standing
+  monster instead of going through it.
 - The window uses `E`, which is also the button to use things, as in the
   original: it attacks when there is nothing to use. Scripts use `action`.
 - The window shows his jump, fall and glide clips too; until now only `--sra` did.

@@ -4,6 +4,7 @@
 
 use crate::engine::frame::PlayerClip;
 use crate::engine::monster_fight::Play;
+use crate::engine::monster_hurt::Blow;
 use crate::player_moves::{AttackClip, PlayerAttack, PlayerMoves, RUNNING};
 
 /// One attack in progress.
@@ -16,6 +17,8 @@ pub struct Swing {
     queued: bool,
     /// A jump was asked for: it starts when the hands are done.
     pub jump: bool,
+    /// This record has hit something.
+    landed: bool,
 }
 
 /// What one tick of an attack does.
@@ -31,7 +34,7 @@ impl Swing {
     /// Start a combo. `None` without its data.
     pub fn start(moves: &PlayerMoves, combo: usize, serial: u64) -> Option<Self> {
         let play = play(moves, combo, 0, serial)?;
-        Some(Self { combo, step: 0, play, queued: false, jump: false })
+        Some(Self { combo, step: 0, play, queued: false, jump: false, landed: false })
     }
 
     fn record<'a>(&self, moves: &'a PlayerMoves) -> Option<(&'a PlayerAttack, &'a AttackClip)> {
@@ -69,7 +72,7 @@ impl Swing {
         let next = if last { 1 } else { self.step + 1 };
         match play(moves, self.combo, next, self.play.serial() + 1).filter(|_| goes_on) {
             Some(play) => {
-                (self.step, self.play, self.queued) = (next, play, false);
+                (self.step, self.play, self.queued, self.landed) = (next, play, false, false);
                 SwingTick { travel, over: false }
             }
             None => SwingTick { travel, over: true },
@@ -78,6 +81,25 @@ impl Swing {
 
     pub fn serial(&self) -> u64 {
         self.play.serial()
+    }
+
+    /// The spheres of the hands that can hit now, in the model's frame, until
+    /// one lands.
+    pub fn hands(&self, moves: &PlayerMoves) -> Vec<([i32; 3], i32)> {
+        let Some((_, clip)) = self.record(moves).filter(|_| !self.landed) else { return Vec::new() };
+        let time = self.play.time();
+        let open = clip.open_hands(time);
+        (0..2)
+            .filter(|hand| open & 1 << hand != 0)
+            .filter_map(|hand| Some((clip.hand_at(hand, time)?, moves.hand_radius[hand])))
+            .collect()
+    }
+
+    /// What the attack does to the first body it meets. It hits no more.
+    pub fn land(&mut self, moves: &PlayerMoves, from: [i32; 3]) -> Option<Blow> {
+        self.landed = true;
+        let (attack, _) = self.record(moves)?;
+        Some(Blow { from, damage: attack.damage, push_distance: attack.push_distance, push_frames: attack.push_frames })
     }
 
     /// The clip to show.
@@ -109,7 +131,7 @@ pub(crate) mod tests {
     /// two that alternate. The second standing clip lunges 100 ahead.
     pub(crate) fn moves() -> PlayerMoves {
         let attack = |clip, accept, follow| PlayerAttack {
-            clip, blend: 0, leave: 3, follow, accept,
+            clip, blend: 0, leave: 3, follow, accept, push_frames: 10, push_distance: 200, damage: 0x1000,
         };
         let clip = |travel: i32| AttackClip {
             motion: MonsterClip {
@@ -117,6 +139,7 @@ pub(crate) mod tests {
                 root: (0..=10).map(|key| [0, -travel * key / 10, 0]).collect(),
             },
             switches: vec![(100, 1, true), (500, 1, false)],
+            hands: [vec![[0, -200, 300]; 10], vec![[0, 0, 300]; 10]],
         };
         let mut combos = vec![Vec::new(); 11];
         combos[STANDING] = vec![attack(132, 1, 8), attack(133, 2, 8), attack(134, 20, 15)];
@@ -125,6 +148,7 @@ pub(crate) mod tests {
         PlayerMoves {
             combos,
             clips: clips.map(|(index, travel)| (index, clip(travel))).into(),
+            hand_radius: [47; 2],
         }
     }
 
@@ -152,6 +176,20 @@ pub(crate) mod tests {
         assert_eq!(run(STANDING, true, 100), (vec![132, 133, 134], true), "the third accepts no press");
         let (shown, over) = run(RUNNING, true, 60);
         assert_eq!((shown, over), (vec![139, 223], false), "it wraps to the second record");
+    }
+
+    #[test]
+    fn only_the_hand_the_clip_switches_on_hits_and_only_once() {
+        let moves = moves();
+        let mut swing = Swing::start(&moves, STANDING, 1).expect("swing");
+        assert_eq!(swing.hands(&moves), [], "frame 0");
+        for _ in 0..4 {
+            swing.tick(&moves, false, false);
+        }
+        assert_eq!(swing.hands(&moves), [([0, -200, 300], 47)]);
+        let blow = swing.land(&moves, [1, 2, 3]).expect("blow");
+        assert_eq!((blow.from, blow.damage, blow.push_distance), ([1, 2, 3], 0x1000, 200));
+        assert_eq!(swing.hands(&moves), []);
     }
 
     #[test]

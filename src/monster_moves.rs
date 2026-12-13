@@ -45,6 +45,17 @@ pub struct MonsterAttack {
 /// The combat block of a variant (its third pointer).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MonsterCombat {
+    /// `+0x1C`, `0x100` per count: the health, in the units of the damage.
+    pub health: i64,
+    /// `+0x00` and `+0x02`, ms: how long it is stunned without health, and how
+    /// long it does not heal after that blow.
+    pub stun_ms: i16,
+    pub weak_ms: i16,
+    /// `+0x04`: the health it gets back per 1/30 s.
+    pub regain: i16,
+    /// `+0x10` and `+0x12`: how near Raziel's attack has to be to worry it,
+    /// when he stands and when he runs.
+    pub threat: [i16; 2],
     /// `+0x0A`: closer than this it fights, farther it chases. Stored as `0` it
     /// becomes the longest attack distance plus 200.
     pub reach: i16,
@@ -146,6 +157,8 @@ pub struct MonsterMoves {
     pub variants: Vec<VariantMoves>,
     /// Indexed by animation record; `None` without a readable clip.
     pub clips: Vec<Option<MonsterClip>>,
+    /// The spheres that can be hit, where they are in the resting model.
+    pub body: Vec<([i32; 3], i32)>,
 }
 
 fn u32_at(data: &[u8], at: usize) -> Option<usize> {
@@ -216,7 +229,7 @@ impl MonsterMoves {
         let clips = (0..usize::from(*data.get(record + 0x2C)?))
             .map(|index| parse_clip(data.get(list + index * ANIM_STRIDE..)?.get(..ANIM_STRIDE)?, clips?))
             .collect();
-        Some(Self { attacks, variants, clips })
+        Some(Self { attacks, variants, clips, body: object::body_spheres(bytes) })
     }
 
     pub fn clip(&self, anim: usize) -> Option<&MonsterClip> {
@@ -268,6 +281,11 @@ fn parse_combat(data: &[u8], at: usize) -> Option<MonsterCombat> {
     let count = usize::from(*data.get(at + 0x1D)?);
     let attacks = data.get(at + 0x2C..at + 0x2C + count)?;
     Some(MonsterCombat {
+        health: i64::from(*data.get(at + 0x1C)? as i8) << 8,
+        stun_ms: i16_at(data, at)?,
+        weak_ms: i16_at(data, at + 2)?,
+        regain: i16_at(data, at + 4)?,
+        threat: [i16_at(data, at + 0x10)?, i16_at(data, at + 0x12)?],
         reach: i16_at(data, at + 0x0A)?,
         crowded: i16_at(data, at + 0x14)?,
         dodge: signed(data, at + 0x20)?,

@@ -14,9 +14,15 @@ use crate::monster_moves::{MonsterAttack, MonsterClip, MonsterMoves};
 /// chance entry.
 pub const MOVING: u16 = 1 << 0;
 pub const BACK_TURNED: u16 = 1 << 1;
+pub const GAVE_UP: u16 = 1 << 2;
 pub const IN_REACH: u16 = 1 << 3;
 pub const IDLE: u16 = 1 << 4;
+pub const RUNNING_ATTACK: u16 = 1 << 5;
 pub const JUST_MISSED: u16 = 1 << 9;
+pub const HIT_ME: u16 = 1 << 10;
+pub const ATTACK: u16 = 1 << 11;
+/// What a new attack of the player makes it forget (`6` and `7` are grabs).
+const BEFORE_ATTACK: u16 = GAVE_UP | RUNNING_ATTACK | 1 << 6 | 1 << 7;
 /// What every refresh measures again; the rest stays until it is used up.
 const MEASURED: u16 = MOVING | BACK_TURNED | IN_REACH | IDLE;
 /// Standing still this long, in ticks (4950 ms), counts as [`IDLE`].
@@ -146,6 +152,8 @@ pub struct Fight {
     /// The side it last circled to.
     side: usize,
     idle_ticks: u64,
+    /// The player was attacking at the last refresh.
+    threatened: bool,
     seed: u32,
     /// What is left of the last step, in 1/4096 units.
     carry: [i64; 2],
@@ -181,6 +189,31 @@ impl Fight {
             doing |= if holds { bit } else { 0 };
         }
         self.doing = doing;
+    }
+
+    /// The sense refresh of the player's attacks: one starts close by and
+    /// aimed at it, or ends. `seen` is whether it sees him.
+    pub fn watch_attack(&mut self, position: [i32; 3], prey: &Prey, distance: i64, threat: [i16; 2], seen: bool) {
+        if prey.attacking == self.threatened {
+            return;
+        }
+        self.threatened = prey.attacking;
+        if prey.attacking {
+            self.doing &= !BEFORE_ATTACK;
+            let off = (perception::facing_toward(prey.position, position) + 0x200 - prey.facing) & 0xfff;
+            if distance < i64::from(threat[usize::from(prey.moving)]) && off < 0x800 {
+                self.doing |= ATTACK | if prey.moving { RUNNING_ATTACK } else { 0 };
+            }
+        } else {
+            self.doing &= !(ATTACK | RUNNING_ATTACK);
+            if seen && self.doing & HIT_ME == 0 {
+                self.doing |= GAVE_UP;
+            }
+        }
+    }
+
+    pub(super) fn was_hit(&mut self) {
+        self.doing |= HIT_ME;
     }
 }
 
@@ -225,6 +258,17 @@ impl MonsterBrain {
         self.setup.moves.clone()
     }
 
+    /// Start the clip of an action. `false` without one.
+    pub(super) fn play_action(&mut self, number: usize, looping: bool) -> bool {
+        self.play(self.action(number), looping)
+    }
+
+    /// How near the player's attacks worry it, standing and running.
+    pub(super) fn threat(&self) -> [i16; 2] {
+        let variant = self.setup.moves.as_ref().and_then(|moves| moves.variants.get(self.setup.variant_index));
+        variant.and_then(|variant| variant.combat.as_ref()).map_or([0; 2], |combat| combat.threat)
+    }
+
     /// The combat reach, or `0` without a combat block.
     pub fn reach(&self) -> i64 {
         let moves = self.setup.moves.as_ref();
@@ -233,7 +277,7 @@ impl MonsterBrain {
     }
 
     /// The animation record of an action.
-    fn action(&self, number: usize) -> Option<usize> {
+    pub(super) fn action(&self, number: usize) -> Option<usize> {
         let variant = self.setup.moves.as_ref()?.variants.get(self.setup.variant_index)?;
         usize::try_from(*variant.enums.get(number)?).ok()
     }
@@ -541,7 +585,7 @@ enum Verdict {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::engine::monster::MonsterSetup;
     use crate::monster_data::{MonsterAttributes, tests::synthetic_monster};
@@ -549,7 +593,7 @@ mod tests {
 
     /// A monster with reach 1500 and one attack from 400. Every action is a
     /// clip that moves 40 units ahead, or back for the step back.
-    fn fighter(behaviour: u8) -> MonsterBrain {
+    pub(crate) fn fighter(behaviour: u8) -> MonsterBrain {
         let bytes = synthetic_monster(0, &[(640, 240, behaviour, behaviour, false)]);
         let attributes = MonsterAttributes::parse(&bytes).expect("monster");
         let mut moves = MonsterMoves::parse(&bytes, None).expect("moves");
@@ -590,7 +634,7 @@ mod tests {
     fn prey(y: i32) -> Prey {
         let sight_point = [0, y, 317];
         // It looks along +y, at the monster.
-        Prey { position: [0, y, 0], sight_point, silent: false, moving: false, facing: 0x800 }
+        Prey { position: [0, y, 0], sight_point, silent: false, moving: false, attacking: false, facing: 0x800 }
     }
 
     /// Run `ticks` and return the damage dealt.
@@ -663,6 +707,21 @@ mod tests {
         assert_eq!(chance(IN_REACH | BACK_TURNED, &table), 85);
         assert_eq!(chance(IN_REACH | MOVING, &table), 49);
         assert_eq!(chance(0, &table), 0);
+    }
+
+    #[test]
+    fn it_notices_attacks_that_start_near_and_end_without_a_hit() {
+        let mut fight = Fight::new(0);
+        let attacking = Prey { attacking: true, ..prey(-400) };
+        fight.watch_attack([0; 3], &attacking, 800, [750, 1000], true);
+        assert_eq!(fight.doing, 0, "too far for a standing attack");
+        fight.watch_attack([0; 3], &prey(-400), 800, [750, 1000], true);
+        assert_eq!(fight.doing, GAVE_UP);
+        fight.watch_attack([0; 3], &Prey { moving: true, ..attacking }, 800, [750, 1000], true);
+        assert_eq!(fight.doing, ATTACK | RUNNING_ATTACK, "a new one forgets the last");
+        fight.was_hit();
+        fight.watch_attack([0; 3], &prey(-400), 400, [750, 1000], true);
+        assert_eq!(fight.doing, HIT_ME, "this one did hit");
     }
 
     #[test]

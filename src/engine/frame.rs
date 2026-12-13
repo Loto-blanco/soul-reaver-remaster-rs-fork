@@ -405,6 +405,8 @@ impl std::error::Error for FrameError {}
 /// A monster never gets closer to the player than this by its own step. The
 /// original keeps the bodies apart with their collision spheres.
 const MONSTER_BODY_GAP: i64 = 150;
+/// Farther apart in height than this, bodies pass each other.
+const MONSTER_BODY_HEIGHT: i32 = 400;
 /// The height change a monster's step follows.
 const MONSTER_STEP_HEIGHT: i32 = 128;
 
@@ -464,6 +466,7 @@ pub struct FrameState {
     player_moves: Arc<PlayerMoves>,
     player_swing: Option<Swing>,
     player_swings: u64,
+    player_hits: u64,
     player_carry: [i64; 2],
     /// The last non-zero move input `[right, forward]`.
     player_heading: [i32; 2],
@@ -549,6 +552,7 @@ impl FrameState {
             player_moves: Arc::default(),
             player_swing: None,
             player_swings: 0,
+            player_hits: 0,
             player_carry: [0; 2],
             player_heading: [0, 1],
             player_facing: None,
@@ -1176,9 +1180,11 @@ impl FrameState {
             sight_point: [0, 1, 2].map(|axis| position[axis] + self.player_sight_point[axis]),
             silent: self.player_crouching || still,
             moving: self.player_moving,
+            attacking: self.player_swing.is_some(),
             // Raziel's angle 0 looks along +x, a monster's along -y.
             facing: self.player_facing.unwrap_or(0) + 0x400,
         };
+        self.strike_monsters();
         let spectral = self.realm.player_plane() == crate::engine::realm::Plane::Spectral;
         let zone = self.world.level.unit_id;
         let awake: Vec<LiveId> = self
@@ -1207,7 +1213,70 @@ impl FrameState {
             if let Some(damage) = act.damage {
                 self.player_health.hit(damage);
             }
+            if brain.gone() {
+                self.despawn_queue.push(*id);
+            }
         }
+    }
+
+    /// Whether a step of the player runs into the body of a standing monster.
+    fn body_in_the_way(&self, from: [i32; 3], to: [i32; 3]) -> bool {
+        self.monsters.iter().any(|(id, brain)| {
+            let Ok(object) = self.live.get(*id) else { return false };
+            let gap = |point: [i32; 3]| perception::relative(object.position, 0, point).0;
+            let level = (object.position[UP] - from[UP]).abs() < MONSTER_BODY_HEIGHT;
+            let solid = brain.setup.moves.as_ref().is_some_and(|moves| !moves.body.is_empty());
+            level && solid && self.awake(brain) && !brain.defeated() && gap(to) < MONSTER_BODY_GAP && gap(to) < gap(from)
+        })
+    }
+
+    /// Whether a monster shares the player's plane.
+    fn awake(&self, brain: &MonsterBrain) -> bool {
+        let spectral = self.realm.player_plane() == crate::engine::realm::Plane::Spectral;
+        brain.setup.spectral == spectral
+    }
+
+    /// The hands of Raziel's attack against the bodies of the monsters: the
+    /// first one touched takes the blow (`docs/notes/player-combat.md`).
+    fn strike_monsters(&mut self) {
+        let Some((swing, position)) = self.player_swing.as_ref().zip(self.player_position()) else {
+            return;
+        };
+        // The model looks along -y, Raziel's angle 0 along +x.
+        let facing = self.player_facing.unwrap_or(1024) + 0x400;
+        let hands: Vec<_> = swing
+            .hands(&self.player_moves)
+            .into_iter()
+            .map(|(at, radius)| (perception::body_point(position, at, facing), radius))
+            .collect();
+        if hands.is_empty() {
+            return;
+        }
+        let touched = self.monsters.iter().find_map(|(id, brain)| {
+            if !self.awake(brain) || brain.defeated() {
+                return None;
+            }
+            let at = self.live.get(*id).ok()?.position;
+            let moves = brain.setup.moves.as_ref()?;
+            let hit = moves.body.iter().any(|&(centre, radius)| {
+                let centre = perception::body_point(at, centre, brain.facing());
+                hands.iter().any(|&(hand, reach)| {
+                    let gap: i64 = (0..3).map(|axis| i64::from(hand[axis] - centre[axis]).pow(2)).sum();
+                    gap <= i64::from(reach + radius).pow(2)
+                })
+            });
+            hit.then_some((*id, at))
+        });
+        let moves = Arc::clone(&self.player_moves);
+        let Some(((id, at), swing)) = touched.zip(self.player_swing.as_mut()) else { return };
+        if let (Some(blow), Some(brain)) = (swing.land(&moves, position), self.monsters.get_mut(&id)) {
+            self.player_hits += u64::from(brain.take_blow(at, blow));
+        }
+    }
+
+    /// Blows of Raziel that landed.
+    pub fn player_hits(&self) -> u64 {
+        self.player_hits
     }
 
     /// The live monsters' AI states, in id order.
@@ -1692,16 +1761,22 @@ impl FrameState {
                 .interaction
                 .combined()
                 .unwrap_or(&self.world.collision);
+            let before = self.live.get(player).map_or([0; 3], |object| object.position);
+            let mut after = collision.sweep(before, delta, PLAYER_RADIUS_UNITS);
+            if self.body_in_the_way(before, after) {
+                after = before;
+            }
             if let Ok(object) = self.live.get_mut(player) {
-                let before = object.position;
-                object.position = collision.sweep(object.position, delta, PLAYER_RADIUS_UNITS);
+                object.position = after;
                 horizontal_delta = Some([
                     object.position[HORIZONTAL_A] - before[HORIZONTAL_A],
                     object.position[HORIZONTAL_B] - before[HORIZONTAL_B],
                 ]);
             }
         }
-        self.player_moving = matches!(horizontal_delta, Some([dx, dy]) if dx != 0 || dy != 0);
+        // A lunge is not a walk: the legs and the monsters tell them apart.
+        self.player_moving = swung.is_none()
+            && matches!(horizontal_delta, Some([dx, dy]) if dx != 0 || dy != 0);
         if matches!(self.player_jump, None | Some(PlayerJump::Glide { .. })) {
             // On the ground and gliding the model faces Raziel's facing angle.
             if let Some(facing) = self.player_facing {
@@ -3266,6 +3341,34 @@ mod tests {
         assert_eq!(frame.player_swings(), 3);
         // The second clip lunges 100 ahead: along +y, where he starts looking.
         assert!(matches!(frame.player_position(), Some([0, 60..=100, _])), "{:?}", frame.player_position());
+    }
+
+    /// Raziel attacks a monster that stands `y` ahead of him for `ticks`.
+    fn fight(y: i32, spectral: bool, ticks: u64) -> FrameState {
+        let mut frame = attack_run(None, 1000, 2).1;
+        let mut brain = crate::engine::monster_hurt::tests::wounded(0x42);
+        brain.setup.spectral = spectral;
+        let mut object = frame.live.get(frame.player.expect("player")).expect("live").clone();
+        (object.name, object.position) = ("skinner".to_string(), [0, y, 0]);
+        let id = frame.live.spawn(object);
+        frame.monsters.insert(id, brain);
+        frame.queue_input(InputEvent::press(InputButton::Action));
+        for index in 2..2 + ticks {
+            tick(&mut frame, index);
+        }
+        frame
+    }
+
+    #[test]
+    fn his_hand_hurts_the_monster_it_touches() {
+        let hurt = |frame: &FrameState| frame.monsters().next().map(|(_, brain)| (brain.state(), brain.health()));
+        let frame = fight(300, false, 6);
+        assert_eq!(frame.player_hits(), 1, "his hand is 200 ahead");
+        // It has been healing 25 per tick since.
+        assert!(matches!(hurt(&frame), Some((8, 0x1000..0x1100))), "{:?}", hurt(&frame));
+        assert_eq!(fight(300, false, 14).player_hits(), 1, "one blow per attack");
+        assert_eq!(fight(380, false, 14).player_hits(), 0, "two radii of 47 and 100 do not reach");
+        assert_eq!(fight(300, true, 14).player_hits(), 0, "the other plane");
     }
 
     #[test]
