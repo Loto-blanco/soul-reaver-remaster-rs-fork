@@ -96,6 +96,7 @@ comment.
 | `turn <object> <facing>` | 4096 units per turn |
 | `remove <object>` | take an object away; the ones after it count one less in the lines that follow |
 | `link <unit> <number> <own> <id>` | one more link: the partner's connection number, this end's, and the partner's unit id (`level-format.md` §7) |
+| `door <unit> <number> <own> <id> <x> <y> <z> <facing> <width> <height>` | a way through to another level, with its link. The first four words are those of `link`. The point is the middle of the threshold, and the door faces out of this level |
 | `texture <from> <to>` | every face that shows one texture shows another, from any of the sets |
 | `paint <face> <texture>` | one face shows another texture; faces count from 0, as they are stored |
 | `piece <unit> <faces> <x> <y> <z> <facing>` | copy faces of a level, a wall or a whole corridor, with their textures and colours. The middle of their underside goes to the point. `lost:` and `e3:` pick the set |
@@ -112,13 +113,17 @@ faces get the numbers after those that are there, so later lines can paint or
 erase them. When both levels change in the spectral realm the piece does too; in
 a level with one realm it keeps its material shape.
 
+**Doors** come in pairs, one line in each level. Each names the other's own
+number, both have the same size, and they face opposite ways, because the two
+levels are not turned when the player goes through. A door without its other half
+stays shut. It does not open the wall: `erase` does.
+
 The changes are applied in memory. The result is a whole unit in the original
 format: when an array grows it moves to the end of the data, and the relocation
 directory follows it. A change that does not fit is an error, never skipped.
 
 **Limits for now:** an added object has no parameters, type or archetype, so it
-suits the player's start and scenery, not a monster that needs settings. A unit
-without any link cannot get its first one. Pieces are not in the original
+suits the player's start and scenery, not a monster that needs settings. Pieces are not in the original
 game's BSP tree, which this engine does not use: an edited unit is for this
 engine only.
 
@@ -185,9 +190,8 @@ those units with `--unit` or `--warp-to`.
 
 ## 8. Next steps
 
-1. Doorways for added links: a `link` line adds the record, but a way through also
-   needs a doorway and trigger faces (`docs/notes/unit-doorways.md`).
+1. Doors for the three links that the Original experience adds (§7).
 2. Joining Turel's fortress, Kain's Retreat and the forges.
 3. Settings for added monsters.
-4. In the window: links and the checker.
+4. In the window: doors and the checker.
 5. The Plus experience.
