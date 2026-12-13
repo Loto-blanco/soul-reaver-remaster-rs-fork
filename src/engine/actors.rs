@@ -17,6 +17,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::engine::class::RenderClass;
 use crate::engine::frame::{FrameState, PlayerClip};
@@ -861,7 +862,7 @@ pub struct ActorAnimation {
     id: LiveId,
     name: String,
     sra_file: String,
-    animation: SraAnimation,
+    animation: Arc<SraAnimation>,
     labels: ClipLabels,
     selector: ClipSelector,
     last_position: [i32; 3],
@@ -967,9 +968,10 @@ impl ActorAnimation {
         id: LiveId,
         name: String,
         sra_file: String,
-        animation: SraAnimation,
+        animation: impl Into<Arc<SraAnimation>>,
         labels: ClipLabels,
     ) -> Self {
+        let animation = animation.into();
         let labels = labels.validated(animation.clip_count());
         let landing_ticks = labels.landing_window(&animation);
         Self {
@@ -1289,6 +1291,24 @@ impl ActorAnimation {
     }
 }
 
+/// Where the animations of the actors come from: the clip files of a folder and
+/// the merged label stores.
+#[derive(Debug, Clone)]
+pub struct ActorSources {
+    directory: SraDirectory,
+    store: LabelStore,
+}
+
+impl ActorSources {
+    pub fn read(sra_dir: &Path, labels_stores: &[PathBuf]) -> Result<Self, String> {
+        let directory = SraDirectory::load(sra_dir)?;
+        let store = labels_stores.iter().try_fold(LabelStore::default(), |store, path| {
+            Ok::<LabelStore, String>(LabelStore::merge(store, LabelStore::load(path)?))
+        })?;
+        Ok(Self { directory, store })
+    }
+}
+
 /// Every live actor's presentation animation, plus the unresolved names.
 #[derive(Debug, Clone, Default)]
 pub struct ActorAnimations {
@@ -1315,13 +1335,16 @@ impl ActorAnimations {
         let Some(sra_dir) = sra_dir else {
             return Ok(Self::default());
         };
-        let directory = SraDirectory::load(sra_dir)?;
-        let store = labels_stores
-            .iter()
-            .try_fold(LabelStore::default(), |store, path| {
-                let loaded = LabelStore::load(path)?;
-                Ok::<LabelStore, String>(LabelStore::merge(store, loaded))
-            })?;
+        Self::load_from(frame, assets, &ActorSources::read(sra_dir, labels_stores)?, exclude)
+    }
+
+    /// [`Self::load`] with the folder and the stores already read.
+    pub fn load_from(
+        frame: &FrameState,
+        assets: &mut SceneAssets,
+        ActorSources { directory, store }: &ActorSources,
+        exclude: Option<LiveId>,
+    ) -> Result<Self, String> {
         let mut resolved = Vec::new();
         let mut unresolved = Vec::new();
         for (id, object) in frame.live().iter() {
@@ -1358,14 +1381,7 @@ impl ActorAnimations {
             // cannot play a clip either. It is reported as unresolved (rest),
             // not as a hard failure: one unreadable body must not stop the
             // window, and a wrong slot count is a reason to stay at rest.
-            let Ok(bytes) = std::fs::read(path) else {
-                unresolved.push(UnresolvedActor {
-                    id,
-                    name: object.name.clone(),
-                });
-                continue;
-            };
-            let Ok(animation) = SraAnimation::load_beside(path, bytes, slots) else {
+            let Some(animation) = assets.clips(path, slots) else {
                 unresolved.push(UnresolvedActor {
                     id,
                     name: object.name.clone(),
@@ -1419,6 +1435,15 @@ impl ActorAnimations {
     pub fn keep_only(&mut self, id: Option<LiveId>) {
         self.resolved.retain(|actor| Some(actor.id) == id);
         self.unresolved.clear();
+    }
+
+    /// Move the player's animation, as it plays, to the set of another unit,
+    /// where he has another id.
+    pub fn move_player(&mut self, from: Option<LiveId>, to: &mut Self, id: Option<LiveId>) {
+        let Some((index, id)) = self.resolved.iter().position(|actor| Some(actor.id) == from).zip(id) else {
+            return;
+        };
+        to.resolved.push(ActorAnimation { id, ..self.resolved.swap_remove(index) });
     }
 
     /// Go on with the actors of `before` that are still in this set, so their

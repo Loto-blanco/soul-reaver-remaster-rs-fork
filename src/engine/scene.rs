@@ -13,13 +13,14 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::engine::class::RenderClass;
 use crate::engine::collision::CollisionMesh;
 use crate::engine::interaction;
 use crate::engine::live::{LiveArena, LiveId};
-use crate::engine::next_rooms::{NextRooms, ScreenPart, Sight};
+use crate::engine::next_rooms::{NextRooms, ScreenPart};
 use crate::engine::realm::{self, Realm};
 use crate::engine::world::World;
 use crate::level::{self, LevelError};
@@ -27,6 +28,7 @@ use crate::engine::world::LevelData;
 use crate::object::{self, ModelResolver, ObjectError};
 use crate::object_texture::{self, PageBank};
 use crate::render;
+use crate::sra::SraAnimation;
 use crate::textures::TexturesError;
 
 /// Stable identity of one mesh inside a [`RenderScene`].
@@ -285,6 +287,16 @@ pub struct ActorPose {
     pub events: Vec<crate::sra::AnimEvent>,
 }
 
+/// A unit seen through a doorway: where it lies, the part of the screen it
+/// shows in and its objects.
+pub struct Beside<'a> {
+    pub name: &'a str,
+    pub shift: [i32; 3],
+    pub part: ScreenPart,
+    pub live: &'a LiveArena,
+    pub poses: &'a [ActorPose],
+}
+
 /// Static scene assets plus the memoized object-model cache.
 ///
 /// The cache is memoization only: it never changes the scene produced by the
@@ -298,8 +310,8 @@ pub struct SceneAssets {
     /// Morph weight the room positions were last evaluated at (`None` = never).
     realm_weight: Option<i32>,
     background: [u8; 3],
-    next: NextRooms,
-    sight: Sight,
+    /// Clip files already read, by path. One that does not decode is `None`.
+    clips: BTreeMap<PathBuf, Option<Arc<SraAnimation>>>,
 }
 
 impl SceneAssets {
@@ -340,8 +352,7 @@ impl SceneAssets {
                 cache: BTreeMap::new(),
                 realm_weight: None,
                 background: [0; 3],
-                next: NextRooms::default(),
-                sight: Sight::default(),
+                clips: BTreeMap::new(),
             },
             bank,
         ))
@@ -390,17 +401,15 @@ impl SceneAssets {
         let morph = &world.morph;
         self.background = realm.back_color(morph.back_color, morph.spectral_back_color);
         morph_room(&mut self.level, &mut self.realm_weight, world, realm);
-        self.next.apply_realm(realm);
     }
 
-    /// Load the rooms behind `world`'s doorways, to draw them through.
-    pub fn load_next_rooms(&mut self, path: &Path, world: &World) {
-        self.next = NextRooms::load(path, world, std::mem::take(&mut self.next));
-    }
-
-    /// Choose the doorways the next scenes are looked through.
-    pub fn set_sight(&mut self, sight: Sight) {
-        self.sight = sight;
+    /// The clips of one `.SRA` file for a model with `slots` bones, read once.
+    pub fn clips(&mut self, path: &Path, slots: usize) -> Option<Arc<SraAnimation>> {
+        let read = || {
+            let bytes = std::fs::read(path).ok()?;
+            SraAnimation::load_beside(path, bytes, slots).ok().map(Arc::new)
+        };
+        self.clips.entry(path.to_path_buf()).or_insert_with(read).clone()
     }
 
     /// Bone count of `name`'s archived model, when it resolves.
@@ -533,6 +542,18 @@ impl SceneAssets {
         camera: CameraView,
         poses: &[ActorPose],
     ) -> RenderScene {
+        self.build_region(live, camera, poses, &NextRooms::default(), &[])
+    }
+
+    /// [`SceneAssets::build_with_poses`] plus the units seen through doorways.
+    pub fn build_region(
+        &mut self,
+        live: &LiveArena,
+        camera: CameraView,
+        poses: &[ActorPose],
+        rooms: &NextRooms,
+        beside: &[Beside],
+    ) -> RenderScene {
         let mut material_pages: Vec<Option<u16>> = vec![None];
         let mut page_indices: BTreeMap<u16, u16> = BTreeMap::new();
         let mut meshes = vec![remap_mesh(
@@ -547,58 +568,51 @@ impl SceneAssets {
             class: RenderClass::Unclassified.code(),
             part: None,
         }];
-        for (room, world, part) in self.next.seen(&camera.mvp, &self.transform, self.sight) {
+        for unit in beside {
+            let Some(look) = rooms.get(unit.name) else { continue };
             let mesh = MeshHandle(meshes.len() as u32);
-            meshes.push(remap_mesh(&self.next.room(room).mesh, &mut material_pages, &mut page_indices));
+            meshes.push(remap_mesh(&look.mesh, &mut material_pages, &mut page_indices));
             let class = RenderClass::Unclassified.code();
-            items.push(DrawItem { mesh, world, visible: true, class, part: Some(part) });
+            items.push(DrawItem { mesh, world: unit.shift, visible: true, class, part: Some(unit.part) });
         }
 
-        let posed_by_id: HashMap<LiveId, &ActorPose> =
-            poses.iter().map(|pose| (pose.actor, pose)).collect();
         let mut handles: BTreeMap<String, MeshHandle> = BTreeMap::new();
-        for (id, object) in live.iter() {
-            let posed = posed_by_id.get(&id).and_then(|pose| {
-                self.posed_mesh(
-                    &object.name,
-                    pose.yaw_binary,
-                    pose.animation.as_deref(),
-                )
-            });
-            if let Some(mesh) = posed {
-                let handle = MeshHandle(meshes.len() as u32);
-                meshes.push(remap_mesh(&mesh, &mut material_pages, &mut page_indices));
+        let here = (live, poses, [0; 3], None);
+        let around = beside.iter().map(|unit| (unit.live, unit.poses, unit.shift, Some(unit.part)));
+        for (live, poses, shift, part) in std::iter::once(here).chain(around) {
+            let posed_by_id: HashMap<LiveId, &ActorPose> =
+                poses.iter().map(|pose| (pose.actor, pose)).collect();
+            for (id, object) in live.iter() {
+                // What is too far away in another unit costs nothing.
+                if part.is_some() && !object.visible {
+                    continue;
+                }
+                let posed = posed_by_id.get(&id).and_then(|pose| {
+                    self.posed_mesh(&object.name, pose.yaw_binary, pose.animation.as_deref())
+                });
+                let known = if posed.is_none() { handles.get(&object.name).copied() } else { None };
+                let handle = known.unwrap_or_else(|| {
+                    let handle = MeshHandle(meshes.len() as u32);
+                    let data = match &posed {
+                        Some(mesh) => remap_mesh(mesh, &mut material_pages, &mut page_indices),
+                        None => {
+                            handles.insert(object.name.clone(), handle);
+                            self.object_mesh(&object.name)
+                                .map(|mesh| remap_mesh(&mesh, &mut material_pages, &mut page_indices))
+                                .unwrap_or_default()
+                        }
+                    };
+                    meshes.push(data);
+                    handle
+                });
                 items.push(DrawItem {
                     mesh: handle,
-                    world: object.position,
+                    world: [0, 1, 2].map(|axis| object.position[axis] + shift[axis]),
                     visible: object.visible,
                     class: object.class.code(),
-                    part: None,
+                    part,
                 });
-                continue;
             }
-            let handle = match handles.get(&object.name) {
-                Some(handle) => *handle,
-                None => {
-                    let data = match self.object_mesh(&object.name) {
-                        Some(mesh) => {
-                            remap_mesh(&mesh, &mut material_pages, &mut page_indices)
-                        }
-                        None => MeshData::default(),
-                    };
-                    let handle = MeshHandle(meshes.len() as u32);
-                    meshes.push(data);
-                    handles.insert(object.name.clone(), handle);
-                    handle
-                }
-            };
-            items.push(DrawItem {
-                mesh: handle,
-                world: object.position,
-                visible: object.visible,
-                class: object.class.code(),
-                part: None,
-            });
         }
 
         RenderScene {
@@ -650,8 +664,7 @@ impl SceneAssets {
             cache,
             realm_weight: None,
             background: [0; 3],
-            next: NextRooms::default(),
-            sight: Sight::default(),
+            clips: BTreeMap::new(),
         }
     }
 }

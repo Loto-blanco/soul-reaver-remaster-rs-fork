@@ -293,6 +293,13 @@ impl InteractionLayer {
         self.log.clear();
     }
 
+    /// Keep what belongs to the run, not to the unit, when two units trade
+    /// their layers: the schedule and the log.
+    pub fn trade_run(&mut self, other: &mut Self) {
+        std::mem::swap(&mut self.schedule, &mut other.schedule);
+        std::mem::swap(&mut self.log, &mut other.log);
+    }
+
     pub fn is_open(&self, id: LiveId) -> bool {
         self.open.get(&id).copied().unwrap_or(false)
     }

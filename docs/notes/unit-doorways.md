@@ -59,15 +59,30 @@ moving: nothing is reset.
 ## 4. This engine
 
 - `engine/doorway.rs` reads the doorways and tests the step;
-  `FrameState::take_crossing` reports one, and `play::walk_through` loads the
-  next unit and shifts the player by the twin corners.
+  `FrameState::take_crossing` reports one, and `Region::cross` makes the two
+  units trade places and shifts the player by the twin corners.
 - Speed, jump, facing, held buttons, camera and Raziel's clip go on.
 - Both the window and `--headless --input-script` follow doorways. The console
   line is `warp from=under1 to=under2 player=... reason=walk`.
 - A doorway whose unit or twin is missing is shut: the player stays on this side
   and the console says `doorway to=... closed`.
-- The name index of the archive is kept in memory, so a change takes about a
-  hundredth of a second instead of 0.4 s.
+- The name index of the archive is kept in memory, so loading a unit takes about
+  a hundredth of a second instead of 0.4 s.
+
+### The units around
+
+`engine/region.rs` keeps every unit up to two doorways away loaded and running,
+each with its own monsters, doors and collision. `--headless` loads those one
+doorway away.
+
+- They take the realm from the player's unit and morph with it.
+- Their monsters notice Raziel through the doorway, and hits go both ways.
+- A unit is kept for the whole session once it was loaded. When Raziel comes
+  back, its monsters, their wounds and its doors are as he left them. The
+  original keeps less: it reloads a unit that is far away and remembers only
+  some objects. Saving this to disk is not implemented.
+- The window loads one unit per frame, the nearest first.
+- `region units=4 near=city3,city5,city7` is the headless line.
 
 ### Shafts
 
@@ -77,18 +92,20 @@ gravity as in any fall. Rising in one is not implemented.
 
 ### Seeing the next unit
 
-`engine/next_rooms.rs` loads the rooms behind the doorways and draws each one
-only inside the screen rectangle of its opening, as the original does, and only
-when the camera sees the opening from inside. When the follow camera has stayed
+`engine/next_rooms.rs` draws each of those units with its objects only inside the
+screen rectangle of its opening, as the original does, and only when the camera
+sees the opening from inside. Behind a second doorway it is the part that both
+openings leave. When the follow camera has stayed
 behind a doorway the player came through, the room it stands in is drawn whole.
 The orbit camera shows the unit alone.
 
 Differences from the original:
 
-- The next rooms show no objects, and the unit behind them is not drawn.
 - Bone 1 is taken at its rest height, not from the animated pose.
 - The corners of one doorway give the shift, not the average over several.
-- Monsters do not cross, and the unit left behind forgets its state.
+- Monsters do not cross: they stop at the threshold.
+- An object in the doorway is cut at its edge while the player is on the other
+  side.
 
 ## 5. Exits that lost their link
 

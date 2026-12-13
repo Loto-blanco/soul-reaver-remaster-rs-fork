@@ -84,8 +84,8 @@ The trigger of the **warp gates**. The evidence so far:
 
 ## Limits
 
-- The swap replaces the whole loaded unit. There is no streaming of neighbouring
-  rooms; `--group` still loads a family eagerly.
+- The swap forgets the units around the old one; those of the new one load as in
+  `unit-doorways.md`. `--group` still loads a family eagerly.
 - A swap does not carry sub-unit state (a door left open, an item taken); the
   target unit is rebuilt from its placed records.
 - `--warp-cycle` is windowed only: it exists to browse, not to script.

@@ -153,6 +153,7 @@ use crate::engine::interaction::{
 };
 use crate::engine::live::{LiveArena, LiveId, LiveObject};
 use crate::engine::monster::{GROUND_PROBE_DEPTH, MonsterBrain, MonsterSetup};
+use crate::engine::monster_hurt::Blow;
 use crate::engine::perception::{self, Prey, SenseTurns};
 use crate::engine::player_attack::Swing;
 use crate::engine::player_health::HealthEvent;
@@ -522,6 +523,10 @@ pub struct FrameState {
     realm: Realm,
     /// Raziel's health, which gates and forces the realm shift.
     player_health: crate::engine::player_health::Health,
+    /// The player as the monsters of this unit see him from the next one
+    /// (`engine::region`), and the damage they did to him.
+    guest: Option<Prey>,
+    guest_damage: i64,
 }
 
 impl FrameState {
@@ -531,6 +536,13 @@ impl FrameState {
     /// like the original player spawn path. When the unit has no `raziel`
     /// record the state stays playerless instead of panicking.
     pub fn new(world: World) -> Self {
+        let mut state = Self::without_player(world);
+        state.bind_player();
+        state
+    }
+
+    /// The state of a unit that the player is not in.
+    pub fn without_player(world: World) -> Self {
         let player_health = crate::engine::player_health::Health::for_unit(
             &world.level.name,
             crate::engine::realm::Plane::Material,
@@ -581,12 +593,13 @@ impl FrameState {
             crossing: None,
             realm: Realm::default(),
             player_health,
+            guest: None,
+            guest_damage: 0,
         };
         if Realm::is_underworld_unit(&state.world.level.name) {
             state.realm = Realm::settled_spectral();
             state.apply_realm_geometry();
         }
-        state.bind_player();
         state
     }
 
@@ -694,11 +707,68 @@ impl FrameState {
         self.player_yaw_binary = None;
     }
 
-    /// Walk into the unit behind a doorway: the player keeps moving, facing and
-    /// holding the same buttons, and only the coordinates shift.
-    pub fn walk_into_unit(&mut self, world: World, shift: [i32; 3]) {
-        let position = self.player_position().unwrap_or([0; 3]);
-        self.replace_unit(world, std::array::from_fn(|axis| position[axis] + shift[axis]));
+    /// Walk into the unit behind a doorway. The player keeps moving, facing and
+    /// holding the same buttons, and only the coordinates shift. `next` becomes
+    /// the unit he left, as he left it.
+    pub fn walk_into_unit(&mut self, next: &mut Self, shift: [i32; 3]) {
+        let player = self.player.take().and_then(|id| self.live.despawn(id).ok());
+        std::mem::swap(&mut self.world, &mut next.world);
+        std::mem::swap(&mut self.live, &mut next.live);
+        std::mem::swap(&mut self.tracker, &mut next.tracker);
+        std::mem::swap(&mut self.events, &mut next.events);
+        std::mem::swap(&mut self.patrols, &mut next.patrols);
+        std::mem::swap(&mut self.anchors, &mut next.anchors);
+        std::mem::swap(&mut self.monsters, &mut next.monsters);
+        std::mem::swap(&mut self.sense_turns, &mut next.sense_turns);
+        std::mem::swap(&mut self.sense_turn, &mut next.sense_turn);
+        std::mem::swap(&mut self.interaction, &mut next.interaction);
+        self.interaction.trade_run(&mut next.interaction);
+        std::mem::swap(&mut self.spawn_queue, &mut next.spawn_queue);
+        std::mem::swap(&mut self.despawn_queue, &mut next.despawn_queue);
+        let was = std::mem::replace(&mut next.realm, self.realm);
+        if let Some(mut player) = player {
+            player.position = std::array::from_fn(|axis| player.position[axis] + shift[axis]);
+            player.visible = true;
+            player.slot = None;
+            self.player = Some(self.live.spawn(player));
+        }
+        (self.player_before, self.crossing) = (None, None);
+        self.scene.clear();
+        self.scratch = FrameScratch::default();
+        self.view = CullView::default();
+        if Realm::is_underworld_unit(&self.world.level.name) {
+            self.realm = Realm::settled_spectral();
+        }
+        self.player_health.enter_unit(&self.world.level.name, self.realm.player_plane());
+        if was.vertex_weight() != self.realm.vertex_weight() {
+            self.apply_realm_geometry();
+        }
+    }
+
+    /// Give a unit next to the player's one tick: `main` is the player's unit
+    /// and `shift` what to add to its coordinates to get this one's.
+    pub fn tick_beside(&mut self, main: &mut Self, shift: [i32; 3]) -> Result<(), FrameError> {
+        let moved = |point: [i32; 3]| std::array::from_fn(|axis| point[axis] + shift[axis]);
+        if !Realm::is_underworld_unit(&self.world.level.name) {
+            let was = std::mem::replace(&mut self.realm, main.realm);
+            if was.vertex_weight() != self.realm.vertex_weight() {
+                self.apply_realm_geometry();
+            }
+        }
+        self.guest = main.prey().map(|prey| Prey {
+            position: moved(prey.position),
+            sight_point: moved(prey.sight_point),
+            ..prey
+        });
+        self.view = CullView { eye: moved(main.view.eye), radius: main.view.radius };
+        self.run_tick(ObjectTick::step(main.tick_index))?;
+        let damage = std::mem::take(&mut self.guest_damage);
+        if damage > 0 {
+            main.player_health.hit(damage);
+        }
+        let hands: Vec<_> = main.open_hands().into_iter().map(|(at, radius)| (moved(at), radius)).collect();
+        main.player_hits += u64::from(self.strike(&hands, || main.land().map(|blow| Blow { from: moved(blow.from), ..blow })));
+        Ok(())
     }
 
     /// The doorway the player walked through since the last call.
@@ -1170,19 +1240,8 @@ impl FrameState {
     /// Time stands still for the monsters of the other plane, so they are
     /// skipped.
     fn tick_monsters(&mut self) {
-        let Some(player) = self.player.and_then(|id| self.live.get(id).ok()) else {
+        let Some(prey) = self.guest.or_else(|| self.prey()) else {
             return;
-        };
-        let position = player.position;
-        let still = self.player_grounded && !self.player_moving && self.player_jump.is_none();
-        let prey = Prey {
-            position,
-            sight_point: [0, 1, 2].map(|axis| position[axis] + self.player_sight_point[axis]),
-            silent: self.player_crouching || still,
-            moving: self.player_moving,
-            attacking: self.player_swing.is_some(),
-            // Raziel's angle 0 looks along +x, a monster's along -y.
-            facing: self.player_facing.unwrap_or(0) + 0x400,
         };
         self.strike_monsters();
         let spectral = self.realm.player_plane() == crate::engine::realm::Plane::Spectral;
@@ -1211,12 +1270,31 @@ impl FrameState {
                 object.position = monster_step(&self.world.collision, object.position, act.step, prey.position);
             }
             if let Some(damage) = act.damage {
-                self.player_health.hit(damage);
+                if self.player.is_some() {
+                    self.player_health.hit(damage);
+                } else {
+                    self.guest_damage += damage;
+                }
             }
             if brain.gone() {
                 self.despawn_queue.push(*id);
             }
         }
+    }
+
+    /// The player as the monsters notice him.
+    fn prey(&self) -> Option<Prey> {
+        let position = self.player_position()?;
+        let still = self.player_grounded && !self.player_moving && self.player_jump.is_none();
+        Some(Prey {
+            position,
+            sight_point: [0, 1, 2].map(|axis| position[axis] + self.player_sight_point[axis]),
+            silent: self.player_crouching || still,
+            moving: self.player_moving,
+            attacking: self.player_swing.is_some(),
+            // Raziel's angle 0 looks along +x, a monster's along -y.
+            facing: self.player_facing.unwrap_or(0) + 0x400,
+        })
     }
 
     /// Whether a step of the player runs into the body of a standing monster.
@@ -1239,20 +1317,37 @@ impl FrameState {
     /// The hands of Raziel's attack against the bodies of the monsters: the
     /// first one touched takes the blow (`docs/notes/player-combat.md`).
     fn strike_monsters(&mut self) {
+        let hands = self.open_hands();
+        if let Some((id, at)) = self.touched(&hands)
+            && let (Some(blow), Some(brain)) = (self.land(), self.monsters.get_mut(&id))
+        {
+            self.player_hits += u64::from(brain.take_blow(at, blow));
+        }
+    }
+
+    /// The spheres of the hands that can hit now, in the world.
+    fn open_hands(&self) -> Vec<([i32; 3], i32)> {
         let Some((swing, position)) = self.player_swing.as_ref().zip(self.player_position()) else {
-            return;
+            return Vec::new();
         };
         // The model looks along -y, Raziel's angle 0 along +x.
         let facing = self.player_facing.unwrap_or(1024) + 0x400;
-        let hands: Vec<_> = swing
-            .hands(&self.player_moves)
-            .into_iter()
-            .map(|(at, radius)| (perception::body_point(position, at, facing), radius))
-            .collect();
+        let hands = swing.hands(&self.player_moves).into_iter();
+        hands.map(|(at, radius)| (perception::body_point(position, at, facing), radius)).collect()
+    }
+
+    /// Spend the blow of the attack in progress.
+    fn land(&mut self) -> Option<Blow> {
+        let from = self.player_position()?;
+        self.player_swing.as_mut()?.land(&self.player_moves, from)
+    }
+
+    /// The first monster of the player's plane that one of `hands` touches.
+    fn touched(&self, hands: &[([i32; 3], i32)]) -> Option<(LiveId, [i32; 3])> {
         if hands.is_empty() {
-            return;
+            return None;
         }
-        let touched = self.monsters.iter().find_map(|(id, brain)| {
+        self.monsters.iter().find_map(|(id, brain)| {
             if !self.awake(brain) || brain.defeated() {
                 return None;
             }
@@ -1266,12 +1361,14 @@ impl FrameState {
                 })
             });
             hit.then_some((*id, at))
-        });
-        let moves = Arc::clone(&self.player_moves);
-        let Some(((id, at), swing)) = touched.zip(self.player_swing.as_mut()) else { return };
-        if let (Some(blow), Some(brain)) = (swing.land(&moves, position), self.monsters.get_mut(&id)) {
-            self.player_hits += u64::from(brain.take_blow(at, blow));
-        }
+        })
+    }
+
+    /// Let `hands` from another unit hit a monster of this one.
+    fn strike(&mut self, hands: &[([i32; 3], i32)], blow: impl FnOnce() -> Option<Blow>) -> bool {
+        self.touched(hands).is_some_and(|(id, at)| {
+            blow().zip(self.monsters.get_mut(&id)).is_some_and(|(blow, brain)| brain.take_blow(at, blow))
+        })
     }
 
     /// Blows of Raziel that landed.
@@ -1508,7 +1605,8 @@ impl FrameState {
     /// stage, immediately before the per-unit `Processing unit %s` pass, and only
     /// while a morph is running. The unit scripts themselves are still a no-op.
     fn stage_script_units(&mut self) {
-        if self.realm.step(TICK_TIME_MULT) {
+        // A unit beside the player's takes the realm from it.
+        if self.guest.is_none() && self.realm.step(TICK_TIME_MULT) {
             self.apply_realm_geometry();
         }
     }
@@ -2530,8 +2628,14 @@ mod tests {
         assert!(at[1] > 40 && at[1] > start[1], "just past the doorway: {at:?}");
         let player = frame.player();
 
-        frame.walk_into_unit(world_with_raziel(), [1000, -2000, 5]);
-        assert_eq!(frame.player(), player);
+        let object = crate::engine::live::LiveObject { name: "left".into(), ..frame.live.get(player.expect("a player")).expect("live").clone() };
+        frame.live.spawn(object);
+        let mut next = FrameState::without_player(world_with_raziel());
+        assert!(next.live().is_empty(), "the next unit has no second Raziel");
+        frame.walk_into_unit(&mut next, [1000, -2000, 5]);
+        assert_eq!(frame.live().len(), 1);
+        assert_eq!(next.live().iter().map(|(_, object)| object.name.as_str()).collect::<Vec<_>>(), ["left"]);
+        assert_eq!((next.player(), next.world().doorways.len()), (None, 1));
         assert_eq!(frame.player_position(), Some([at[0] + 1000, at[1] - 2000, at[2] + 5]));
         tick(&mut frame, 20);
         assert!(frame.player_moving(), "the held button still walks");

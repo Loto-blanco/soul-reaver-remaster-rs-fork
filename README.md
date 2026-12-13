@@ -157,8 +157,10 @@ local vertical is confirmed to be `+Z`, the same as the world
 `--play` runs the deterministic engine skeleton on one archive unit, or on a
 whole multi-room level family with `--group <PREFIX>`. It is a
 skeleton, not a playable game: actor AI, body animation, scripts, audio,
-streaming, particles, menus and save are absent. Raziel walks from one level unit
-to the next through its doorways (`docs/notes/unit-doorways.md`). The close-out and the
+particles, menus and save are absent. Raziel walks from one level unit to the
+next through its doorways, and the units around him stay loaded, alive and
+visible (`docs/notes/unit-doorways.md`). From `under1`, where a new game starts,
+the doorways join 369 of the 373 units of the archive. The close-out and the
 post-milestone consolidation are in
 `docs/changes/engine-skeleton/milestone-report.md`. Room collision runs on the
 horizontal `X`/`Y` plane of the **Z-up** world, with gravity and the player

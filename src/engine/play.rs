@@ -25,11 +25,12 @@ use winit::window::{Window, WindowId};
 
 use crate::cli_out::outln;
 use crate::engine::doorway::Doorway;
-use crate::engine::next_rooms::Sight;
+use crate::engine::next_rooms::{self, NextRooms, Sight};
+use crate::engine::region::Region;
 use crate::engine::actor::ActorProfile;
 use crate::engine::monster::MonsterSetup;
 use crate::monster_data::MonsterAttributes;
-use crate::engine::actors::{ActorAnimations, LabelStore};
+use crate::engine::actors::{ActorSources, ActorAnimations, LabelStore};
 use crate::engine::assets::{AssetRequest, AssetStore, ImmediateSource};
 use crate::engine::backend_wgpu::WgpuBackend;
 use crate::engine::class::RenderClass;
@@ -39,7 +40,7 @@ use crate::engine::input::{InputButton, InputEvent};
 use crate::engine::interaction::{InteractAt, InteractTrigger};
 use crate::engine::live::LiveId;
 use crate::engine::render_backend::RenderBackend;
-use crate::engine::scene::{ActorPose, CameraView, PlayerFacing, SceneAssets};
+use crate::engine::scene::{ActorPose, Beside, CameraView, PlayerFacing, SceneAssets};
 use crate::engine::spawn::{Admission, EngineNameTable};
 use crate::engine::world::{World, WorldError};
 use crate::engine::warp::{self, ScheduledWarp, WarpAt, WarpOutcome, WarpReason};
@@ -1019,7 +1020,7 @@ impl RunError {
     ///
     /// T8 left this pending: a full tracker is an engine invariant (exit 4),
     /// never a generic runtime failure.
-    fn engine(error: FrameError) -> Self {
+    pub(super) fn engine(error: FrameError) -> Self {
         match error {
             FrameError::Tracker(inner) => Self::Invariant(inner.to_string()),
         }
@@ -1246,7 +1247,7 @@ fn cull_report(frame: &FrameState) -> CullReport {
 
 /// One-time placed-database counts produced by the headless boot pass.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct SeedCounts {
+pub(super) struct SeedCounts {
     placed: usize,
     admitted: usize,
     skipped_markers: usize,
@@ -1270,7 +1271,7 @@ struct SeedCounts {
 /// The player's bone a monster's line of sight aims at.
 const PLAYER_SIGHT_BONE: usize = 1;
 
-fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedCounts, RunError> {
+pub(super) fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedCounts, RunError> {
     let table = EngineNameTable::documented();
     let source = ImmediateSource::open(bigfile)
         .map_err(|error| RunError::Asset(error.to_string()))?;
@@ -1305,7 +1306,11 @@ fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedCounts, RunE
         }
 
         let name = &record.name;
-        if player_bound && name.eq_ignore_ascii_case(PLAYER_NAME) {
+        if name.eq_ignore_ascii_case(PLAYER_NAME) {
+            // A unit beside the player's has his start, but not him.
+            if !player_bound {
+                continue;
+            }
             // `FrameState::new` already bound the player live object; only its
             // data-keyed actor carrier is still missing. A player model without
             // a container stays a non-actor, exactly like an unresolved spawn.
@@ -1439,37 +1444,27 @@ pub fn swap_unit(
 /// The two units meet at the same doorway, so the player's place in the new one
 /// is the old place plus the difference between the twins' corners
 /// (`docs/notes/unit-doorways.md`). A doorway whose unit or twin does not exist
-/// stays shut: the player steps back and the result is `None`.
+/// stays shut: the player steps back and the result is `None`. Otherwise it is
+/// the console line of the change.
 fn walk_through(
     frame: &mut FrameState,
     assets: &mut SceneAssets,
+    region: &mut Region,
     bigfile: &Path,
     door: &Doorway,
-) -> Result<Option<WarpOutcome>, RunError> {
-    let from = frame.world().level.name.clone();
-    let experience = frame.world().level.experience.clone();
-    let world = match World::load_with(bigfile, &door.target, experience) {
-        Ok(world) => Some(world),
-        Err(WorldError::UnitNotFound { .. }) => None,
-        Err(error) => return Err(RunError::World(error)),
-    };
-    let twin = world.and_then(|world| {
-        let twin = world.doorways.iter().find(|twin| twin.number == door.target_number)?;
-        let shift = std::array::from_fn(|axis| twin.corner[axis] - door.corner[axis]);
-        Some((world, shift))
-    });
-    let Some((world, shift)) = twin else {
-        frame.step_back();
-        return Ok(None);
-    };
-    frame.walk_into_unit(world, shift);
-    boot_entered_unit(frame, assets, bigfile, from, WarpReason::Walk).map(Some)
+) -> Result<Option<String>, RunError> {
+    let Some(left) = region.cross(frame, assets, bigfile, door)? else { return Ok(None) };
+    let unit = &frame.world().level;
+    assets.reload(bigfile, unit).map_err(RunError::scene)?;
+    let [x, y, z] = frame.player_position().unwrap_or([0; 3]);
+    let reason = WarpReason::Walk.as_str();
+    Ok(Some(format!("warp from={left} to={} player={x},{y},{z} reason={reason}", unit.name)))
 }
 
 /// The console line for one doorway: the swap, or that it leads nowhere.
-fn crossing_line(door: &Doorway, outcome: Option<&WarpOutcome>) -> String {
-    match outcome {
-        Some(outcome) => outcome.line(),
+fn crossing_line(door: &Doorway, change: Option<&String>) -> String {
+    match change {
+        Some(line) => line.clone(),
         None => format!("doorway to={},{} closed: no such unit or doorway", door.target, door.target_number),
     }
 }
@@ -1903,13 +1898,13 @@ fn apply_script_tick(frame: &mut FrameState, script: &InputScript, tick: u64) {
 }
 
 /// Run `ticks` fixed steps with `script` applied from tick 0 and measure the
-/// player's committed movement. `cross` follows the player through a doorway;
-/// the function itself does no I/O.
+/// player's committed movement. `each_tick` runs after each one, with the doorway the
+/// player walked through, if any; the function itself does no I/O.
 pub fn run_script_ticks(
     frame: &mut FrameState,
     script: &InputScript,
     ticks: u64,
-    cross: &mut dyn FnMut(&mut FrameState, &Doorway) -> Result<(), RunError>,
+    each_tick: &mut dyn FnMut(&mut FrameState, Option<&Doorway>) -> Result<(), RunError>,
 ) -> Result<MovementReport, RunError> {
     let start = frame.player_position().unwrap_or([0; 3]);
     let mut blocked_ticks = 0u64;
@@ -1929,9 +1924,8 @@ pub fn run_script_ticks(
         {
             blocked_ticks = blocked_ticks.saturating_add(1);
         }
-        if let Some(door) = frame.take_crossing() {
-            cross(frame, &door)?;
-        }
+        let door = frame.take_crossing();
+        each_tick(frame, door.as_ref())?;
     }
     Ok(MovementReport {
         ticks: frame.ticks(),
@@ -1951,11 +1945,20 @@ fn run_scripted(
     assets: &mut SceneAssets,
 ) -> Result<(), RunError> {
     let _counts = boot_world(&mut frame, &options.bigfile)?;
+    let mut region = Region::default();
     let report = run_script_ticks(&mut frame, script, u64::from(ticks), &mut |frame, door| {
-        let outcome = walk_through(frame, assets, &options.bigfile, door)?;
-        outln!("{}", crossing_line(door, outcome.as_ref()));
-        Ok(())
+        if let Some(door) = door {
+            let change = walk_through(frame, assets, &mut region, &options.bigfile, door)?;
+            outln!("{}", crossing_line(door, change.as_ref()));
+        }
+        while region.load_next(frame, assets, &options.bigfile, 1)? {}
+        region.tick(frame).map_err(RunError::engine)
     })?;
+    if !region.places().is_empty() {
+        let near: BTreeSet<&str> = region.places().iter().map(|place| place.name.as_str()).collect();
+        let near = near.into_iter().collect::<Vec<_>>().join(",");
+        outln!("region units={} near={near}", region.count() + 1);
+    }
     if !options.clip_assign.is_empty() {
         apply_clip_assign(
             options,
@@ -2095,10 +2098,12 @@ fn open_window(
             PathBuf::from(PlayOptions::REPO_LABELS_STORE),
         )
     });
-    assets.load_next_rooms(&options.bigfile, frame.world());
     let mut app = PlayApp {
         frame,
         assets,
+        region: Region::default(),
+        rooms: NextRooms::default(),
+        sight: Sight::default(),
         bank: Some(bank),
         backend: None,
         window: None,
@@ -2124,6 +2129,7 @@ fn open_window(
         actors_loaded: actor_dir.is_none(),
         actor_dir,
         actor_store,
+        actor_sources: None,
         actor_exclude,
         anim_fps: options.anim_fps,
         anim_policy: if options.anim_once {
@@ -2770,9 +2776,23 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (year + i64::from(month <= 2), month as u32, day as u32)
 }
 
+/// A monster without a clip file still turns.
+fn turn_monsters(poses: &mut Vec<ActorPose>, unit: &FrameState) {
+    for (&id, brain) in unit.monsters() {
+        if !poses.iter().any(|pose| pose.actor == id) {
+            let yaw_binary = brain.facing() as f32;
+            poses.push(ActorPose { actor: id, yaw_binary, animation: None, events: Vec::new() });
+        }
+    }
+}
+
 struct PlayApp {
     frame: FrameState,
     assets: SceneAssets,
+    /// The units around, what draws them and how the camera looks at them.
+    region: Region,
+    rooms: NextRooms,
+    sight: Sight,
     bank: Option<PageBank>,
     backend: Option<WgpuBackend>,
     window: Option<Arc<Window>>,
@@ -2809,6 +2829,8 @@ struct PlayApp {
     actor_dir: Option<PathBuf>,
     /// `--labels-store` or the merged repository-plus-home sources.
     actor_store: Vec<PathBuf>,
+    /// Both of them once read, for the units around.
+    actor_sources: Option<ActorSources>,
     /// Player id excluded from the per-actor set when `--sra` is its override.
     actor_exclude: Option<crate::engine::live::LiveId>,
     anim_fps: u32,
@@ -2849,7 +2871,10 @@ impl PlayApp {
             reason,
         )?;
         outln!("{}", outcome.line());
+        self.region.clear();
+        self.rooms.clear();
         self.actors = ActorAnimations::default();
+        self.reload_actors();
         self.unit_changed();
         if let Some(spawn) = self.assets.render_spawn() {
             let camera = FlyCamera::looking_at_with_up(spawn, [0.0; 3], true);
@@ -2859,24 +2884,65 @@ impl PlayApp {
         Ok(())
     }
 
-    /// Follow the player through a doorway. Raziel's animation goes on.
+    /// Follow the player through a doorway. Raziel's animation goes on, and so
+    /// do those of the unit he enters, which was already on screen.
     fn walk_through(&mut self, door: &Doorway) -> Result<(), RunError> {
-        let outcome = walk_through(&mut self.frame, &mut self.assets, &self.bigfile, door)?;
-        outln!("{}", crossing_line(door, outcome.as_ref()));
-        if outcome.is_some() {
-            self.actors.keep_only(self.frame.player());
+        let player = self.frame.player();
+        let change = walk_through(&mut self.frame, &mut self.assets, &mut self.region, &self.bigfile, door)?;
+        outln!("{}", crossing_line(door, change.as_ref()));
+        if change.is_some() {
+            let known = self.rooms.get_mut(&door.target).map(|look| std::mem::take(&mut look.actors));
+            if known.is_none() {
+                self.reload_actors();
+            }
+            let mut actors = known.unwrap_or_default();
+            self.actors.move_player(player, &mut actors, self.frame.player());
+            self.actors = actors;
             self.unit_changed();
         }
         Ok(())
     }
 
-    /// Reset the presentation state that belonged to the unit we left.
-    fn unit_changed(&mut self) {
-        self.assets.load_next_rooms(&self.bigfile, self.frame.world());
-        // Block the per-actor reload until the new unit's boot actors are live,
-        // then `load_actors_if_ready` rebuilds the set for the new live list.
+    /// Load the animations again once the unit's objects are live.
+    fn reload_actors(&mut self) {
         self.actors_loaded = true;
         self.actor_reload_after = Some(self.frame.ticks());
+    }
+
+    /// Load one of the units around, or what draws it. One per frame, so that
+    /// nothing stops while the player walks.
+    fn load_around(&mut self) -> Result<(), RunError> {
+        if self.region.load_next(&mut self.frame, &mut self.assets, &self.bigfile, usize::MAX)? {
+            return Ok(());
+        }
+        if self.actor_sources.is_none()
+            && let Some(folder) = self.actor_dir.as_deref()
+        {
+            self.actor_sources = Some(ActorSources::read(folder, &self.actor_store).map_err(RunError::Scene)?);
+        }
+        let Self { rooms, region, assets, actor_sources, bigfile, .. } = self;
+        let actors = |unit: &FrameState| match actor_sources {
+            Some(sources) => ActorAnimations::load_from(unit, assets, sources, None),
+            None => Ok(ActorAnimations::default()),
+        };
+        rooms.load_next(bigfile, region, actors).map_err(RunError::Scene)?;
+        Ok(())
+    }
+
+    /// The poses of a unit around, like [`Self::actor_poses`].
+    fn poses_beside(&mut self, name: &str) -> Vec<ActorPose> {
+        let Some((unit, look)) = self.region.unit(name).zip(self.rooms.get_mut(name)) else {
+            return Vec::new();
+        };
+        look.actors.follow_monsters(unit.monsters());
+        let ticks = self.frame.ticks();
+        let mut poses = look.actors.poses(unit.live(), ticks, self.anim_fps, self.anim_policy, None, None);
+        turn_monsters(&mut poses, unit);
+        poses
+    }
+
+    /// Reset the presentation state that belonged to the unit we left.
+    fn unit_changed(&mut self) {
         if let Some(inspect) = self.inspect.as_mut() {
             inspect.clear();
         }
@@ -2993,17 +3059,7 @@ impl PlayApp {
             player,
             player_yaw,
         );
-        // A monster without a clip file still turns.
-        for (&id, brain) in self.frame.monsters() {
-            if !poses.iter().any(|pose| pose.actor == id) {
-                poses.push(ActorPose {
-                    actor: id,
-                    yaw_binary: brain.facing() as f32,
-                    animation: None,
-                    events: Vec::new(),
-                });
-            }
-        }
+        turn_monsters(&mut poses, &self.frame);
         if let Some(facing) = self.player_facing()
             && !poses.iter().any(|pose| pose.actor == facing.player)
         {
@@ -3119,14 +3175,14 @@ impl PlayApp {
         match self.mode {
             CameraMode::Orbit => {
                 self.orbit.tick(self.last_dt);
-                self.assets.set_sight(Sight::Closed);
+                self.sight = Sight::Closed;
                 CameraView {
                     mvp: self.orbit.mvp(aspect),
                 }
             }
             CameraMode::Fly => {
                 let (forward, strafe, rise) = self.keys.axes();
-                self.assets.set_sight(Sight::Free);
+                self.sight = Sight::Free;
                 self.fly
                     .fly(forward, strafe, rise, self.last_dt, self.keys.fast);
                 CameraView {
@@ -3158,7 +3214,7 @@ impl PlayApp {
                 );
                 let transform = self.assets.transform();
                 let whole = |point: [f32; 3]| point.map(|value| value.round() as i32);
-                self.assets.set_sight(Sight::Follow { player: whole(target_world), eye: whole(eye_world) });
+                self.sight = Sight::Follow { player: whole(target_world), eye: whole(eye_world) };
                 CameraView {
                     mvp: third_person_mvp(
                         transform.apply(eye_world),
@@ -3405,8 +3461,26 @@ impl ApplicationHandler for PlayApp {
                 let camera = self.camera_view(aspect);
                 let poses = self.actor_poses();
                 self.assets.apply_realm(self.frame.world(), self.frame.realm());
+                self.rooms.apply_realm(&self.region);
+                let seen: Vec<_> = next_rooms::seen(self.region.places(), &camera.mvp, &self.assets.transform(), self.sight)
+                    .into_iter()
+                    .map(|(place, part)| (place.name.clone(), place.shift, part))
+                    .collect();
+                let mut around = BTreeMap::new();
+                for (name, ..) in &seen {
+                    if !around.contains_key(name) {
+                        around.insert(name.clone(), self.poses_beside(name));
+                    }
+                }
+                let beside: Vec<Beside> = seen
+                    .iter()
+                    .filter_map(|(name, shift, part)| {
+                        let live = self.region.unit(name)?.live();
+                        Some(Beside { name, shift: *shift, part: *part, live, poses: &around[name] })
+                    })
+                    .collect();
                 let live = self.frame.live();
-                let scene = self.assets.build_with_poses(live, camera, &poses);
+                let scene = self.assets.build_region(live, camera, &poses, &self.rooms, &beside);
                 if let Some(backend) = &mut self.backend {
                     if let Err(error) = backend.draw(&scene) {
                         self.init_error = Some(error.to_string());
@@ -3429,7 +3503,9 @@ impl ApplicationHandler for PlayApp {
         let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
         self.last_frame = now;
         self.last_dt = dt;
-        if let Err(error) = self.frame.frame(Duration::from_secs_f32(dt)) {
+        let ticks = self.frame.frame(Duration::from_secs_f32(dt));
+        let around = ticks.and_then(|ticks| (0..ticks).try_for_each(|_| self.region.tick(&mut self.frame)));
+        if let Err(error) = around {
             self.init_error = Some(format!("simulation tick failed: {error}"));
             event_loop.exit();
             return;
@@ -3437,6 +3513,13 @@ impl ApplicationHandler for PlayApp {
         print_interaction_lines(&mut self.frame);
         if let Some(door) = self.frame.take_crossing()
             && let Err(error) = self.walk_through(&door)
+        {
+            self.init_error = Some(error.to_string());
+            event_loop.exit();
+            return;
+        }
+        if self.frame.ticks() > 0
+            && let Err(error) = self.load_around()
         {
             self.init_error = Some(error.to_string());
             event_loop.exit();
