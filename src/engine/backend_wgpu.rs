@@ -23,6 +23,11 @@ use crate::object_texture::{self, PageBank};
 use crate::render;
 use crate::textures_object::MaterialTextures;
 
+/// Bytes of the shared textured uniform: `mvp` (64), then `fog_color` and
+/// `fog_params` (16 each). Matches the `Uniforms` block in
+/// `MESH_TEXTURED_SHADER_SRC`.
+const UNIFORM_BYTES: u64 = 96;
+
 /// One merged CPU mesh, ready for a single vertex/index upload.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub(crate) struct MergedMesh {
@@ -67,10 +72,11 @@ pub(crate) fn merge_scene(scene: &RenderScene) -> MergedMesh {
                 position[2] + world[2],
             ]);
             let uv = mesh.uvs.get(index).copied().unwrap_or([0, 0]);
+            let [r, g, b] = mesh.colors.get(index).copied().unwrap_or([255, 255, 255]);
             vertices.push(render::TVertex {
                 pos: point,
                 uv: [f32::from(uv[0]) / 255.0, f32::from(uv[1]) / 255.0],
-                _pad: 0.0,
+                color: u32::from_le_bytes([r, g, b, 255]),
             });
         }
         for triangle in mesh.indices.chunks_exact(3) {
@@ -121,17 +127,21 @@ fn scissor(part: ScreenPart, width: u32, height: u32) -> [u32; 4] {
 /// The level back colour as a clear value. Clear values are linear, so an
 /// sRGB surface gets the byte colour decoded to keep the authored 8-bit value.
 fn clear_color(rgb: [u8; 3], format: wgpu::TextureFormat) -> wgpu::Color {
-    let channel = |byte: u8| {
-        let value = f64::from(byte) / 255.0;
-        if !format.is_srgb() {
-            value
-        } else if value <= 0.04045 {
-            value / 12.92
-        } else {
-            ((value + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    wgpu::Color { r: channel(rgb[0]), g: channel(rgb[1]), b: channel(rgb[2]), a: 1.0 }
+    let [r, g, b] = rgb.map(|byte| linear_channel(byte, format));
+    wgpu::Color { r, g, b, a: 1.0 }
+}
+
+/// One authored byte as a linear channel, decoded when the surface is sRGB.
+/// Shared by the clear value and the fog colour so both fade to the same tone.
+fn linear_channel(byte: u8, format: wgpu::TextureFormat) -> f64 {
+    let value = f64::from(byte) / 255.0;
+    if !format.is_srgb() {
+        value
+    } else if value <= 0.04045 {
+        value / 12.92
+    } else {
+        ((value + 0.055) / 1.055).powf(2.4)
+    }
 }
 
 fn material_bind_group(
@@ -242,7 +252,7 @@ impl WgpuBackend {
             render::textured_uniform_layout(&device, "engine uniform layout");
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("engine mvp"),
-            size: 64,
+            size: UNIFORM_BYTES,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -375,7 +385,7 @@ impl WgpuBackend {
         Ok(())
     }
 
-    fn clear_frame(&mut self) -> Result<(), RenderError> {
+    fn clear_frame(&mut self, scene: &RenderScene) -> Result<(), RenderError> {
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame)
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
@@ -403,7 +413,7 @@ impl WgpuBackend {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        load: wgpu::LoadOp::Clear(clear_color(scene.background, self.config.format)),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -443,15 +453,25 @@ impl WgpuBackend {
     ) -> Result<(), RenderError> {
         let merged = merge_scene(scene);
         if overlay.is_none() && (merged.vertices.is_empty() || merged.indices.is_empty()) {
-            return self.clear_frame();
+            return self.clear_frame(scene);
         }
 
         for page in scene.material_pages.iter().flatten() {
             self.ensure_texture(*page)?;
         }
 
-        let mvp = render::mat_bytes(&scene.camera.mvp);
-        self.queue.write_buffer(&self.uniform_buffer, 0, &mvp);
+        let mut uniform = [0u8; UNIFORM_BYTES as usize];
+        uniform[..64].copy_from_slice(&render::mat_bytes(&scene.camera.mvp));
+        let [r, g, b] = scene
+            .background
+            .map(|byte| linear_channel(byte, self.config.format) as f32);
+        for (slot, value) in [r, g, b, 1.0].iter().enumerate() {
+            uniform[64 + slot * 4..][..4].copy_from_slice(&value.to_le_bytes());
+        }
+        for (slot, value) in scene.fog_params().iter().enumerate() {
+            uniform[80 + slot * 4..][..4].copy_from_slice(&value.to_le_bytes());
+        }
+        self.queue.write_buffer(&self.uniform_buffer, 0, &uniform);
         let vertex_bytes: &[u8] = bytemuck::cast_slice(&merged.vertices);
         upload_buffer(
             &self.device,
@@ -572,6 +592,7 @@ mod tests {
             uvs: vec![[0, 0], [255, 0], [0, 255]],
             indices: vec![0, 1, 2],
             material_indices: vec![material, material, material],
+            colors: Vec::new(),
         }
     }
 
@@ -608,6 +629,7 @@ mod tests {
             meshes: vec![mesh(1), mesh(2)],
             material_pages: vec![None, Some(7)],
             background: [0; 3],
+            fog: None,
         }
     }
 
@@ -639,6 +661,21 @@ mod tests {
     fn the_merge_groups_indices_by_material_in_ascending_order() {
         let merged = merge_scene(&scene());
         assert_eq!(merged.ranges, vec![(None, 1, 0, 3), (None, 2, 3, 3)]);
+    }
+
+    #[test]
+    fn a_packed_vertex_colour_round_trips_at_offset_twenty() {
+        let mut scene = scene();
+        scene.meshes[0].colors = vec![[0x12, 0x34, 0x56]; 3];
+        let merged = merge_scene(&scene);
+        let bytes = bytemuck::bytes_of(&merged.vertices[0]);
+        assert_eq!(&bytes[20..24], &[0x12, 0x34, 0x56, 0xFF], "opaque little-endian rgb");
+        let white = bytemuck::bytes_of(&merged.vertices[3]);
+        assert_eq!(
+            &white[20..24],
+            &[0xFF, 0xFF, 0xFF, 0xFF],
+            "a mesh without a colour list draws white"
+        );
     }
 
     #[test]
