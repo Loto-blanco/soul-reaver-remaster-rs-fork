@@ -1,0 +1,127 @@
+# campath-playback - following a placed campath with the engine camera
+
+A placed object named `campath` carries an authored camera spline. This slice
+lets the `--play` camera follow one of those splines. The data itself is
+described, decoded and validated in `campath-format.md` section 4; this note
+covers only what the engine does with it.
+
+## What playback does
+
+`--cam-path <N>` selects the N-th `campath` placed record of the loaded unit,
+in placed order (0 is the first). The record's `+0x38` block is decoded into
+ordered position keys and the camera is evaluated at the current engine tick:
+
+- the camera sits at `position_at(tick)`;
+- it looks toward `position_at(tick + 1)`, the next sample;
+- when the spline has stopped, the two samples coincide and the shared
+  third-person MVP builder keeps a stable basis.
+
+The orbit, fly and player cameras are unchanged when the flag is absent. A
+`--group` load and a warp schedule are refused with a typed error: a camera
+path belongs to one loaded unit, not to a family or to a unit that is about to
+be swapped.
+
+## Evaluation
+
+Position keys are cubic Hermite:
+
+- the segment that contains `tick` starts at its key's cumulative time;
+- the segment duration is that key's frame delta;
+- the start key's outgoing tangent and the next key's incoming tangent are the
+  Hermite tangents.
+
+The first key is returned at time zero and the last key at or past the summed
+duration. Time before the first key cannot occur with the unsigned tick type
+and time at zero therefore clamps to the first key. Empty blocks hold the
+placed `+0x20` position and report zero keys.
+
+## The time unit is UNKNOWN (INFERRED)
+
+One unit of the accumulated frame deltas is treated as **one engine tick**. The
+authored unit is UNKNOWN; the mapping is INFERRED from the sampler rule that
+advances keys by accumulating deltas (`spline-animation.md` section 2), not
+CONFIRMED. A different authored rate would change playback speed, not the path.
+
+How a stored tangent scales against the segment duration is likewise UNKNOWN.
+This slice treats each tangent as the Hermite derivative on the normalized
+segment parameter and documents the choice here rather than guessing a frame
+rate. The acceptance tests pin that the tangents are used: a non-zero tangent
+moves the midpoint away from the linear midpoint.
+
+## What it does not do
+
+- actor motion: the spline moves the camera only;
+- audio, dialogue or event cues;
+- scene sequencing or state changes;
+- orientation from the record: a campath carries no facing, so the camera
+  looks at the next sample;
+- chaining several campath records: there is no confirmed link field, only one
+  record's own ordered keys (`campath-format.md` section 5).
+
+## Commands
+
+Headless, which prints the acceptance line and then one campath line:
+
+```text
+soul-reaver-remaster-rs --play --bigfile <BIGFILE.DAT> --textures <TEXTURES.BIG> \
+  --unit under1 --headless --ticks 30 --cam-path 0
+```
+
+The appended line is:
+
+```text
+campath index=N keys=K duration=T tick=N pos=x,y,z
+```
+
+`index` is the flag value, `keys` the decoded key count, `duration` the summed
+frame deltas, `tick` the final tick of the run and `pos` the integer camera
+position at that tick. Without `--cam-path` the headless output and both
+60-tick digests are unchanged.
+
+Windowed, where the same spline drives the camera:
+
+```text
+soul-reaver-remaster-rs --play --bigfile <BIGFILE.DAT> --textures <TEXTURES.BIG> \
+  --unit under1 --cam-path 0
+```
+
+## Observed on the shipped corpus
+
+- `under1` places 66 campath records; `pillars1` places 131.
+- `--cam-path 0 --ticks 30` on `under1` prints
+  `campath index=0 keys=2 duration=300 tick=30 pos=-154,297,123`.
+- `--play --headless` without the flag keeps `under1`
+  `ede39c540a10ee39` and `skinnr1` `37b012b75f371587`.
+
+## Tangent census (CONFIRMED counts, UNKNOWN scale)
+
+The cubic is not decorative. Over the shipped corpus (1,973 paths, 5,394 keys):
+
+| Measure | Value |
+|---|---|
+| keys with a non-zero **outgoing** tangent | 1,410 |
+| keys with a non-zero **incoming** tangent | 1,421 |
+| largest tangent component magnitude | 13,306 |
+| paths with more than two keys | 323 |
+| units with at least one non-zero tangent | 142 |
+
+So roughly a quarter of the keys actually bend the curve. The first paths of
+`under1` are not representative: their blocks are two-key and zero-tangent, so
+they degenerate to a straight line and the endpoint check passes without
+exercising the cubic.
+
+**This makes the tangent scale load-bearing, and it stays UNKNOWN.** Playback
+uses the authored tangent multiplied by the segment delta, with no conversion
+factor. Whether the original scales a tangent by a frames-per-second constant,
+by `1/16`, or by nothing is not established, and a 13,306 magnitude against
+`i16` positions means a wrong factor shows up as an overshoot. A future probe
+should compare a curved path (for example `city2`, with 198 keys carrying
+non-zero tangents) against the same camera in a RenderDoc capture.
+
+## Related notes
+
+- `campath-format.md` - the confirmed `+0x38` block, key shape and corpus
+  validation.
+- `spline-animation.md` - the shared `0x20` position-key shape and the
+  delta-accumulating sampler.
+- `object-rotation-field.md` - a campath has no orientation field.

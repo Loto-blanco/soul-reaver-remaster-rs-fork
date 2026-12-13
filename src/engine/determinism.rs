@@ -155,6 +155,10 @@ fn error_tag(error: &PlayError) -> u8 {
         PlayError::InteractAtRequiresHeadless => 26,
         // Experiences: appended, never renumbered.
         PlayError::Experience(_) => 27,
+        // Camera-path options: appended, never renumbered.
+        PlayError::InvalidCamPath(_) => 28,
+        PlayError::CamPathWithGroup => 29,
+        PlayError::CamPathWithWarp => 30,
     }
 }
 
@@ -1024,6 +1028,7 @@ mod tests {
             rotation: [0; 3],
             spectral_offset: [0; 3],
             params: Vec::new(),
+            spline_offset: 0,
         }
     }
 
