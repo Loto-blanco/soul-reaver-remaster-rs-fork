@@ -929,8 +929,9 @@ fn edge_contact(
             + i128::from(mq[1]) * i128::from(mq[1])
             - i128::from(r) * i128::from(r);
         let candidate = if c_coef <= 0 {
-            // Already touching the cap: block now and let the tangent slide.
-            Some((0i128, 1i128, [-i128::from(mq[1]), i128::from(mq[0])]))
+            // Already touching the cap: block and let the tangent slide, unless
+            // the move leads away from it.
+            (b_coef < 0).then_some((0i128, 1i128, [-i128::from(mq[1]), i128::from(mq[0])]))
         } else {
             let discriminant = b_coef * b_coef - 4 * a_coef * c_coef;
             if discriminant < 0 {
@@ -1385,6 +1386,19 @@ mod tests {
             "the push must keep making progress along the wall: {position:?}"
         );
         assert!((80..=84).contains(&position[0]), "final {position:?}");
+    }
+
+    #[test]
+    fn a_player_who_touches_a_corner_can_walk_away_from_it() {
+        // Two walls that meet in a corner pointing at him.
+        let vertices = [[100, 0, -50], [100, 0, 500], [200, 100, -50], [200, 100, 500], [200, -100, -50], [200, -100, 500]];
+        let mesh = CollisionMesh::from_room_triangles(&vertices, &[[0, 2, 1], [2, 3, 1], [0, 1, 4], [4, 1, 5]]);
+        let touching = mesh.sweep([0, 0, 0], [200, 0, 0], 16);
+        assert!((82..=84).contains(&touching[0]), "{touching:?}");
+        let pressed = mesh.sweep([85, 0, 0], [30, 0, 0], 16);
+        assert_eq!(pressed, [85, 0, 0], "not into it");
+        assert_eq!(mesh.sweep([85, 0, 0], [-30, 0, 0], 16), [55, 0, 0]);
+        assert_eq!(mesh.sweep([85, 0, 0], [-20, 20, 0], 16), [65, 20, 0]);
     }
 
     #[test]
