@@ -59,6 +59,10 @@ pub struct SourceMesh {
     pub indices: Vec<u32>,
     pub material_indices: Vec<u16>,
     pub pages: Vec<u16>,
+    /// Per-render-vertex `r, g, b`, parallel to `positions` and filled by
+    /// [`morph_room`] from the room's material/spectral colour lists. Empty
+    /// when the room authors no colour lists; the shader then draws white.
+    pub colors: Vec<[u8; 3]>,
 }
 
 impl SourceMesh {
@@ -83,6 +87,7 @@ impl SourceMesh {
             indices: room.indices,
             material_indices,
             pages: room.pages,
+            colors: Vec::new(),
         }
     }
 
@@ -97,6 +102,7 @@ impl SourceMesh {
                 .map(|&material| u16::from(material))
                 .collect(),
             pages: mesh.pages,
+            colors: Vec::new(),
         }
     }
 }
@@ -109,6 +115,8 @@ pub struct MeshData {
     pub uvs: Vec<[u8; 2]>,
     pub indices: Vec<u32>,
     pub material_indices: Vec<u16>,
+    /// Per-vertex `r, g, b`, parallel to `positions`; empty draws white.
+    pub colors: Vec<[u8; 3]>,
 }
 
 /// One draw submission: a mesh plus its integer world translation.
@@ -154,6 +162,46 @@ impl Default for SceneTransform {
     }
 }
 
+/// Linear distance fog read from the level, in **level units**.
+///
+/// `near` and `far` are the blended `[far, near]` pair (`engine::realm::fog`).
+/// A pair with `far <= near` is not a usable range and is dropped, so a unit
+/// without fog data draws with no fog term.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fog {
+    pub near: f32,
+    pub far: f32,
+}
+
+impl Fog {
+    /// Fog from the level's `[far, near]` pair, or `None` when the range is
+    /// degenerate (`far <= near`, which includes the zero pair of a unit with
+    /// no fog data).
+    pub fn new(far: u16, near: u16) -> Option<Self> {
+        (f32::from(far) > f32::from(near)).then_some(Self {
+            near: f32::from(near),
+            far: f32::from(far),
+        })
+    }
+
+    /// Fog factor for a view depth given in render units.
+    ///
+    /// `depth` is the perspective clip-space `w`, which is exact for a standard
+    /// projection: it is the signed view-space distance. Render space scales
+    /// every level point by `scale` ([`SceneTransform::apply`]), so the
+    /// level-unit `near`/`far` are scaled by the same factor here. `1.0` is no
+    /// fog (at or before the near plane) and `0.0` is full fog (at or past the
+    /// far plane).
+    pub fn factor(&self, depth: f32, scale: f32) -> f32 {
+        let near = self.near * scale;
+        let far = self.far * scale;
+        if far <= near {
+            return 1.0;
+        }
+        ((far - depth) / (far - near)).clamp(0.0, 1.0)
+    }
+}
+
 /// Camera view consumed by a backend. The matrix is column-major and already
 /// in render space; the scene never reads a clock or a window.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -194,6 +242,9 @@ pub struct RenderScene {
     pub material_pages: Vec<Option<u16>>,
     /// Frame clear colour: the level's back colour blended by the realm.
     pub background: [u8; 3],
+    /// Linear distance fog blended by the realm, in level units; `None` when the
+    /// unit authors no usable fog range.
+    pub fog: Option<Fog>,
 }
 
 impl RenderScene {
@@ -210,6 +261,30 @@ impl RenderScene {
     /// Resolve `handle` to its mesh.
     pub fn mesh(&self, handle: MeshHandle) -> Option<&MeshData> {
         self.meshes.get(handle.index() as usize)
+    }
+
+    /// Fog factor for a view depth in render units; `1.0` (no fog) when the
+    /// unit authors no fog range.
+    pub fn fog_factor(&self, depth: f32) -> f32 {
+        match self.fog {
+            Some(fog) => fog.factor(depth, self.transform.scale),
+            None => 1.0,
+        }
+    }
+
+    /// Uniform fog values: `near` and `far` in render units, an enable flag and
+    /// one unused slot. The flag is `0.0` when there is no fog, so the shader
+    /// keeps the factor at `1.0` regardless of depth.
+    pub fn fog_params(&self) -> [f32; 4] {
+        match self.fog {
+            Some(fog) => [
+                fog.near * self.transform.scale,
+                fog.far * self.transform.scale,
+                1.0,
+                0.0,
+            ],
+            None => [0.0; 4],
+        }
     }
 }
 
@@ -310,6 +385,7 @@ pub struct SceneAssets {
     /// Morph weight the room positions were last evaluated at (`None` = never).
     realm_weight: Option<i32>,
     background: [u8; 3],
+    fog: Option<Fog>,
     /// Clip files already read, by path. One that does not decode is `None`.
     clips: BTreeMap<PathBuf, Option<Arc<SraAnimation>>>,
 }
@@ -352,6 +428,7 @@ impl SceneAssets {
                 cache: BTreeMap::new(),
                 realm_weight: None,
                 background: [0; 3],
+                fog: None,
                 clips: BTreeMap::new(),
             },
             bank,
@@ -380,6 +457,7 @@ impl SceneAssets {
         self.spawn = spawn;
         self.cache.clear();
         self.realm_weight = None;
+        self.fog = None;
         if self.resolver.is_none() {
             self.resolver = Some(ModelResolver::load(path)?);
         }
@@ -390,16 +468,20 @@ impl SceneAssets {
         self.transform
     }
 
-    /// Move the room vertices to the realm's morph weight and take its back
-    /// colour.
+    /// Move the room vertices to the realm's morph weight, blend the per-vertex
+    /// colours and take the realm's back colour and fog.
     ///
     /// `world` must be the unit this room was loaded from. A textured room mesh
     /// repeats each face's three vertices, so render vertex `k` is room vertex
     /// `faces[k / 3][k % 3]`; an untextured one is the room vertex list itself.
-    /// Positions are only rewritten when the weight changes.
+    /// Positions and colours are only rewritten when the weight changes, and
+    /// the colour blend uses [`realm::ONE`] because the level carries no
+    /// light-scale field.
     pub fn apply_realm(&mut self, world: &World, realm: &Realm) {
         let morph = &world.morph;
         self.background = realm.back_color(morph.back_color, morph.spectral_back_color);
+        let [far, near] = realm.fog(morph.fog, morph.spectral_fog);
+        self.fog = Fog::new(far, near);
         morph_room(&mut self.level, &mut self.realm_weight, world, realm);
     }
 
@@ -622,6 +704,7 @@ impl SceneAssets {
             meshes,
             material_pages,
             background: self.background,
+            fog: self.fog,
         }
     }
 
@@ -664,6 +747,7 @@ impl SceneAssets {
             cache,
             realm_weight: None,
             background: [0; 3],
+            fog: None,
             clips: BTreeMap::new(),
         }
     }
@@ -678,27 +762,54 @@ pub(crate) fn load_room(path: &Path, unit: &LevelData) -> Result<level::RoomMesh
     Ok(level::unit_room_mesh(unit.source.bytes(path)?)?)
 }
 
-/// Move a room mesh to the realm's morph weight; see [`SceneAssets::apply_realm`].
+/// Move a room mesh to the realm's morph weight and recolor its vertices; see
+/// [`SceneAssets::apply_realm`].
+///
+/// The weight gates both positions and colours: nothing is recomputed while
+/// `*at` already equals it. Colours are written whenever the room authors both
+/// colour lists, even at weight 0, because [`realm::vertex_color`] at weight 0
+/// is the original's scaled material colour. A room without colour lists keeps
+/// an empty buffer and the shader draws white.
 pub(crate) fn morph_room(mesh: &mut SourceMesh, at: &mut Option<i32>, world: &World, realm: &Realm) {
     let weight = realm.vertex_weight();
-    if world.morph.vertices.is_empty() || *at == Some(weight) {
+    if *at == Some(weight) {
         return;
     }
-    *at = Some(weight);
     let room = &world.room;
-    let mut moved: Vec<Option<[i16; 3]>> = vec![None; room.vertices.len()];
-    for record in &world.morph.vertices {
-        if let Some(slot) = moved.get_mut(usize::from(record.vertex)) {
-            *slot = Some(realm::morph_position(record, weight));
-        }
-    }
+    let morph = &world.morph;
     let flat = mesh.positions.len() == room.vertices.len();
     if !flat && mesh.positions.len() != room.faces.len() * 3 {
         return;
     }
+    *at = Some(weight);
+    let source = |index: usize| if flat { index } else { room.faces[index / 3][index % 3] as usize };
+
+    if morph.material_colors.len() == room.vertices.len()
+        && morph.spectral_colors.len() == room.vertices.len()
+    {
+        mesh.colors.resize(mesh.positions.len(), [255, 255, 255]);
+        for (index, color) in mesh.colors.iter_mut().enumerate() {
+            let vertex = source(index);
+            *color = realm::vertex_color(
+                morph.material_colors[vertex],
+                morph.spectral_colors[vertex],
+                weight,
+                realm::ONE,
+            );
+        }
+    }
+
+    if morph.vertices.is_empty() {
+        return;
+    }
+    let mut moved: Vec<Option<[i16; 3]>> = vec![None; room.vertices.len()];
+    for record in &morph.vertices {
+        if let Some(slot) = moved.get_mut(usize::from(record.vertex)) {
+            *slot = Some(realm::morph_position(record, weight));
+        }
+    }
     for (index, position) in mesh.positions.iter_mut().enumerate() {
-        let source = if flat { index } else { room.faces[index / 3][index % 3] as usize };
-        if let Some(Some(point)) = moved.get(source) {
+        if let Some(Some(point)) = moved.get(source(index)) {
             *position = point.map(f32::from);
         }
     }
@@ -743,13 +854,15 @@ pub(crate) fn remap_mesh(
         uvs: source.uvs.clone(),
         indices: source.indices.clone(),
         material_indices,
+        colors: source.colors.clone(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        ActorPose, CameraView, MeshHandle, PlayerFacing, RenderScene, SceneAssets, SourceMesh,
+        ActorPose, CameraView, Fog, MeshHandle, PlayerFacing, RenderScene, SceneAssets,
+        SceneTransform, SourceMesh,
     };
     use crate::engine::class::{RenderClass, classify};
     use crate::engine::live::{LiveArena, LiveObject};
@@ -766,6 +879,7 @@ mod tests {
             indices: vec![0, 1, 2, 1, 2, 3],
             material_indices: vec![1, 1, 1, 2],
             pages: vec![page],
+            colors: Vec::new(),
         }
     }
 
@@ -814,6 +928,95 @@ mod tests {
         assert_eq!(assets.level.positions[4], [0.0, 10.0, 7.0], "face 1 corner 1 is vertex 2");
         assert_eq!(assets.level.positions[0], [0.0; 3], "unmorphed vertices are untouched");
         assert_eq!(assets.background, [4, 0x30, 0x50]);
+    }
+
+    #[test]
+    fn room_vertex_colours_blend_to_the_raw_spectral_value_at_full_weight() {
+        use crate::engine::realm::{ONE, Realm, TICK_TIME_MULT, vertex_color};
+        let mut assets = SceneAssets::for_test(
+            SourceMesh {
+                positions: vec![[0.0; 3]; 3],
+                ..SourceMesh::default()
+            },
+            &[],
+        );
+        let mut world = crate::engine::world::World::default();
+        world.room.vertices = vec![[0, 0, 0], [1, 0, 0], [0, 1, 0]];
+        world.room.faces = vec![[0, 1, 2]];
+        world.morph.material_colors = vec![0x0C63, 0x0C63, 0x0C63];
+        world.morph.spectral_colors = vec![0x2841, 0x2841, 0x2841];
+
+        let mut realm = Realm::default();
+        assets.apply_realm(&world, &realm);
+        assert_eq!(
+            assets.level.colors,
+            vec![[24, 24, 24]; 3],
+            "weight 0 is the scaled material colour"
+        );
+
+        realm.set_instant();
+        realm.request_shift();
+        realm.step(TICK_TIME_MULT);
+        assets.apply_realm(&world, &realm);
+        assert_eq!(
+            assets.level.colors,
+            vec![[8, 16, 80]; 3],
+            "full weight lands on the raw spectral value"
+        );
+        assert_eq!(
+            assets.level.colors[0],
+            vertex_color(0x0C63, 0x2841, ONE, ONE),
+            "the production path is the tested blend with scale ONE"
+        );
+    }
+
+    #[test]
+    fn fog_is_clear_at_the_near_plane_and_white_at_the_far_plane() {
+        let scene = RenderScene {
+            fog: Some(Fog {
+                near: 100.0,
+                far: 1000.0,
+            }),
+            ..RenderScene::default()
+        };
+        assert_eq!(scene.fog_factor(100.0), 1.0, "the near plane is unfogged");
+        assert_eq!(scene.fog_factor(1000.0), 0.0, "the far plane is fully fogged");
+        assert_eq!(
+            RenderScene::default().fog_factor(5000.0),
+            1.0,
+            "a unit without fog data keeps the factor at one"
+        );
+    }
+
+    #[test]
+    fn fog_depth_is_in_render_units_so_the_scene_scale_cancels() {
+        let fog = Fog {
+            near: 100.0,
+            far: 1000.0,
+        };
+        let level = 550.0;
+        let one = RenderScene {
+            fog: Some(fog),
+            transform: SceneTransform {
+                center: [0.0; 3],
+                scale: 1.0,
+            },
+            ..RenderScene::default()
+        };
+        let three = RenderScene {
+            fog: Some(fog),
+            transform: SceneTransform {
+                center: [0.0; 3],
+                scale: 3.0,
+            },
+            ..RenderScene::default()
+        };
+        assert!((one.fog_factor(level) - 0.5).abs() < 1e-6);
+        assert_eq!(
+            one.fog_factor(level),
+            three.fog_factor(level * 3.0),
+            "the same level-space distance fogs the same at any scene scale"
+        );
     }
 
     fn assets() -> SceneAssets {

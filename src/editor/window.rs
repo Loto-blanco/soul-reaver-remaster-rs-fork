@@ -122,6 +122,7 @@ impl App {
             meshes: Vec::new(),
             material_pages: Vec::new(),
             background: [13, 16, 19],
+            fog: None,
         };
         let scene = match &mut self.editor.open {
             None => &empty,

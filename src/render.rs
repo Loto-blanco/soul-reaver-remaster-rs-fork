@@ -1612,10 +1612,14 @@ struct VOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) world: vec3<f32>,
     @location(1) uv: vec2<f32>,
+    @location(2) color: vec4<f32>,
+    @location(3) view_depth: f32,
 };
 
 struct Uniforms {
     mvp: mat4x4<f32>,
+    fog_color: vec4<f32>,
+    fog_params: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -1625,11 +1629,13 @@ struct Uniforms {
 @group(1) @binding(3) var samp: sampler;
 
 @vertex
-fn vs(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>) -> VOut {
+fn vs(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) color: vec4<f32>) -> VOut {
     var out: VOut;
     out.clip = u.mvp * vec4<f32>(pos, 1.0);
     out.world = pos;
     out.uv = uv;
+    out.color = color;
+    out.view_depth = out.clip.w;
     return out;
 }
 
@@ -1660,8 +1666,12 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let spec_intensity = s.r;
     let spec = pow(ndh, 32.0) * spec_intensity;
 
-    let lit = d * (0.20 + 0.80 * ndl) + vec3<f32>(spec);
-    return vec4<f32>(lit, 1.0);
+    let lit = (d * (0.20 + 0.80 * ndl) + vec3<f32>(spec)) * in.color.rgb;
+    var fog = 1.0;
+    if (u.fog_params.z > 0.5 && u.fog_params.y > u.fog_params.x) {
+        fog = clamp((u.fog_params.y - in.view_depth) / (u.fog_params.y - u.fog_params.x), 0.0, 1.0);
+    }
+    return vec4<f32>(mix(u.fog_color.rgb, lit, fog), 1.0);
 }
 "#;
 
@@ -1670,7 +1680,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 pub(crate) struct TVertex {
     pub(crate) pos: [f32; 3],
     pub(crate) uv: [f32; 2],
-    pub(crate) _pad: f32,
+    /// Packed `Unorm8x4` at offset 20: `[r, g, b, 255]` little-endian.
+    pub(crate) color: u32,
 }
 
 pub(crate) fn upload_rgba_texture(
@@ -1768,7 +1779,9 @@ pub(crate) fn textured_uniform_layout(
         label: Some(label),
         entries: &[wgpu::BindGroupLayoutEntry {
             binding: 0,
-            visibility: wgpu::ShaderStages::VERTEX,
+            // The fragment stage reads the fog colour and range, so the block
+            // must be visible to both stages.
+            visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Uniform,
                 has_dynamic_offset: false,
@@ -1869,6 +1882,11 @@ pub(crate) fn build_textured_pipeline(
                         offset: 12,
                         shader_location: 1,
                     },
+                    wgpu::VertexAttribute {
+                        format: wgpu::VertexFormat::Unorm8x4,
+                        offset: 20,
+                        shader_location: 2,
+                    },
                 ],
             })],
             compilation_options: wgpu::PipelineCompilationOptions::default(),
@@ -1959,7 +1977,7 @@ impl<'window> TexturedMeshState<'window> {
 
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("srm textured mvp"),
-            size: 64,
+            size: 96,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -2031,7 +2049,7 @@ impl<'window> TexturedMeshState<'window> {
             .map(|(p, uv)| TVertex {
                 pos: *p,
                 uv: [uv[0] as f32 / 255.0, uv[1] as f32 / 255.0],
-                _pad: 0.0,
+                color: 0xFFFF_FFFF,
             })
             .collect();
         let vbytes: &[u8] = bytemuck::cast_slice(&vertices);
