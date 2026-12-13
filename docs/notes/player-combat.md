@@ -1,0 +1,88 @@
+# Raziel's attacks
+
+How Raziel attacks with bare hands: where the attacks are stored, how a combo
+goes on and what moves him. CONFIRMED in the binary and the shipped data unless
+marked otherwise. Print the table with `tools/py/player_attacks.py`.
+
+## 1. The attack table
+
+The data block of `raziel__` (object header `+0x1C`) has at `+0x10` a list of
+combos that ends where `+0x14` points. A combo is a list of pointers to 36-byte
+records, ended by `0`; an unused combo is `0`.
+
+| Offset | Meaning |
+|---|---|
+| `+0x00` u8 | clip of `RAZIEL.SRA` |
+| `+0x01`, `+0x02` u8 | interpolation frames into it and its curve |
+| `+0x03` u8 | interpolation frames into the idle clip after it |
+| `+0x04` u8 | frame a queued next attack starts at |
+| `+0x05` u8 | first frame a press counts for the next attack |
+| `+0x08` u8 | hands that send the hit monster an extra effect (bits 0, 1) |
+| `+0x0B` to `+0x1F` | glow of the hands, except `+0x0F` |
+| `+0x0F` u8 | frames the push back takes |
+| `+0x20` i16 | distance of the push back |
+| `+0x22` u16 | damage, `0x1000` = 1 |
+
+`+0x06`, `+0x07`, `+0x09` and `+0x0A` are UNKNOWN. A frame is 100 time units of
+the clip, 1/30 s.
+
+Which combo plays: `0` standing, `10` on the run, plus 1, 2, 4 or 3 with a held
+weapon of type 1, 2, 3 or the Soul Reaver. `5` to `9` end a fight with a special
+move (INFERRED from their push of 500 to 900).
+
+Bare hands:
+
+| Combo | Step | Clip | Next at | Accepts from | Push | Damage |
+|---|---:|---:|---:|---:|---|---|
+| standing | 1 | 132 | 11 | 1 | 120 in 13 frames | `0x7D0` |
+| | 2 | 133 | 12 | 2 | 200 in 10 | `0x1000` |
+| | 3 | 134 | 15 | 20 | 300 in 4 | `0x1770` |
+| running | 1, 3 | 139 | 16 | 1 | 200 in 4 | `0x1000` |
+| | 2 | 223 | 16 | 1 | 200 in 4 | `0x1000` |
+
+## 2. The attack state
+
+- A press within the accepted frames queues the next attack. It starts at the
+  record's frame, or when the clip ends. Other presses are lost.
+- After the last record a combo goes on with its **second** one. The standing
+  one never does: clip 134 ends at frame 12, before it accepts a press.
+- When a clip ends without a queued press, standing Raziel returns to idle. On
+  the run he goes on running, and a queued attack also needs the stick held.
+- **On the run only the torso** (section 1) attacks. The legs stay in the move
+  state, so he keeps running and turning.
+- **Standing**, the stick does nothing until the hands are done. Then it turns
+  him, but he does not walk.
+- A jump press is kept until the hands are done and becomes the running jump.
+- The root travel of the clip moves him: clip 133 lunges 497 units ahead and
+  clip 134 another 473.
+
+## 3. When the hands can hit
+
+It is not in the record. The clips have events of type 2 whose payload is two
+`u16`: an action and a mask of hands (bit 0 bone 31, bit 1 bone 41). Action 1
+switches the hands on, 2 off.
+
+| Clip | Hand | On | Off | Length |
+|---|---|---:|---:|---:|
+| 132 | 31 | 0 | 5 | 12 frames |
+| 133 | 41 | 1 | 8 | 12 |
+| 134 | 31 | 2 | 8 | 12 |
+| 139 | 31 | 7 | 10 | 18 |
+| 223 | 41 | 7 | 10 | 18 |
+
+## 4. In the engine
+
+- `player_moves` reads the table, and the clips from `OBJECT/RAZIEL.SRA` beside
+  the archive. Without that file the attack button does nothing.
+- `engine::player_attack` is the state, `FrameState::tick_swing` moves him.
+- The window uses `E`, which is also the button to use things, as in the
+  original: it attacks when there is nothing to use. Scripts use `action`.
+- The window shows his jump, fall and glide clips too; until now only `--sra` did.
+
+**For a level editor or a modder.** Damage, push and combo timing are in the
+table. Reach is not a number anywhere: it is the path of the hands in the clip
+plus its root travel.
+
+**Not modelled:** held weapons and the Soul Reaver, the special moves, the glow,
+attacks from the crouch, aiming at a locked enemy, and the original's blend when
+only the torso changes its clip.

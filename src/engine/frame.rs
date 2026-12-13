@@ -39,6 +39,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::engine::doorway::Doorway;
@@ -124,11 +125,21 @@ pub struct PlayerClip {
     pub clip: usize,
     pub interp_frames: u8,
     pub looping: bool,
+    /// Interpolation frames into whatever follows; `0` leaves it to that.
+    pub leave_frames: u8,
+    /// Tells two attacks with the same clip apart.
+    pub serial: u64,
+    /// Only the torso plays it; the legs go on with the motion map.
+    pub torso: bool,
 }
 
 impl PlayerClip {
     const fn once(clip: usize, interp_frames: u8) -> Self {
-        Self { clip, interp_frames, looping: false }
+        Self { clip, interp_frames, looping: false, leave_frames: 0, serial: 0, torso: false }
+    }
+
+    const fn looped(clip: usize, interp_frames: u8) -> Self {
+        Self { looping: true, ..Self::once(clip, interp_frames) }
     }
 }
 
@@ -142,12 +153,14 @@ use crate::engine::interaction::{
 };
 use crate::engine::live::{LiveArena, LiveId, LiveObject};
 use crate::engine::monster::{GROUND_PROBE_DEPTH, MonsterBrain, MonsterSetup};
-use crate::engine::perception::{Prey, SenseTurns};
+use crate::engine::perception::{self, Prey, SenseTurns};
+use crate::engine::player_attack::Swing;
 use crate::engine::player_health::HealthEvent;
 use crate::engine::realm::{self, Realm, RealmAnchor, TICK_TIME_MULT};
 use crate::engine::synthetic_locomotion::{self, SyntheticPatrol};
 use crate::engine::tracker::{ObjectTracker, TrackerError};
 use crate::engine::world::World;
+use crate::player_moves::{PlayerMoves, RUNNING, STANDING};
 use crate::pose;
 
 /// The player's authored placed name. The spawn policy binds this record.
@@ -446,6 +459,12 @@ pub struct FrameState {
     player_air_clip: Option<PlayerClip>,
     /// In the crouch state (`player-physics.md` §5f).
     player_crouching: bool,
+    /// Raziel's attacks, the one in progress, how many there were, and what is
+    /// left of the last step of its clip in 1/4096 units.
+    player_moves: Arc<PlayerMoves>,
+    player_swing: Option<Swing>,
+    player_swings: u64,
+    player_carry: [i64; 2],
     /// The last non-zero move input `[right, forward]`.
     player_heading: [i32; 2],
     /// Raziel's facing, a binary angle (`player_physics` convention); `None`
@@ -527,6 +546,10 @@ impl FrameState {
             player_glide_requested: false,
             player_air_clip: None,
             player_crouching: false,
+            player_moves: Arc::default(),
+            player_swing: None,
+            player_swings: 0,
+            player_carry: [0; 2],
             player_heading: [0, 1],
             player_facing: None,
             player_grounded: false,
@@ -868,7 +891,10 @@ impl FrameState {
         }
         if self.player_crouching {
             // The crouch state's hold: clip 4, 8 interpolation frames, loop.
-            return Some(PlayerClip { clip: 4, interp_frames: 8, looping: true });
+            return Some(PlayerClip::looped(4, 8));
+        }
+        if let Some(swing) = &self.player_swing {
+            return swing.clip(&self.player_moves);
         }
         match self.player_jump? {
             PlayerJump::Prepare { kind, .. } => Some(kind.crouch_clip()),
@@ -879,7 +905,7 @@ impl FrameState {
                 match lean {
                     1 => PlayerClip::once(43, 6),
                     -1 => PlayerClip::once(44, 6),
-                    _ => PlayerClip { clip: 18, interp_frames: 5, looping: true },
+                    _ => PlayerClip::looped(18, 5),
                 }
             }),
         }
@@ -1069,6 +1095,63 @@ impl FrameState {
             anchor: RealmAnchor::new(position, spectral_offset),
             monster,
         });
+    }
+
+    /// What Raziel's attacks do. Without them the attack button does nothing.
+    pub fn set_player_moves(&mut self, moves: PlayerMoves) {
+        self.player_moves = Arc::new(moves);
+    }
+
+    /// Attacks Raziel has started, every record of a combo counted.
+    pub fn player_swings(&self) -> u64 {
+        self.player_swings
+    }
+
+    /// Raziel's attack state (`docs/notes/player-combat.md`). Returns the world
+    /// step of its clip while it holds him, `None` when he moves freely.
+    fn tick_swing(&mut self, stick: Option<i64>) -> Option<[i32; 2]> {
+        let moves = Arc::clone(&self.player_moves);
+        let free = self.player_grounded && self.player_jump.is_none() && !self.player_health.dying();
+        if !free {
+            self.player_swing = None;
+            return None;
+        }
+        let pressed = self.current_input.is_pressed(InputButton::Action);
+        if self.player_swing.is_none() && pressed && !self.player_crouching {
+            let combo = if self.player_moving && stick.is_some() { RUNNING } else { STANDING };
+            self.player_swing = Swing::start(&moves, combo, self.player_swings + 1);
+            if self.player_swing.is_some() {
+                self.player_swings += 1;
+                self.player_carry = [0; 2];
+                let heading = direction_angle(self.player_heading).unwrap_or(1024);
+                self.player_facing.get_or_insert(heading);
+            }
+            return self.player_swing.as_ref().filter(|swing| !swing.running()).map(|_| [0; 2]);
+        }
+        let swing = self.player_swing.as_mut()?;
+        let running = swing.running();
+        let tick = swing.tick(&moves, pressed, stick.is_some());
+        self.player_swings = swing.serial();
+        if !running && swing.spent(&moves) {
+            // Physics mode 2: he turns toward the stick but stays in place.
+            if let (Some(facing), Some(target)) = (self.player_facing, stick) {
+                self.player_facing = Some(approach(facing, target, turn_step(angle_diff(facing, target))));
+            }
+        }
+        if tick.over {
+            self.player_swing = None;
+        }
+        if running {
+            return None;
+        }
+        let facing = self.player_facing.unwrap_or(1024);
+        // The model looks along -y, Raziel's angle 0 along +x.
+        let step = perception::turned(tick.travel, facing + 0x400);
+        Some([0, 1].map(|axis| {
+            let total = self.player_carry[axis] + step[axis];
+            self.player_carry[axis] = total.rem_euclid(0x1000);
+            total.div_euclid(0x1000) as i32
+        }))
     }
 
     /// The model-space point of the player that monsters try to see.
@@ -1503,16 +1586,24 @@ impl FrameState {
         {
             self.player_crouching = true;
         }
+        let mut jump_pressed = self.current_input.is_pressed(InputButton::Jump);
+        let mut jump_from_swing = false;
+        if let Some(swing) = self.player_swing.as_mut().filter(|swing| !swing.running()) {
+            // A standing attack keeps the press until the hands are done.
+            swing.jump |= jump_pressed;
+            jump_pressed = swing.jump && swing.spent(&self.player_moves);
+            jump_from_swing = jump_pressed;
+        }
         // A press while grounded starts the crouch; take-off follows when the
         // crouch animation ends (`player_physics`).
         let mut takeoff = None;
         match self.player_jump {
-            None if self.player_grounded
-                && self.current_input.is_pressed(InputButton::Jump) =>
-            {
+            None if self.player_grounded && jump_pressed => {
                 self.player_crouching = false;
                 let moving = self.player_moving;
-                let kind = if self.current_input.is_held(InputButton::Crouch) {
+                let kind = if jump_from_swing {
+                    JumpKind::Running
+                } else if self.current_input.is_held(InputButton::Crouch) {
                     JumpKind::High { moving }
                 } else if moving {
                     JumpKind::Running
@@ -1569,7 +1660,9 @@ impl FrameState {
             _ => {}
         }
         self.update_glide_request();
+        let swung = self.tick_swing(direction_angle([right, forward]));
         let planned = match self.player_jump {
+            None if swung.is_some() => swung.filter(|step| *step != [0, 0]),
             Some(PlayerJump::Prepare { .. }) => None,
             Some(PlayerJump::Glide { .. }) => self
                 .player_facing
@@ -3136,6 +3229,64 @@ mod tests {
         assert!(peak > 0, "the jump must rise");
         assert_eq!(peak, 741, "the original standing jump peaks at 741 units");
         assert!(landed, "the jump must come back down");
+    }
+
+    /// The clips a player with attacks shows, and where he ends, when `held`
+    /// is held and the attack button is tapped every `tap` ticks.
+    fn attack_run(held: Option<InputButton>, tap: u64, ticks: u64) -> (Vec<Option<usize>>, FrameState) {
+        let mut world = world_with_floor(0, 0);
+        world.collision = floor_mesh(&[(0, -5000, 5000, -5000, 5000)]);
+        let mut frame = FrameState::new(world);
+        frame.set_player_moves(crate::engine::player_attack::tests::moves());
+        tick(&mut frame, 0);
+        if let Some(button) = held {
+            frame.queue_input(InputEvent::press(button));
+        }
+        let mut shown = vec![None];
+        for index in 1..ticks {
+            if index % tap == 5 {
+                frame.queue_input(InputEvent::press(InputButton::Action));
+                frame.queue_input(InputEvent::release(InputButton::Action));
+            }
+            tick(&mut frame, index);
+            if shown.last() != Some(&clip_of(&frame)) {
+                shown.push(clip_of(&frame));
+            }
+        }
+        (shown, frame)
+    }
+
+    #[test]
+    fn the_attack_button_plays_the_combo_and_its_clips_carry_him() {
+        let (shown, frame) = attack_run(None, 1000, 60);
+        assert_eq!(shown, vec![None, Some(132), None], "one press");
+        assert_eq!(frame.player_position().map(|at| at[1]), Some(0), "the first clip stays in place");
+        let (shown, frame) = attack_run(None, 6, 55);
+        assert_eq!(shown[..4], [None, Some(132), Some(133), Some(134)]);
+        assert_eq!(frame.player_swings(), 3);
+        // The second clip lunges 100 ahead: along +y, where he starts looking.
+        assert!(matches!(frame.player_position(), Some([0, 60..=100, _])), "{:?}", frame.player_position());
+    }
+
+    #[test]
+    fn he_runs_on_while_his_torso_attacks() {
+        let (shown, attacking) = attack_run(Some(InputButton::Forward), 6, 40);
+        assert_eq!(shown, vec![None, Some(139), Some(223)]);
+        assert!(attacking.player_clip().is_some_and(|clip| clip.torso));
+        let (_, running) = attack_run(Some(InputButton::Forward), 1000, 40);
+        assert_eq!(attacking.player_position(), running.player_position());
+    }
+
+    #[test]
+    fn a_jump_waits_for_the_hands() {
+        let mut frame = attack_run(None, 1000, 8).1;
+        frame.queue_input(InputEvent::press(InputButton::Jump));
+        tick(&mut frame, 8);
+        assert_eq!(clip_of(&frame), Some(132), "the press is kept");
+        for index in 9..20 {
+            tick(&mut frame, index);
+        }
+        assert_eq!(clip_of(&frame), Some(26), "the running jump");
     }
 
     fn clip_of(frame: &FrameState) -> Option<usize> {

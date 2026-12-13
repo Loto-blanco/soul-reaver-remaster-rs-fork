@@ -1280,6 +1280,7 @@ fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedCounts, RunE
     let player = frame.player();
     let mut player_profile: Option<ActorProfile> = None;
     let mut player_sight_point = None;
+    let mut player_moves = None;
     let mut counts = SeedCounts::default();
     type Resolved = (bool, Option<ActorProfile>, RenderClass, Option<MonsterAttributes>);
     let mut resolved: BTreeMap<String, Resolved> = BTreeMap::new();
@@ -1317,6 +1318,7 @@ fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedCounts, RunE
             player_sight_point = completion
                 .asset()
                 .and_then(|asset| crate::object::bone_rest_position(&asset.model, PLAYER_SIGHT_BONE));
+            player_moves = completion.asset().and_then(|asset| asset.moves.clone());
             continue;
         }
 
@@ -1368,6 +1370,9 @@ fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedCounts, RunE
     }
     if let Some(point) = player_sight_point {
         frame.set_player_sight_point(point);
+    }
+    if let Some(moves) = player_moves {
+        frame.set_player_moves(moves);
     }
     Ok(counts)
 }
@@ -1969,6 +1974,9 @@ fn run_scripted(
     outln!("{}", realm_line(&frame));
     if let Some(line) = monster_line(&frame) {
         outln!("{line}");
+    }
+    if frame.player_swings() > 0 {
+        outln!("raziel attacks={}", frame.player_swings());
     }
     if options.cull_report {
         outln!("{}", cull_report(&frame).line());
@@ -2917,10 +2925,7 @@ impl PlayApp {
         let grounded = self.frame.player_grounded();
         let moving = self.frame.player_moving();
         let vertical_velocity = self.frame.player_vertical_velocity();
-        let state_clip = self.frame.player_clip().map(|clip| {
-            let mode = if clip.looping { PlaybackLoop::Loop } else { PlaybackLoop::Once };
-            (clip.clip, clip.interp_frames, mode)
-        });
+        let state_clip = self.frame.player_clip().map(Into::into);
         if self.player_anim.is_none()
             && let (Some(animation), Some(selector)) = (&self.animation, &self.clip_selector)
         {
@@ -2979,6 +2984,7 @@ impl PlayApp {
             );
         }
         self.actors.follow_monsters(self.frame.monsters());
+        self.actors.follow_player(player, tick, self.frame.player_clip().map(Into::into));
         let mut poses = self.actors.poses(
             self.frame.live(),
             tick,
@@ -3203,7 +3209,12 @@ impl PlayApp {
                 {
                     // The activation is logged; `about_to_wait` drains and prints
                     // it once, so the line is never duplicated here.
-                    let _ = self.frame.activate_nearest(InteractTrigger::Key);
+                    // The original has one button: with nothing to use near
+                    // him, Raziel attacks.
+                    if self.frame.activate_nearest(InteractTrigger::Key).is_none() {
+                        self.frame.queue_input(InputEvent::press(InputButton::Action));
+                        self.frame.queue_input(InputEvent::release(InputButton::Action));
+                    }
                 }
                 _ => {}
             }

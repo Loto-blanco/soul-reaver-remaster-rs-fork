@@ -77,6 +77,7 @@ mod monster_anim;
 mod monster_data;
 // Attacks, combat distances and clip travel (`docs/notes/monster-combat.md`).
 mod monster_moves;
+mod player_moves;
 mod object;
 mod object_texture;
 // Pure packed-channel frame-table decoder; the `.SRA` loader and `--animate`
