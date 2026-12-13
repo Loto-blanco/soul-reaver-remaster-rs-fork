@@ -118,5 +118,8 @@ room. The `exit` line of a `.level` file gives them their way back.
 
 - `warpgate` doorways (22 in the archive) belong to the warp gate network. The
   code that picks their unit is known to exist; it is not implemented.
-- The other signals of trigger faces (1100 in the archive, most of them empty).
+- The other signals of trigger faces. Reached from a face, only **2** of the 896
+  actions in 1,180 records carry a signal other than 18, and both are signal 0
+  with an empty name (`event-system.md` section 1). The earlier figure of 1,100
+  counted signal ids present in the table, not actions reachable from a face.
 - The 15 archive doorways whose twin does not exist.

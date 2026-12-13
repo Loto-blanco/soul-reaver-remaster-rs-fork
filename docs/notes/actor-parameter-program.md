@@ -83,10 +83,15 @@ Two facts explain the absence:
   and has no entry-pointer array.
 
 So the runtime actor block, and with it the program list, are built in memory at
-load from compact file tables. The file-side table that seeds the program list
-was **not located**; see the UNKNOWN list. This is an honest negative, not a
-misread: the encoding was read from the machine code and then used to reject the
-data, and the rejection is exhaustive.
+load from compact file tables. No object container carries that table. The
+file-side source is the **level's per-instance parameter list at placed record
+`+0x30`**: same `u16 opcode, u16 count, count x u32` encoding, same
+`4 + 4*count` step, same zero terminator, and the dispatch set matches once the
+three values this switch does not handle (18, 19 and 26) are read as the scenery
+handlers of `monster-params.md` (`event-system.md` section 5). The negative for
+the containers stands and is exhaustive: the encoding was read from the machine
+code and then used to reject the data. The source is simply in the level record,
+not in the asset.
 
 ## 2. The confirmed opcode encoding
 
