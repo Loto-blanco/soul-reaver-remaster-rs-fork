@@ -1,7 +1,7 @@
 //! The bars and panels around the level. The text is in Spanish, the language
 //! of the person who edits with it.
 
-use egui::{Align, Button, Color32, DragValue, Key, KeyboardShortcut, Layout, Modifiers, Panel, Rect, RichText, ScrollArea, TextEdit, Ui};
+use egui::{Align, Button, Color32, DragValue, Event, Key, KeyboardShortcut, Layout, Modifiers, Panel, Rect, RichText, ScrollArea, TextEdit, Ui};
 
 use super::library::Origin;
 use super::{Editor, Leave, Page};
@@ -20,7 +20,7 @@ const PLAY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F5);
 /// The longest name a new level can have: a link stores it with a number.
 const LONGEST_NAME: usize = 8;
 
-const HELP: [(&str, &str); 13] = [
+const HELP: [(&str, &str); 15] = [
     ("Clic", "elegir un objeto"),
     ("Arrastrar un objeto", "moverlo por el suelo"),
     ("Mayús + arrastrar", "subirlo o bajarlo"),
@@ -31,6 +31,8 @@ const HELP: [(&str, &str); 13] = [
     ("R / Mayús + R", "girarlo 45 grados"),
     ("Ctrl+D", "duplicarlo"),
     ("Supr", "quitarlo"),
+    ("Ctrl+C / Ctrl+V", "en Geometría: copiar y pegar paredes o pasillos, también de otro nivel"),
+    ("Mayús + clic", "en Geometría: elegir varias partes; al pegar, poner varias"),
     ("Ctrl+Z / Ctrl+Y", "deshacer / rehacer"),
     ("Ctrl+S", "guardar"),
     ("F5", "guardar y probar el nivel en el juego"),
@@ -85,14 +87,47 @@ impl Editor {
             self.change(|level| level.redo());
         }
         if hit(&COPY) {
-            self.duplicate();
+            if self.page != Page::Geometry {
+                self.duplicate();
+            } else if self.copy_faces() {
+                self.paste();
+            }
+        }
+        if self.page == Page::Geometry {
+            let [copy, cut, paste] = ctx.input(|input| {
+                let wanted: [fn(&Event) -> bool; 3] =
+                    [|event| *event == Event::Copy, |event| *event == Event::Cut, |event| matches!(event, Event::Paste(_))];
+                wanted.map(|wanted| input.events.iter().any(wanted))
+            });
+            if (copy || cut) && self.copy_faces() {
+                // Without any text on the clipboard Ctrl+V is not reported.
+                ctx.copy_text("Soul Reaver".to_string());
+                if cut {
+                    self.erase_faces();
+                }
+            }
+            if paste {
+                self.paste();
+            }
         }
         let key = |modifiers, key| ctx.input_mut(|input| input.consume_key(modifiers, key));
         if key(Modifiers::NONE, Key::Delete) {
-            self.remove_selected();
+            if self.page == Page::Geometry { self.erase_faces() } else { self.remove_selected() }
         }
-        if key(Modifiers::NONE, Key::Escape) && self.adding.take().is_none() {
-            self.selected = None;
+        if key(Modifiers::NONE, Key::Escape) && !std::mem::take(&mut self.pasting) && self.adding.take().is_none() {
+            (self.selected, self.piece) = (None, None);
+            self.faces.clear();
+        }
+        if self.page == Page::Geometry {
+            if key(Modifiers::NONE, Key::F) {
+                self.look_at_faces();
+            }
+            if key(Modifiers::SHIFT, Key::R) {
+                self.turn_piece(-1024);
+            } else if key(Modifiers::NONE, Key::R) {
+                self.turn_piece(1024);
+            }
+            return;
         }
         if key(Modifiers::NONE, Key::F)
             && let (Some(open), Some(object)) = (&mut self.open, self.selected)
@@ -133,6 +168,7 @@ impl Editor {
             if button(ui, opened, "Probar", "F5: guarda y abre el juego en este nivel") {
                 self.play();
             }
+            self.sample_note(ui);
             if !self.is_saved() {
                 ui.label(RichText::new("Sin guardar").color(WARM));
             }
@@ -154,6 +190,9 @@ impl Editor {
                 ui.weak(match (&self.open, self.selected, self.drag.is_some()) {
                     (None, ..) => "",
                     _ if self.adding.is_some() => "Clic en el suelo para colocarlo · Mayús: colocar varios · Esc cancela",
+                    _ if self.pasting => "Clic para ponerlo · R gira · Mayús: poner varios · Esc cancela",
+                    _ if self.page == Page::Geometry && self.piece.is_some() => "Arrastra para mover · Mayús: subir o bajar · R gira · Supr quita",
+                    _ if self.page == Page::Geometry => "Clic en una pared o en el suelo · Mayús: varios · Ctrl+C copia · Supr abre un hueco",
                     _ if self.page == Page::Textures => "Clic en una pared o en el suelo para elegir su textura",
                     (_, _, true) => "Mayús: subir o bajar",
                     (_, Some(_), _) => "Arrastra para mover · R gira · F enfoca · Supr quita",
@@ -208,8 +247,7 @@ impl Editor {
                     })
                     .inner;
                 if response.clicked() && current != Some(&entry.name) {
-                    // The demo is not part of an experience, only a source for it.
-                    *(if entry.origin == Origin::Demo { &mut base } else { &mut chosen }) = Some(entry.name.clone());
+                    chosen = Some(entry.name.clone());
                 }
                 response.context_menu(|ui| {
                     if ui.button("Crear un nivel nuevo a partir de este...").clicked() {
@@ -230,10 +268,11 @@ impl Editor {
     fn inspector(&mut self, ui: &mut Ui) {
         ui.set_min_width(ui.available_width());
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            for (page, name) in [(Page::Level, "Objetos"), (Page::Add, "Añadir"), (Page::Textures, "Texturas")] {
-                if ui.selectable_value(&mut self.page, page, RichText::new(name).size(15.0)).clicked() {
-                    self.adding = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for (page, name) in [(Page::Level, "Objetos"), (Page::Add, "Añadir"), (Page::Textures, "Texturas"), (Page::Geometry, "Geometría")] {
+                if ui.selectable_value(&mut self.page, page, RichText::new(name).size(14.0)).clicked() {
+                    (self.adding, self.pasting) = (None, false);
                 }
             }
         });
@@ -242,6 +281,7 @@ impl Editor {
             Page::Level => {}
             Page::Add => return self.palette(ui),
             Page::Textures => return self.textures(ui),
+            Page::Geometry => return self.geometry(ui),
         }
         let Some(open) = &self.open else { return };
         match self.selected.and_then(|object| Some((object, open.level.facts.objects.objects.get(object)?.clone()))) {

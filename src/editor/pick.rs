@@ -17,7 +17,14 @@ fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
-fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+/// The direction a triangle faces, 1 long.
+pub fn normal([a, b, c]: [[f32; 3]; 3]) -> [f32; 3] {
+    let normal = cross(sub(b, a), sub(c, a));
+    let length = dot(normal, normal).sqrt().max(f32::MIN_POSITIVE);
+    normal.map(|value| value / length)
+}
+
+pub fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 

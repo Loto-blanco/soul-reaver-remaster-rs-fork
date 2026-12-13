@@ -182,7 +182,7 @@ impl Editor {
 
     /// Give the chosen faces, or every face that shows `from`, another texture.
     fn put_texture(&mut self, from: Tile, to: Tile) {
-        let faces = if self.everywhere { Vec::new() } else { self.faces.clone() };
+        let faces: Vec<usize> = if self.everywhere { Vec::new() } else { self.faces.iter().copied().collect() };
         self.change(|level| if faces.is_empty() { level.retexture(from, to) } else { level.paint(&faces, to) });
         self.texture = Some(to);
     }

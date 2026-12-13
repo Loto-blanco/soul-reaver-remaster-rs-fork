@@ -73,6 +73,13 @@ pub enum Change {
     Erase { faces: Faces },
 }
 
+impl Change {
+    /// How many faces it adds after those that are there.
+    pub fn added_faces(&self) -> usize {
+        if let Self::Piece { faces, .. } = self { faces.0.len() } else { 0 }
+    }
+}
+
 /// Faces of a room by their numbers, written `3,8-12`. There is at least one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Faces(BTreeSet<usize>);
@@ -81,6 +88,11 @@ pub struct Faces(BTreeSet<usize>);
 const MOST_FACES: usize = 0x2_0000;
 
 impl Faces {
+    pub fn new(faces: impl IntoIterator<Item = usize>) -> Option<Self> {
+        let faces: BTreeSet<usize> = faces.into_iter().collect();
+        (!faces.is_empty()).then_some(Self(faces))
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = usize> + '_ {
         self.0.iter().copied()
     }
@@ -178,6 +190,10 @@ impl Shipped {
         let level = Rc::new(Container::open(&source.bytes(&self.dat).map_err(|error| error.to_string())?)?);
         self.known.borrow_mut().insert(name.to_string(), level.clone());
         Ok(level)
+    }
+
+    pub fn bytes(&self, name: &str) -> Result<Vec<u8>, String> {
+        Ok(Container::clone(&*self.level(name)?).close())
     }
 }
 
@@ -312,7 +328,8 @@ impl LevelEdit {
 }
 
 /// A unit taken apart: where its pointers are, and its data.
-struct Container {
+#[derive(Clone)]
+pub(crate) struct Container {
     pointers: BTreeSet<usize>,
     data: Vec<u8>,
 }
@@ -325,7 +342,7 @@ impl Container {
         Ok(Self { pointers, data: bytes[unit.structure.data_base..].to_vec() })
     }
 
-    fn close(mut self) -> Vec<u8> {
+    pub(crate) fn close(mut self) -> Vec<u8> {
         // No pointer of a shipped unit is the end of its data, not even the
         // end of a list.
         let last = self.data.len();
@@ -698,6 +715,8 @@ pub struct UnitSource {
     /// The loose `.PCM`; `None` for an archive entry.
     pub file: Option<PathBuf>,
     pub entry: usize,
+    /// The name of the level as it shipped, before the changes.
+    pub shipped: String,
     pub edits: Vec<LevelEdit>,
 }
 
@@ -758,15 +777,16 @@ pub fn resolve(dat: &Path, name: &str, experience: Option<&Experience>) -> Optio
     let base = base.as_str();
     let replaced = |experience: &Experience| experience.cut_levels && !experience.keep.contains(&base.to_ascii_lowercase());
     if experience.is_some_and(replaced) && !loose::is_explicit(base) {
-        let cut = loose::level_file(dat, &format!("{}{base}", loose::LOST_PREFIX));
+        let shipped = format!("{}{base}", loose::LOST_PREFIX);
+        let cut = loose::level_file(dat, &shipped);
         if cut.is_some() {
-            return Some(UnitSource { file: cut, entry: 0, edits });
+            return Some(UnitSource { file: cut, entry: 0, shipped, edits });
         }
     }
     let archived = if loose::is_explicit(base) { None } else { level::resolve_unit_entry(dat, base) };
     match archived {
-        Some(entry) => Some(UnitSource { file: None, entry, edits }),
-        None => Some(UnitSource { file: Some(loose::level_file(dat, base)?), entry: 0, edits }),
+        Some(entry) => Some(UnitSource { file: None, entry, shipped: base.to_string(), edits }),
+        None => Some(UnitSource { file: Some(loose::level_file(dat, base)?), entry: 0, shipped: base.to_string(), edits }),
     }
 }
 
@@ -958,7 +978,7 @@ pub(crate) mod tests {
 
     /// Two faces on four corners, the second one without a texture. Corner 3
     /// moves in the spectral realm, where each corner has a colour.
-    fn moving() -> Container {
+    pub(crate) fn moving() -> Container {
         const AT: usize = 0x280;
         let mut unit = Container::open(&unit()).expect("opens");
         unit.data.resize(AT + 0xA0, 0);
@@ -978,10 +998,15 @@ pub(crate) mod tests {
         unit
     }
 
-    fn with_source(text: &str, to: &[u8]) -> Result<Container, String> {
+    /// With `lost:lair1`, the level of [`moving`].
+    pub(crate) fn source() -> Shipped {
         let shipped = Shipped::default();
         shipped.known.borrow_mut().insert("lost:lair1".to_string(), Rc::new(moving()));
-        Container::open(&LevelEdit::parse(text)?.apply(to, &shipped)?)
+        shipped
+    }
+
+    fn with_source(text: &str, to: &[u8]) -> Result<Container, String> {
+        Container::open(&LevelEdit::parse(text)?.apply(to, &source())?)
     }
 
     #[test]

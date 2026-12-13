@@ -91,8 +91,24 @@ it shows instead, only there (`Solo aquí`) or in the whole level
 (`En todo el nivel`). Every texture of the released game, the cut levels and the
 demo is there; write the name of a level, such as `lair`, to see only its own.
 
-**A new level:** right-click a level in the list, or click one of the demo, and
-give it a name. It starts as a copy; the original stays as it is.
+**Walls, corridors and rooms:** the `Geometría` tab copies parts of any level into
+another.
+
+1. Open the level that has the part and click on it. `Shift`+click adds more,
+   `Ampliar` takes what is beside it, `Superficie` the whole wall or floor,
+   `Todo lo unido` the whole room.
+2. `Ctrl`+`C`.
+3. Open your level. To join the part to a wall, choose that wall and press
+   `Borrar` (`Del`): it opens a gap to walk through.
+4. `Ctrl`+`V`, then click where it goes. `R` turns it by 90 degrees, and its
+   nearest corner joins the room's.
+
+A part that was added can be dragged, turned, duplicated and removed like an
+object.
+
+**A new level:** right-click a level in the list and give it a name. It starts as
+a copy; the original stays as it is. The levels of the demo can be opened to copy
+from them, but not changed.
 
 What it cannot do yet is in `docs/level-editor.md` §8.
 
