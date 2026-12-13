@@ -135,7 +135,9 @@ In the engine:
   units; deterministic on one platform).
 - The running jump flies along the facing. The standing jump's air control
   takes the input direction at once.
-- The model faces `player_facing` on the ground.
+- The model faces `player_facing` on the ground. It is drawn a quarter turn
+  further, because the models look along their own `-y` and this angle's `0` is
+  world `+x`.
 - The first move snaps the facing to the input, because the start facing is
   UNKNOWN (the placed record has no rotation).
 - The determinism script's golden hash moved to `0xfc7c_8e71_e00f_e5e1`.
