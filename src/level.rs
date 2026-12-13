@@ -811,6 +811,12 @@ fn room_faces(data: &[u8]) -> Result<(usize, usize), LevelError> {
     Ok((field(ROOM_FACE_COUNT)? as usize, field(ROOM_FACE_OFFSET)? as usize))
 }
 
+/// How many faces a unit's room has, trigger faces included.
+pub fn face_count(bytes: &[u8]) -> Result<usize, LevelError> {
+    let unit = parse_pcm_bytes(bytes)?;
+    Ok(room_faces(&bytes[unit.structure.data_base..])?.0)
+}
+
 /// Where the number of the texture record of the room's face `face` is, for
 /// an editor. It is a byte offset in the room's texture array.
 pub(crate) fn face_texture_field(data: &[u8], face: usize) -> Option<usize> {

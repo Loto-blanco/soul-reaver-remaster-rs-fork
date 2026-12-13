@@ -4,6 +4,7 @@
 //! and `viewport` draw it, `window` connects it to the system.
 
 pub mod document;
+mod geometry;
 pub mod library;
 mod materials;
 mod panels;
@@ -12,6 +13,7 @@ pub mod view;
 mod viewport;
 pub mod window;
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
@@ -53,11 +55,27 @@ enum Page {
     Level,
     Add,
     Textures,
+    Geometry,
 }
 
-/// An object on its way with the pointer.
+impl Page {
+    /// Whether clicks choose walls and floors instead of objects.
+    fn on_walls(self) -> bool {
+        matches!(self, Self::Textures | Self::Geometry)
+    }
+}
+
+/// What the pointer can hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Held {
+    Object(usize),
+    /// The change that put a piece here.
+    Piece(usize),
+}
+
+/// An object or a piece on its way with the pointer.
 struct Drag {
-    object: usize,
+    held: Held,
     from: [i16; 3],
     /// Where the pointer took hold of it.
     grip: [f32; 3],
@@ -91,7 +109,16 @@ pub struct Editor {
     /// The texture that is about to be exchanged, and the faces it was chosen
     /// on.
     texture: Option<Tile>,
-    faces: Vec<usize>,
+    faces: BTreeSet<usize>,
+    /// The change that put the chosen faces here, when they are a piece.
+    piece: Option<usize>,
+    /// What was copied, and whether the next click puts it down.
+    clip: Option<geometry::Clip>,
+    pasting: bool,
+    /// Join pieces to the corners of the room.
+    snap: bool,
+    /// The height of the last ground the pointer was on.
+    ground: f32,
     /// Exchange it in the whole level, not only on those faces.
     everywhere: bool,
     palette: materials::Palette,
@@ -133,7 +160,12 @@ impl Editor {
             models_of: None,
             adding: None,
             texture: None,
-            faces: Vec::new(),
+            faces: BTreeSet::new(),
+            piece: None,
+            clip: None,
+            pasting: false,
+            snap: true,
+            ground: 0.0,
             everywhere: false,
             palette: materials::Palette::default(),
             pictures: materials::Pictures::open(&options.textures),
@@ -174,7 +206,7 @@ impl Editor {
         self.message = (format!("{}: {objects} objetos.", level.unit), false);
         self.open = Some(Open { shown: level.revision, level, view });
         (self.selected, self.hovered, self.drag, self.adding) = (None, None, None, None);
-        self.texture = None;
+        (self.texture, self.piece, self.pasting) = (None, None, false);
         self.faces.clear();
         Ok(())
     }
@@ -288,6 +320,7 @@ impl Editor {
         {
             open.shown = open.level.revision;
             let outcome = open.view.update(&open.level, &mut self.models);
+            self.check_chosen_faces();
             self.report(outcome, "");
         }
     }

@@ -1,12 +1,12 @@
 //! The level in 3D: the camera, the scene to draw and what the pointer is on.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::document::Document;
-use super::pick::Ray;
+use super::pick::{self, Ray};
 use crate::engine::collision::CollisionMesh;
 use crate::engine::scene::{CameraView, DrawItem, MeshData, MeshHandle, RenderScene, SceneTransform, SourceMesh, remap_mesh};
-use crate::level::{self, FaceTexture, ObjectRecord, Tile};
+use crate::level::{self, FaceTexture, ObjectRecord, RoomTriangles, Tile};
 use crate::object::ModelResolver;
 use crate::pose;
 use crate::render::{self, FlyCamera};
@@ -19,6 +19,10 @@ const STEP: i32 = 128;
 const FOCUS: (f32, f32) = (1800.0, 900.0);
 /// How fast the camera flies, in world units a second.
 const SPEED: f32 = 3500.0;
+/// Corners this near to each other are joined when a piece is placed.
+const REACH: f32 = 250.0;
+/// Two faces whose normals differ by less belong to one surface: 15 degrees.
+const FLAT: f32 = 0.966;
 
 /// One placed object as it is drawn.
 struct Shown {
@@ -37,6 +41,7 @@ pub struct View {
     /// What the room's faces showed when it was read, and their numbers in the
     /// file. They are in the order of the room's triangles.
     faces: Vec<(usize, Option<FaceTexture>)>,
+    shape: RoomTriangles,
     floors: CollisionMesh,
     objects: Vec<Shown>,
     models: BTreeMap<String, Option<SourceMesh>>,
@@ -74,6 +79,7 @@ impl View {
             aspect: 1.0,
             room,
             faces: faces(open)?,
+            shape: triangles.clone(),
             floors: CollisionMesh::from_room_triangles(&triangles.vertices, &triangles.faces),
             objects: Vec::new(),
             models: BTreeMap::new(),
@@ -105,6 +111,7 @@ impl View {
             aspect: 1.0,
             room,
             faces: faces(open).expect("decodes"),
+            shape: open.facts.triangles.clone(),
             floors: CollisionMesh::from_room_triangles(&[], &[]),
             objects: Vec::new(),
             models: BTreeMap::new(),
@@ -117,11 +124,15 @@ impl View {
 
     /// Take over the document's present state. The camera stays.
     pub fn update(&mut self, open: &Document, models: &mut ModelResolver) -> Result<(), String> {
-        // Only a change of texture changes the room.
         let faces = faces(open)?;
-        if self.faces != faces {
+        let triangles = &open.facts.triangles;
+        if self.faces != faces || self.shape != *triangles {
             self.room = room(open)?;
             self.faces = faces;
+        }
+        if self.shape != *triangles {
+            self.floors = CollisionMesh::from_room_triangles(&triangles.vertices, &triangles.faces);
+            self.shape = triangles.clone();
         }
         self.objects = open.facts.objects.objects.iter().map(|object| shown(object, self.model(&object.name, models))).collect();
 
@@ -148,13 +159,19 @@ impl View {
     /// Draw the model `name` at a point although it is not in the level, or
     /// stop doing so.
     pub fn show_ghost(&mut self, ghost: Option<(&str, [i16; 3])>, models: &mut ModelResolver) {
+        let name = ghost.map_or("", |(name, _)| name);
+        self.show_mesh(ghost, |view| shown(&ObjectRecord::default(), view.model(name, models)).mesh);
+    }
+
+    /// The same with any mesh. It is made when the name changes.
+    pub fn show_mesh(&mut self, ghost: Option<(&str, [i16; 3])>, mesh: impl FnOnce(&mut Self) -> SourceMesh) {
         let own = self.objects.len() + 1;
         let name = ghost.map(|(name, _)| name.to_string());
         if self.ghost != name {
             self.scene.meshes.truncate(own);
             self.scene.items.truncate(own);
-            if let Some(name) = &name {
-                let mesh = shown(&ObjectRecord::default(), self.model(name, models)).mesh;
+            if name.is_some() {
+                let mesh = mesh(self);
                 self.scene.meshes.push(remap_mesh(&mesh, &mut self.scene.material_pages, &mut self.known));
                 self.scene.items.push(DrawItem { mesh: MeshHandle(own as u32), world: [0; 3], visible: true, class: 0, part: None });
             }
@@ -198,22 +215,84 @@ impl View {
         Some(ray.mesh(&self.room.positions, &self.room.indices, [0.0; 3])?.0)
     }
 
-    /// The textured part of the room that the ray meets: a triangle, or the two
-    /// that make up its rectangle. They are numbered as in the file.
-    pub fn textured_part(&self, ray: &Ray) -> Option<(Vec<usize>, Tile)> {
+    /// The part of the room that the ray meets: a triangle, or the two that make
+    /// up its rectangle. They are numbered as in the file.
+    pub fn part(&self, ray: &Ray) -> Option<BTreeSet<usize>> {
         let (_, hit) = ray.mesh(&self.room.positions, &self.room.indices, [0.0; 3])?;
         let (number, texture) = *self.faces.get(hit)?;
-        let tile = texture?.tile();
+        let tile = |texture: Option<FaceTexture>| texture.map(|texture| texture.tile());
         // The other half shows the same texture across the longest side.
         let [a, b, c] = self.corners_of(hit);
         let length = |[from, to]: &[[f32; 3]; 2]| (0..3).map(|axis| (from[axis] - to[axis]).powi(2)).sum::<f32>();
         let long = [[a, b], [b, c], [c, a]].into_iter().max_by(|x, y| length(x).total_cmp(&length(y)))?;
         let other = (0..self.faces.len()).find(|&face| {
             face != hit
-                && self.faces[face].1.is_some_and(|texture| texture.tile() == tile)
+                && tile(self.faces[face].1) == tile(texture)
                 && long.iter().all(|end| self.corners_of(face).contains(end))
         });
-        Some((std::iter::once(number).chain(other.map(|face| self.faces[face].0)).collect(), tile))
+        Some(std::iter::once(number).chain(other.map(|face| self.faces[face].0)).collect())
+    }
+
+    /// These faces and those beside them, `steps` times over. `flat` goes on
+    /// only where the surface does.
+    pub fn spread(&self, from: &BTreeSet<usize>, steps: usize, flat: bool) -> BTreeSet<usize> {
+        let sides = |face: usize| {
+            let [a, b, c] = self.corners_of(face).map(|corner| corner.map(|value| value as i32));
+            [[a, b], [b, c], [c, a]].map(|[a, b]| if a < b { [a, b] } else { [b, a] })
+        };
+        let mut beside: BTreeMap<[[i32; 3]; 2], Vec<usize>> = BTreeMap::new();
+        for face in 0..self.faces.len() {
+            for side in sides(face) {
+                beside.entry(side).or_default().push(face);
+            }
+        }
+        let mut found: BTreeSet<usize> = (0..self.faces.len()).filter(|&face| from.contains(&self.faces[face].0)).collect();
+        let mut edge: Vec<usize> = found.iter().copied().collect();
+        for _ in 0..steps {
+            let mut next = Vec::new();
+            for face in edge {
+                let normal = pick::normal(self.corners_of(face));
+                for &other in sides(face).iter().flat_map(|side| &beside[side]) {
+                    let goes_on = || pick::dot(normal, pick::normal(self.corners_of(other))) > FLAT;
+                    if (!flat || goes_on()) && found.insert(other) {
+                        next.push(other);
+                    }
+                }
+            }
+            if next.is_empty() {
+                break;
+            }
+            edge = next;
+        }
+        found.into_iter().map(|face| self.faces[face].0).collect()
+    }
+
+    /// Only those of these faces that are drawn.
+    pub fn drawn(&self, faces: &BTreeSet<usize>) -> BTreeSet<usize> {
+        self.faces.iter().map(|face| face.0).filter(|face| faces.contains(face)).collect()
+    }
+
+    /// The step that joins the nearest of `corners` to a corner of the room,
+    /// or none when nothing is near. `apart` are faces that do not count.
+    pub fn snap(&self, corners: &[[f32; 3]], apart: &BTreeSet<usize>) -> [f32; 3] {
+        let room = (0..self.faces.len()).filter(|&face| !apart.contains(&self.faces[face].0)).flat_map(|face| self.corners_of(face));
+        let (mut best, mut step) = (REACH * REACH, [0.0; 3]);
+        // Only those that can be near to any.
+        let edge = |pick: fn(f32, f32) -> f32, from: f32| -> [f32; 3] {
+            std::array::from_fn(|axis| corners.iter().map(|corner| corner[axis]).fold(from, pick))
+        };
+        let (low, high) = (edge(f32::min, f32::INFINITY), edge(f32::max, f32::NEG_INFINITY));
+        let near = |point: &[f32; 3]| (0..3).all(|axis| point[axis] > low[axis] - REACH && point[axis] < high[axis] + REACH);
+        for point in room.filter(near) {
+            for corner in corners {
+                let way: [f32; 3] = std::array::from_fn(|axis| point[axis] - corner[axis]);
+                let length = pick::dot(way, way);
+                if length < best {
+                    (best, step) = (length, way);
+                }
+            }
+        }
+        step
     }
 
     /// What the face with this number in the file shows.
@@ -226,7 +305,7 @@ impl View {
     }
 
     /// The corners of the faces with these numbers in the file.
-    pub fn outline(&self, numbers: &[usize]) -> Vec<[[f32; 3]; 3]> {
+    pub fn outline(&self, numbers: &BTreeSet<usize>) -> Vec<[[f32; 3]; 3]> {
         let shown = self.faces.iter().enumerate().filter(|(_, (number, _))| numbers.contains(number));
         shown.map(|(face, _)| self.corners_of(face)).collect()
     }
@@ -248,6 +327,14 @@ impl View {
     pub fn look_at(&mut self, object: usize) {
         if let Some(corners) = self.corners(object) {
             let middle = std::array::from_fn(|axis| (corners[0][axis] + corners[7][axis]) / 2.0);
+            self.look_from_near(middle);
+        }
+    }
+
+    pub fn look_at_faces(&mut self, faces: &BTreeSet<usize>) {
+        let corners: Vec<[f32; 3]> = self.outline(faces).into_iter().flatten().collect();
+        if !corners.is_empty() {
+            let middle = std::array::from_fn(|axis| corners.iter().map(|corner| corner[axis]).sum::<f32>() / corners.len() as f32);
             self.look_from_near(middle);
         }
     }
@@ -307,6 +394,8 @@ fn marker() -> SourceMesh {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::{FaceTexture, View, marker, shown};
     use crate::editor::document::Document;
     use crate::editor::pick::Ray;
@@ -344,16 +433,22 @@ mod tests {
         // A trigger face, number 2, is not drawn.
         view.faces = [0, 1, 3, 4].map(|number| (number, texture)).to_vec();
         let click = |view: &View, x: f32, y: f32| {
-            view.textured_part(&Ray { from: [x, y, 100.0], step: [0.0, 0.0, -1.0] }).map(|(faces, tile)| (faces, tile.to_string()))
+            view.part(&Ray { from: [x, y, 100.0], step: [0.0, 0.0, -1.0] }).map(Vec::from_iter)
         };
         let tile = || "5:0,0,62,62".to_string();
-        assert_eq!(click(&view, 50.0, 10.0), Some((vec![0, 1], tile())));
-        assert_eq!(click(&view, 74.0, 50.0), Some((vec![4, 3], tile())));
-        assert_eq!(view.outline(&[4, 3]).len(), 2);
+        assert_eq!(click(&view, 50.0, 10.0), Some(vec![0, 1]));
+        assert_eq!(click(&view, 74.0, 50.0), Some(vec![3, 4]));
+        assert_eq!(view.outline(&[4, 3].into()).len(), 2);
         assert_eq!((view.texture_of(3).map(|tile| tile.to_string()), view.texture_of(2)), (Some(tile()), None));
         view.faces[1].1 = Some(FaceTexture { page: 6, uvs: [[0, 0], [62, 0], [62, 62]] });
-        assert_eq!(click(&view, 50.0, 10.0), Some((vec![0], tile())), "the other half shows something else");
-        view.faces[0].1 = None;
-        assert_eq!(click(&view, 50.0, 10.0), None, "no texture to exchange");
+        assert_eq!(click(&view, 50.0, 10.0), Some(vec![0]), "the other half shows something else");
+        assert_eq!(view.spread(&[0].into(), 1, false), [0, 1, 4].into());
+        assert_eq!(view.spread(&[0].into(), usize::MAX, true), [0, 1, 3, 4].into(), "the whole floor");
+        for corner in [7, 8, 10] {
+            view.room.positions[corner][2] = 64.0;
+        }
+        assert_eq!(view.spread(&[0].into(), usize::MAX, true), [0, 1].into(), "a part that rises is another surface");
+        assert_eq!(view.snap(&[[130.0, 70.0, 5.0], [400.0, 0.0, 0.0]], &BTreeSet::new()), [-2.0, -6.0, 59.0]);
+        assert_eq!(view.snap(&[[130.0, 70.0, 5.0]], &[0, 1, 3, 4].into()), [0.0; 3], "not to itself");
     }
 }

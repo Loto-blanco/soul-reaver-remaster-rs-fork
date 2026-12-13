@@ -1,10 +1,12 @@
 //! The level being edited: its changes, what they give, and how to undo them.
 //! There is no window here.
 
+use std::collections::BTreeSet;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use crate::level::{self, Tile, UnitFacts};
-use crate::level_edit::{self, Change, Experience, LevelEdit, Shipped};
+use crate::level_edit::{self, Change, Experience, Faces, LevelEdit, Shipped};
 
 /// A level of an experience, open for editing.
 pub struct Document {
@@ -13,8 +15,14 @@ pub struct Document {
     /// The level before this file's own changes.
     source: Vec<u8>,
     source_objects: usize,
-    /// The levels that pieces come from.
+    source_faces: usize,
+    /// The levels that pieces come from, the name of this one among them, and
+    /// how many faces it has there.
     shipped: Shipped,
+    own: String,
+    own_faces: usize,
+    /// A level of the demo: only a source for others.
+    pub sample: bool,
     edit: LevelEdit,
     saved: LevelEdit,
     undo: Vec<LevelEdit>,
@@ -32,11 +40,14 @@ impl Document {
     pub fn open(dat: &Path, folder: &Path, unit: &str) -> Result<Self, String> {
         let experience = Experience::load(folder)?;
         let mut source = level_edit::resolve(dat, unit, Some(&experience)).ok_or(format!("there is no level {unit}"))?;
+        let own = source.shipped.clone();
         let file = folder.join(format!("{}.level", unit.to_ascii_lowercase()));
         // The file's own changes are the last; those before it are fixed here.
         let edit = if file.is_file() { source.edits.pop().unwrap_or_default() } else { LevelEdit::default() };
         let text = |error: level::LevelError| error.to_string();
-        Self::new(unit.to_string(), file, source.bytes(dat).map_err(text)?, edit, Shipped::new(dat))
+        let mut level = Self::new(unit.to_string(), file, source.bytes(dat).map_err(text)?, edit, Shipped::new(dat), own)?;
+        level.sample = crate::loose::is_explicit(unit);
+        Ok(level)
     }
 
     /// Start the level `unit` as a copy of `base`. It exists once it is saved.
@@ -49,18 +60,23 @@ impl Document {
             return Err(format!("{} is there already", file.display()));
         }
         let source = level_edit::resolve(dat, base, None).ok_or(format!("there is no level {base}"))?;
+        let own = source.shipped.clone();
         let source = source.bytes(dat).map_err(|error| error.to_string())?;
         let edit = LevelEdit { base: Some(base.to_string()), ..LevelEdit::default() };
-        let mut level = Self::new(unit.to_string(), file, source, edit, Shipped::new(dat))?;
+        let mut level = Self::new(unit.to_string(), file, source, edit, Shipped::new(dat), own)?;
         level.saved = LevelEdit::default();
         Ok(level)
     }
 
-    fn new(unit: String, file: PathBuf, source: Vec<u8>, edit: LevelEdit, shipped: Shipped) -> Result<Self, String> {
+    fn new(unit: String, file: PathBuf, source: Vec<u8>, edit: LevelEdit, shipped: Shipped, own: String) -> Result<Self, String> {
         let source_objects = level::unit_facts(&source).map_err(|error| error.to_string())?.objects.objects.len();
+        let count = |bytes: &[u8]| level::face_count(bytes).unwrap_or(0);
+        let source_faces = count(&source);
+        // Changes of an experience this one continues may have added some.
+        let own_faces = shipped.bytes(&own).map_or(source_faces, |bytes| count(&bytes));
         let (bytes, facts) = applied(&source, &edit, &shipped)?;
         let (undo, redo) = (Vec::new(), Vec::new());
-        Ok(Self { unit, file, source, source_objects, shipped, saved: edit.clone(), edit, undo, redo, bytes, facts, revision: 0 })
+        Ok(Self { unit, file, source, source_objects, source_faces, shipped, own, own_faces, sample: false, saved: edit.clone(), edit, undo, redo, bytes, facts, revision: 0 })
     }
 
     pub fn changes(&self) -> &[Change] {
@@ -107,6 +123,9 @@ impl Document {
     /// Make a change. `joined` ones go on with the last step, as while dragging:
     /// one undo takes them all back. A change that does not fit changes nothing.
     fn change(&mut self, joined: bool, make: impl FnOnce(&mut LevelEdit, usize)) -> Result<(), String> {
+        if self.sample {
+            return Err("Este nivel es solo de muestra: copia de él, o haz uno nuevo con clic derecho en la lista.".to_string());
+        }
         let before = self.edit.clone();
         make(&mut self.edit, self.source_objects);
         if self.edit == before {
@@ -215,6 +234,54 @@ impl Document {
         })
     }
 
+    /// The level as it shipped that these faces can be copied from, and those
+    /// it has.
+    pub fn copyable(&self, faces: &BTreeSet<usize>) -> Option<(String, Faces)> {
+        Some((self.own.clone(), Faces::new(faces.iter().copied().filter(|&face| face < self.own_faces))?))
+    }
+
+    /// The bytes of a level as it shipped.
+    pub fn shipped(&self, unit: &str) -> Result<Vec<u8>, String> {
+        self.shipped.bytes(unit)
+    }
+
+    /// The faces that a change added.
+    pub fn added_faces(&self, change: usize) -> Range<usize> {
+        added_faces(&self.edit, self.source_faces, change)
+    }
+
+    /// The change that added a face as part of a piece.
+    pub fn piece_of(&self, face: usize) -> Option<usize> {
+        (0..self.edit.changes.len()).find(|&change| self.added_faces(change).contains(&face))
+    }
+
+    /// Put a piece of another level here. The result is its change.
+    pub fn add_piece(&mut self, unit: &str, faces: &Faces, position: [i16; 3], facing: i16) -> Result<usize, String> {
+        let piece = Change::Piece { unit: unit.to_string(), faces: faces.clone(), position, facing };
+        self.change(false, |edit, _| edit.changes.push(piece))?;
+        Ok(self.edit.changes.len() - 1)
+    }
+
+    pub fn place_piece(&mut self, change: usize, position: [i16; 3], facing: i16, joined: bool) -> Result<(), String> {
+        self.change(joined, |edit, _| {
+            if let Some(Change::Piece { position: at, facing: to, .. }) = edit.changes.get_mut(change) {
+                (*at, *to) = (position, facing);
+            }
+        })
+    }
+
+    /// Open a gap.
+    pub fn erase(&mut self, faces: &BTreeSet<usize>) -> Result<(), String> {
+        self.change(false, |edit, _| {
+            let mut all = faces.clone();
+            if let Some(Change::Erase { faces }) = edit.changes.last() {
+                all.extend(faces.iter());
+                edit.changes.pop();
+            }
+            edit.changes.extend(Faces::new(all).map(|faces| Change::Erase { faces }));
+        })
+    }
+
     /// Take back one change of the list, keeping the later ones. An object that
     /// was added or removed renumbers the others, so those changes go last.
     pub fn drop_change(&mut self, index: usize) -> Result<(), String> {
@@ -225,12 +292,46 @@ impl Document {
             Some(change) if renumbers(change) && self.edit.changes[index + 1..].iter().any(later) => {
                 Err("later changes count on this one".to_string())
             }
-            Some(_) => self.change(false, |edit, _| {
-                edit.changes.remove(index);
-                if index + 1 < edit.notes.len() {
-                    edit.notes.remove(index);
-                }
-            }),
+            Some(_) => {
+                let gone = self.added_faces(index);
+                self.change(false, |edit, _| {
+                    forget_faces(edit, index + 1, &gone);
+                    cut(edit, index);
+                })
+            }
+        }
+    }
+}
+
+/// Remove a change and the comment above it.
+fn cut(edit: &mut LevelEdit, index: usize) {
+    edit.changes.remove(index);
+    if index + 1 < edit.notes.len() {
+        edit.notes.remove(index);
+    }
+}
+
+fn added_faces(edit: &LevelEdit, source_faces: usize, change: usize) -> Range<usize> {
+    let start = source_faces + edit.changes[..change].iter().map(Change::added_faces).sum::<usize>();
+    start..start + edit.changes[change].added_faces()
+}
+
+/// Faces go away: the changes from `start` on no longer speak of them, and
+/// count the ones after them anew.
+fn forget_faces(edit: &mut LevelEdit, start: usize, gone: &Range<usize>) {
+    let left = |face: usize| match face {
+        face if gone.contains(&face) => None,
+        face if face >= gone.end => Some(face - gone.len()),
+        face => Some(face),
+    };
+    for index in (start..edit.changes.len()).rev() {
+        let kept = match &mut edit.changes[index] {
+            Change::Paint { face, .. } => left(*face).map(|new| *face = new),
+            Change::Erase { faces } => Faces::new(faces.iter().filter_map(left)).map(|new| *faces = new),
+            _ => Some(()),
+        };
+        if kept.is_none() {
+            cut(edit, index);
         }
     }
 }
@@ -286,11 +387,11 @@ fn own_change(
 #[cfg(test)]
 mod tests {
     use super::Document;
-    use crate::level_edit::{LevelEdit, Shipped, tests::{painted, unit}};
+    use crate::level_edit::{LevelEdit, Shipped, tests::{moving, painted, source, unit}};
 
     fn document(text: &str) -> Document {
         let file = std::path::PathBuf::from("lair35.level");
-        Document::new("lair35".to_string(), file, unit(), LevelEdit::parse(text).expect("parses"), Shipped::default()).expect("opens")
+        Document::new("lair35".to_string(), file, unit(), LevelEdit::parse(text).expect("parses"), Shipped::default(), "lair35".to_string()).expect("opens")
     }
 
     fn text(document: &Document) -> String {
@@ -360,7 +461,7 @@ mod tests {
     fn trying_textures_leaves_one_line() {
         let [own, second, third] = ["40:0,0,62,62", "7:0,0,62,62", "8:64,0,126,62"].map(|text| text.parse().expect("a texture"));
         let file = std::path::PathBuf::from("lair35.level");
-        let mut open = Document::new("lair35".to_string(), file, painted(), LevelEdit::default(), Shipped::default()).expect("opens");
+        let mut open = Document::new("lair35".to_string(), file, painted(), LevelEdit::default(), Shipped::default(), "lair35".to_string()).expect("opens");
         open.retexture(own, second).expect("changes");
         open.retexture(second, third).expect("changes");
         assert_eq!(text(&open), "texture 40:0,0,62,62 8:64,0,126,62\n");
@@ -373,6 +474,50 @@ mod tests {
         assert_eq!(text(&open), "texture 40:0,0,62,62 7:0,0,62,62\n");
         open.retexture(second, own).expect("changes");
         assert_eq!(text(&open), "", "back to where it began");
+    }
+
+    /// A level with two faces that can take pieces of `lost:lair1`, its equal.
+    fn building(text: &str) -> Document {
+        let edit = LevelEdit::parse(text).expect("parses");
+        Document::new("lair1".to_string(), "lair1.level".into(), moving().close(), edit, source(), "lost:lair1".to_string()).expect("opens")
+    }
+
+    #[test]
+    fn a_piece_is_put_moved_and_taken_away() {
+        let mut open = building("");
+        let (unit, faces) = open.copyable(&[0, 1].into()).expect("its own faces");
+        assert_eq!((unit.as_str(), faces.to_string().as_str()), ("lost:lair1", "0-1"));
+        assert_eq!(open.add_piece(&unit, &faces, [1, 2, 3], 0), Ok(0));
+        assert_eq!((open.added_faces(0), open.piece_of(3), open.piece_of(1)), (2..4, Some(0), None));
+        open.place_piece(0, [4, 5, 6], 1024, false).expect("moves");
+        open.place_piece(0, [7, 8, 9], 1024, true).expect("goes on");
+        assert_eq!(text(&open), "piece lost:lair1 0-1 7 8 9 1024\n");
+        open.undo().expect("undoes");
+        assert_eq!(text(&open), "piece lost:lair1 0-1 1 2 3 0\n", "the whole drag");
+        assert!(open.copyable(&[2, 3].into()).is_none(), "those are not of this level as it shipped");
+        open.drop_change(0).expect("goes away");
+        assert_eq!((text(&open).as_str(), open.facts.triangles.faces.len()), ("", 2));
+    }
+
+    #[test]
+    fn without_a_piece_the_later_faces_count_less() {
+        let piece = "piece lost:lair1 0-1 0 0 0 0\n";
+        let mut open = building(&format!("{piece}{piece}paint 2 5:0,0,30,30\nerase 1,3\npaint 4 6:0,0,30,30\nerase 5\n"));
+        open.drop_change(0).expect("goes away");
+        assert_eq!(text(&open), format!("{piece}erase 1\npaint 2 6:0,0,30,30\nerase 3\n"));
+        open.undo().expect("undoes");
+        assert_eq!(open.changes().len(), 6, "one step");
+    }
+
+    #[test]
+    fn gaps_are_one_line_and_samples_stay_whole() {
+        let mut open = building("");
+        open.erase(&[1].into()).expect("erases");
+        open.erase(&[0].into()).expect("erases");
+        assert_eq!(text(&open), "erase 0-1\n");
+        open.sample = true;
+        assert!(open.paint(&[0], "5:0,0,30,30".parse().expect("a texture")).is_err());
+        assert_eq!(text(&open), "erase 0-1\n");
     }
 
     #[test]

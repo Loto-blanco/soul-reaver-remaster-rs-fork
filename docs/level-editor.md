@@ -144,6 +144,12 @@ The controls are in the README. How it behaves:
   parts of others and the specks. A click on the level takes both triangles of a
   rectangle. `Solo aquí` writes `paint` lines, `En todo el nivel` a `texture`
   line. Two textures made equal cannot be told apart later, except with undo.
+- `Geometría` writes `piece` and `erase` lines. What is copied is the part as the
+  level shipped, without this experience's changes to it. A piece that was added
+  is chosen and moved whole. `Encajar con las esquinas` joins the two nearest
+  corners that are less than 250 units apart. Taking a piece away renumbers the
+  later lines about faces.
+- A level of the demo opens as a sample: it can be copied from, not changed.
 - A moved object keeps its height over the floor. `Seguir el suelo` turns that
   off.
 - A level made from another one has a `base` line. It copies the level as it
@@ -153,7 +159,8 @@ The controls are in the README. How it behaves:
   object in the level.
 
 The code is in `src/editor/`: `document` (changes, undo, files), `view` (what is
-drawn and hit), `library` (the list), `viewport` and `panels` (the interface)
+drawn and hit), `library` (the list), `materials` and
+`geometry` (two of the tabs), `viewport` and `panels` (the interface)
 and `window` (the system). The panels use `egui`, over the same renderer as the
 game.
 
@@ -182,5 +189,5 @@ those units with `--unit` or `--warp-to`.
    needs a doorway and trigger faces (`docs/notes/unit-doorways.md`).
 2. Joining Turel's fortress, Kain's Retreat and the forges.
 3. Settings for added monsters.
-4. In the window: pieces, links and the checker.
+4. In the window: links and the checker.
 5. The Plus experience.
