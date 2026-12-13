@@ -163,7 +163,7 @@ impl Editor {
     /// The change that made a door, when it was made here.
     fn door_change(&self, door: &Doorway) -> Option<usize> {
         let changes = self.open.as_ref()?.level.changes();
-        changes.iter().rposition(|change| matches!(change, Change::Door { target, own, .. } if *own == door.number && target.eq_ignore_ascii_case(&door.target)))
+        changes.iter().rposition(|change| matches!(change, Change::Door { target, own, .. } | Change::Exit { target, own, .. } if *own == door.number && target.eq_ignore_ascii_case(&door.target)))
     }
 
     /// Every door with its outline and whether it is the chosen one.

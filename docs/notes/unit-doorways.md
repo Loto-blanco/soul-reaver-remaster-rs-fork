@@ -69,6 +69,12 @@ moving: nothing is reset.
 - The name index of the archive is kept in memory, so a change takes about a
   hundredth of a second instead of 0.4 s.
 
+### Shafts
+
+A unit with walls and ways out but no floor (`lair32`, `lair33`) is a stretch of
+a shaft. The player falls through it and out of its lower doorway, with the same
+gravity as in any fall. Rising in one is not implemented.
+
 ### Seeing the next unit
 
 `engine/next_rooms.rs` loads the rooms behind the doorways and draws each one
@@ -84,7 +90,14 @@ Differences from the original:
 - The corners of one doorway give the shift, not the average over several.
 - Monsters do not cross, and the unit left behind forgets its state.
 
-## 5. UNKNOWN
+## 5. Exits that lost their link
+
+A trigger face can name a signal record whose count is 0: the exit is there and
+does nothing. `retreat6` has two, whose other sides are in `lair33`
+(`level-editor.md` §7). `tools/py/room_gaps.py` lists them, with the holes of the
+room. The `exit` line of a `.level` file gives them their way back.
+
+## 6. UNKNOWN
 
 - `warpgate` doorways (22 in the archive) belong to the warp gate network. The
   code that picks their unit is known to exist; it is not implemented.

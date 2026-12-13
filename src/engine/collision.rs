@@ -715,6 +715,13 @@ impl CollisionMesh {
         self.vertical_step_with(from, velocity, crate::engine::player_physics::GRAVITY, GroundProbe::CONTACT)
     }
 
+    /// One vertical step with nothing above or below.
+    pub fn free_step(from: [i32; 3], velocity: i64, acceleration: i64) -> VerticalStep {
+        let (delta, velocity) = crate::engine::player_physics::integrate(velocity, acceleration);
+        let vertical = saturate_i32(i128::from(from[UP]) + i128::from(delta));
+        VerticalStep { vertical, velocity, grounded: false }
+    }
+
     /// [`Self::vertical_step`] with an explicit vertical acceleration (gravity
     /// `-16`, or `0` while gliding) and ground probe.
     pub fn vertical_step_with(

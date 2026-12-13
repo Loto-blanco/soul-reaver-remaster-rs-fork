@@ -1,3 +1,4 @@
-# The way back to lair35, which has both of its ends.
-link lair35 74 75 -4573
-link lair35 76 77 -4573
+# The two ways down to the Smokestack. Their faces are still here and lost
+# their links; lair33 has both other sides, at the same coordinates.
+exit 1506-1507 lair33 74 75 -4575
+exit 1504-1505 lair33 76 77 -4575

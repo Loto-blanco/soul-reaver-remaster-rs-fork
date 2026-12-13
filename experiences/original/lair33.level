@@ -1,2 +1,6 @@
-# It had no start. The middle of its floor.
+# Both ways out to Kain's Retreat had the right numbers but this level's own
+# name, so they led nowhere.
+exit 3982-3983 retreat6 75 74 -29623
+exit 3980-3981 retreat6 77 76 -29623
+# It had no start. This is a shaft without a floor: one falls to lair2.
 add raziel 2000 -2000 -11934 0

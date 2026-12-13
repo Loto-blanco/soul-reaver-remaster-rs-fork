@@ -27,7 +27,9 @@ def room(path):
     vertices, faces = struct.unpack_from('<II', region, at + 0x10)
     vertex_at, face_at = struct.unpack_from('<II', region, at + 0x1C)
     points = [struct.unpack_from('<3h', region, vertex_at + 12 * i) for i in range(vertices)]
-    return points, [struct.unpack_from('<3H', region, face_at + 12 * i) for i in range(faces)]
+    corners = [struct.unpack_from('<3HB', region, face_at + 12 * i) for i in range(faces)]
+    # Trigger faces (bit 0x40) are exits: neither drawn nor solid.
+    return points, [face[:3] for face in corners if not face[3] & 0x40]
 
 
 def normal(a, b, c):

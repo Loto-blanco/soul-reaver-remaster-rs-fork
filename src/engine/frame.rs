@@ -1438,7 +1438,8 @@ impl FrameState {
     /// resulting horizontal point: gravity accumulates a signed velocity, a
     /// rising player is clamped below the lowest ceiling above the feet, and a
     /// falling player lands exactly on the highest floor at or below the feet. A
-    /// world with no floor triangles leaves `Z` untouched. This is a correct
+    /// world with no floor triangles leaves `Z` untouched, unless it is a shaft
+    /// ([`World::is_shaft`]). This is a correct
     /// deterministic resolver, not the original four-step solver.
     ///
     /// The committed horizontal delta also produces the player's facing yaw:
@@ -1640,12 +1641,12 @@ impl FrameState {
         } else {
             GroundProbe { up: self.player_sight_point[UP].max(MAX_STEP_UP_UNITS), down: PLAYER_PROBE_DOWN }
         };
-        let step = self.world.collision.vertical_step_with(
-            position,
-            self.player_vertical_velocity,
-            acceleration,
-            probe,
-        );
+        let velocity = self.player_vertical_velocity;
+        let step = if self.world.is_shaft() {
+            CollisionMesh::free_step(position, velocity, acceleration)
+        } else {
+            self.world.collision.vertical_step_with(position, velocity, acceleration, probe)
+        };
         self.player_vertical_velocity = step.velocity;
         self.player_grounded = step.grounded;
         if step.grounded
@@ -2367,6 +2368,29 @@ mod tests {
         tick(&mut frame, 20);
         assert!(frame.player_moving(), "the held button still walks");
         assert!(frame.take_crossing().is_none());
+    }
+
+    #[test]
+    fn the_player_falls_down_a_shaft_and_out_of_it() {
+        let mut world = world_with_raziel();
+        let wall = ([[9000, -9000, -9000], [9000, 9000, -9000], [9000, 0, 9000]], [[0, 1, 2]]);
+        world.collision = CollisionMesh::from_room_triangles(&wall.0, &wall.1);
+        let mut still = FrameState::new(world.clone());
+        let start = still.player_position().expect("a player");
+        tick(&mut still, 0);
+        assert_eq!(still.player_position(), Some(start), "a room without ways out is not a shaft");
+
+        let below = start[2] - 200;
+        world.doorways = vec![Doorway {
+            faces: vec![[[-9000, -9000, below], [9000, -9000, below], [0, 9000, below]]],
+            ..Doorway::default()
+        }];
+        let mut frame = FrameState::new(world);
+        let crossed = (0..120).any(|index| {
+            tick(&mut frame, index);
+            frame.take_crossing().is_some()
+        });
+        assert!(crossed, "{:?}", frame.player_position());
     }
 
     #[test]

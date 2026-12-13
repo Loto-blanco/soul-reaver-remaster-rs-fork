@@ -104,6 +104,12 @@ impl World {
         Ok(world)
     }
 
+    /// Whether this is a stretch of a shaft: walls and ways out, and no floor.
+    /// What falls here falls into the next unit.
+    pub fn is_shaft(&self) -> bool {
+        !self.doorways.is_empty() && !self.collision.is_empty() && !self.collision.has_ground()
+    }
+
     /// Build the world from an already parsed object report.
     ///
     /// The collision mesh stays empty; callers that need geometry use
