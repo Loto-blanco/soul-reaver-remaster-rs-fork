@@ -35,6 +35,7 @@ pub struct Prey {
     /// Standing still or crouching: hearing ignores the player.
     pub silent: bool,
     pub moving: bool,
+    pub attacking: bool,
     /// Where the player looks, as a monster's facing (`0` along `-y`).
     pub facing: i64,
 }
@@ -94,6 +95,12 @@ fn to_local(vector: [i64; 3], yaw: i64) -> [i64; 3] {
     let (sin, cos) = ((angle.sin() * 4096.0).round() as i64, (angle.cos() * 4096.0).round() as i64);
     let [x, y, z] = vector;
     [(x * cos + y * sin) >> 12, (y * cos - x * sin) >> 12, z]
+}
+
+/// How far and where `point` is for a body at `position` facing `yaw`.
+pub fn relative(position: [i32; 3], yaw: i64, point: [i32; 3]) -> (i64, [i64; 3]) {
+    let offset = [0, 1, 2].map(|axis| i64::from(point[axis]) - i64::from(position[axis]));
+    (approx_distance(offset[0], offset[1]), to_local(offset, yaw))
 }
 
 /// A model-space vector of a body facing `yaw`, in the world, in 1/4096 units.
@@ -186,7 +193,7 @@ pub(crate) mod tests {
     };
 
     fn prey(x: i32, y: i32, silent: bool) -> Prey {
-        Prey { position: [x, y, 0], sight_point: [x, y, 50], silent, moving: false, facing: 0 }
+        Prey { position: [x, y, 0], sight_point: [x, y, 50], silent, moving: false, attacking: false, facing: 0 }
     }
 
     fn bits(yaw: i64, prey: Prey, walls: &CollisionMesh) -> Option<u8> {

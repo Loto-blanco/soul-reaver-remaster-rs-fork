@@ -6,8 +6,10 @@
 
 use std::collections::BTreeMap;
 
+use crate::bone_hierarchy::BoneHierarchy;
 use crate::monster_moves::MonsterClip;
 use crate::object::{self, ObjectModel};
+use crate::pose;
 use crate::sra::SraAnimation;
 
 const COMBO_LIST: usize = 0x10;
@@ -18,6 +20,8 @@ const MAX_STEPS: usize = 8;
 const HAND_EVENT: u8 = 2;
 const HANDS_ON: u16 = 1;
 const HANDS_OFF: u16 = 2;
+/// The bones of his two hands, in the order of the mask's bits.
+pub const HAND_BONES: [usize; 2] = [31, 41];
 
 /// The combo of bare hands, standing and on the run.
 pub const STANDING: usize = 0;
@@ -35,6 +39,11 @@ pub struct PlayerAttack {
     pub follow: i64,
     /// `+0x05`: presses from this frame on queue the next attack.
     pub accept: i64,
+    /// `+0x0F` and `+0x20`: how long and how far it pushes back.
+    pub push_frames: i64,
+    pub push_distance: i64,
+    /// `+0x22`: the damage in `0x1000` units.
+    pub damage: i64,
 }
 
 /// What the hands do during a clip.
@@ -43,12 +52,33 @@ pub struct AttackClip {
     pub motion: MonsterClip,
     /// `(clip time, hands, on)` in time order; a hand is a bit.
     pub switches: Vec<(i64, u16, bool)>,
+    /// Where each hand's sphere is at every key, in the model's frame.
+    pub hands: [Vec<[i32; 3]>; 2],
 }
 
 impl AttackClip {
+    /// The hands that can hit at a clip time.
+    pub fn open_hands(&self, time: i64) -> u16 {
+        let past = self.switches.iter().take_while(|&&(at, _, _)| at <= time);
+        past.fold(0, |open, &(_, hands, on)| if on { open | hands } else { open & !hands })
+    }
+
     /// Whether the hands have done their work at a clip time.
     pub fn spent(&self, time: i64) -> bool {
         self.switches.iter().any(|&(at, _, on)| !on && at <= time)
+    }
+
+    /// Where a hand's sphere is at a clip time.
+    pub fn hand_at(&self, hand: usize, time: i64) -> Option<[i32; 3]> {
+        let keys = self.hands.get(hand)?;
+        let step = self.motion.key_time.max(1);
+        let key = usize::try_from(time / step).ok()?.min(keys.len().checked_sub(1)?);
+        let (from, to) = (keys[key], *keys.get(key + 1).unwrap_or(&keys[key]));
+        let part = (time - key as i64 * step).min(step);
+        Some([0, 1, 2].map(|axis| {
+            let (from, to) = (i64::from(from[axis]), i64::from(to[axis]));
+            (from + (to - from) * part / step) as i32
+        }))
     }
 }
 
@@ -56,6 +86,8 @@ impl AttackClip {
 pub struct PlayerMoves {
     pub combos: Vec<Vec<PlayerAttack>>,
     pub clips: BTreeMap<usize, AttackClip>,
+    /// The radius of each hand's sphere.
+    pub hand_radius: [i32; 2],
 }
 
 fn u32_at(data: &[u8], at: usize) -> Option<usize> {
@@ -71,13 +103,16 @@ impl PlayerAttack {
             leave: record[3],
             follow: i64::from(record[4]),
             accept: i64::from(record[5]),
+            push_frames: i64::from(record[0x0F]),
+            push_distance: i64::from(i16::from_le_bytes([record[0x20], record[0x21]])),
+            damage: i64::from(u16::from_le_bytes([record[0x22], record[0x23]])),
         })
     }
 }
 
 impl PlayerMoves {
     /// Parse the player's model and his `.SRA`.
-    pub fn parse(bytes: &[u8], animation: &SraAnimation) -> Option<Self> {
+    pub fn parse(bytes: &[u8], model: &ObjectModel, animation: &SraAnimation) -> Option<Self> {
         let (data, _) = object::object_view(bytes)?;
         let block = u32_at(data, 0x1C).filter(|&block| block != 0)?;
         let (list, end) = (u32_at(data, block + COMBO_LIST)?, u32_at(data, block + COMBO_LIST_END)?);
@@ -89,13 +124,15 @@ impl PlayerMoves {
                 (0..steps).map_while(step).map(|at| PlayerAttack::parse(data, at)).collect::<Option<Vec<_>>>()
             })
             .collect::<Option<Vec<_>>>()?;
+        let spheres = object::spheres(bytes);
+        let hands = HAND_BONES.map(|bone| spheres.iter().find(|sphere| sphere.bone == bone).copied());
         let mut clips = BTreeMap::new();
         for attack in combos.iter().flatten() {
-            if let Some(clip) = read_clip(attack, animation) {
+            if let Some(clip) = read_clip(attack, model, animation, hands.map(|hand| hand.map_or([0; 3], |hand| hand.centre))) {
                 clips.insert(attack.clip, clip);
             }
         }
-        Some(Self { combos, clips })
+        Some(Self { combos, clips, hand_radius: hands.map(|hand| hand.map_or(0, |hand| hand.radius)) })
     }
 
     /// Read the player's `.SRA` from the `OBJECT` folder beside the archive.
@@ -103,7 +140,7 @@ impl PlayerMoves {
         let file = dat.with_file_name("OBJECT").join(format!("{}.SRA", model.name.to_uppercase()));
         let sra = std::fs::read(&file).ok()?;
         let animation = SraAnimation::load_beside(&file, sra, model.bones.len()).ok()?;
-        Self::parse(bytes, &animation)
+        Self::parse(bytes, model, &animation)
     }
 
     /// A step of a combo. After the last one it goes on with the second.
@@ -112,8 +149,21 @@ impl PlayerMoves {
     }
 }
 
-fn read_clip(attack: &PlayerAttack, animation: &SraAnimation) -> Option<AttackClip> {
+fn read_clip(attack: &PlayerAttack, model: &ObjectModel, animation: &SraAnimation, centres: [[i32; 3]; 2]) -> Option<AttackClip> {
     let motion = MonsterClip::read(animation, attack.clip, 0x1000, i64::from(attack.blend), 0)?;
+    let parents = model.bones.iter().map(|bone| bone.parent as i16).collect();
+    let hierarchy = BoneHierarchy::from_parents(parents);
+    let locals: Vec<[f32; 3]> = model.bones.iter().map(|bone| bone.local.map(f32::from)).collect();
+    let mut hands = [Vec::new(), Vec::new()];
+    for key in 0..animation.frame_count_of(attack.clip).ok()? {
+        let frame = animation.decode_clip_index(attack.clip, key).ok()?;
+        let world = pose::compose_with_locals(&hierarchy, &animation.poses(&frame), &locals);
+        for (hand, keys) in hands.iter_mut().enumerate() {
+            let bone = world.get(HAND_BONES[hand])?;
+            let at = pose::PoseMatrix { translation: centres[hand].map(|axis| axis as f32), ..pose::PoseMatrix::identity() };
+            keys.push(bone.then(&at).translation.map(|axis| axis as i32));
+        }
+    }
     let word = |data: &[u8], at: usize| data.get(at..at + 2).map(|word| u16::from_le_bytes([word[0], word[1]]));
     let mut switches: Vec<_> = animation
         .events_of(attack.clip)
@@ -126,5 +176,5 @@ fn read_clip(attack: &PlayerAttack, animation: &SraAnimation) -> Option<AttackCl
         })
         .collect();
     switches.sort_by_key(|&(time, _, _)| time);
-    Some(AttackClip { motion, switches })
+    Some(AttackClip { motion, switches, hands })
 }

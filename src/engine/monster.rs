@@ -4,6 +4,7 @@
 
 use crate::engine::collision::CollisionMesh;
 use crate::engine::monster_fight::{Fight, MonsterAct};
+use crate::engine::monster_hurt::Hurt;
 use crate::engine::perception::{self, PLAYER_TYPE, Prey, Sensed};
 use crate::engine::player_physics::{TIME_MULT_PER_TICK, approach};
 use crate::level::InstanceParam;
@@ -214,6 +215,7 @@ pub struct MonsterBrain {
     /// Where it was placed: behaviour 7 stays near it.
     home: [i32; 3],
     pub(super) fight: Fight,
+    pub(super) hurt: Hurt,
 }
 
 impl MonsterBrain {
@@ -232,6 +234,7 @@ impl MonsterBrain {
             alert_until: 0,
             home: [0; 3],
             fight: Fight::new(0),
+            hurt: Hurt::default(),
         }
     }
 
@@ -251,7 +254,7 @@ impl MonsterBrain {
 
     /// Whether its state moves it on its own.
     pub fn engaged(&self) -> bool {
-        matches!(self.state, 1 | 6 | 13 | 24 | 25)
+        matches!(self.state, 1 | 6 | 8 | 9 | 13 | 16 | 23 | 24 | 25)
     }
 
     /// The creation step: the ground probe sets the "on ground" flag, the
@@ -302,7 +305,8 @@ impl MonsterBrain {
         match self.state {
             6 => self.start_attack(),
             25 => self.play_alert(),
-            13 => {}
+            8 | 9 | 13 | 16 => {}
+            23 => self.fall_dead(),
             _ => self.stand(),
         }
         if self.state == 24 {
@@ -324,6 +328,21 @@ impl MonsterBrain {
         self.setup.variant.enemies & PLAYER_TYPE != 0
     }
 
+    /// When it would forget the player if it noticed him now.
+    pub(super) fn memory_until(&self) -> u64 {
+        let memory = u64::try_from(self.setup.variant.memory_seconds).unwrap_or(0);
+        self.clock + memory * TICKS_PER_SECOND
+    }
+
+    pub(super) fn remember(&mut self, record: Sensed) {
+        let expires = record.expires;
+        self.sensed.get_or_insert(record).expires = expires;
+    }
+
+    pub(super) fn face(&mut self, facing: i64) {
+        self.facing = facing & 0xfff;
+    }
+
     /// The sense pass on this monster's turn: forget an expired record, then
     /// measure the player again.
     pub fn refresh_senses(&mut self, position: [i32; 3], prey: &Prey, walls: &CollisionMesh) {
@@ -341,10 +360,11 @@ impl MonsterBrain {
         else {
             return;
         };
-        let memory = u64::try_from(self.setup.variant.memory_seconds).unwrap_or(0);
-        let expires = self.clock + memory * TICKS_PER_SECOND;
+        let expires = self.memory_until();
         let reach = self.reach();
         self.fight.watch(position, prey, distance, reach);
+        let threat = self.threat();
+        self.fight.watch_attack(position, prey, distance, threat, bits & perception::SEEN != 0);
         match self.sensed.as_mut() {
             Some(record) => {
                 // A known enemy keeps being tracked; only a sense that fires
@@ -371,6 +391,18 @@ impl MonsterBrain {
         self.clock += 1;
         let target = prey.position;
         let mut act = MonsterAct { step: self.advance_clip(prey), damage: None };
+        if matches!(self.state, 8 | 9 | 16 | 23) {
+            if std::mem::take(&mut self.entry_pending) {
+                self.enter_hurt(position);
+            }
+            let push = self.pushed();
+            act.step = [0, 1].map(|axis| act.step[axis] + push[axis]);
+            self.tick_hurt();
+            self.heal();
+            self.run_pending_entry();
+            return act;
+        }
+        self.heal();
         let enemy = if self.is_enemy() { self.sensed } else { None };
         let notice = enemy.filter(|record| record.fresh).map(|record| {
             match self.setup.variant.notice_range {
@@ -533,7 +565,7 @@ mod tests {
     }
 
     fn prey(x: i32, y: i32, silent: bool) -> Prey {
-        Prey { position: [x, y, 0], sight_point: [x, y, 0], silent, moving: false, facing: 0 }
+        Prey { position: [x, y, 0], sight_point: [x, y, 0], silent, moving: false, attacking: false, facing: 0 }
     }
 
     #[test]

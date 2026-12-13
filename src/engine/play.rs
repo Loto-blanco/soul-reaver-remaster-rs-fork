@@ -1976,7 +1976,7 @@ fn run_scripted(
         outln!("{line}");
     }
     if frame.player_swings() > 0 {
-        outln!("raziel attacks={}", frame.player_swings());
+        outln!("raziel attacks={} hits={}", frame.player_swings(), frame.player_hits());
     }
     if options.cull_report {
         outln!("{}", cull_report(&frame).line());
