@@ -1,2 +1,3 @@
-# The way back to the Smokestack, which mrlock3 still has its end of.
-link mrlock3 68 69 -10925
+# The way back to the Smokestack. The opening is still here, at the same
+# coordinates as the one in mrlock3.
+door mrlock3 68 69 -10925 -2626 -2635 -1733 3584 1981 1919

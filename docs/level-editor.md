@@ -58,7 +58,7 @@ the released game and are not listed.
 |---|---|---|
 | Turel's fortress and the Smokestack | `lair1..33`, `mrlock3..13` (39) | No link to the released game. `lair32` and `lair33` have no start; `lair31`'s start has no floor; `mrlock3` links to `lair9`, which does not link back |
 | the Undercity | `undrct*` (20) | `undrct25` links to the released `city9`, which has no link back. `undrct11`, `24`, `25` and `26` have no start |
-| Kain's Retreat | `retreat*`, `treat*`, `lair35` (15) | No link to the released game. `lair35` has no start, links to `lair34`, which does not exist, and twice to `retreat6` without a link back |
+| Kain's Retreat | `retreat*`, `treat*`, `lair35` (15) | No link to the released game. `lair35` has no start, links to `lair34`, which does not exist, and twice to `retreat6` without a link back. The real way down is in `lair33` (§7) |
 | the way to the Smokestack | `mrlock1`, `2`, `14` (3) and `mrlock7` | Nothing. They link to `hubb3`, `oracle2`, `city20` and `mrlock8`, and those link back |
 | the forges | `aluka13`, `cathy44`, `forge6`, `huba12`, `city4` | No links at all |
 | the cutscene sets | `movie1..6` | No links. They are not places to visit |
@@ -97,6 +97,7 @@ comment.
 | `remove <object>` | take an object away; the ones after it count one less in the lines that follow |
 | `link <unit> <number> <own> <id>` | one more link: the partner's connection number, this end's, and the partner's unit id (`level-format.md` §7) |
 | `door <unit> <number> <own> <id> <x> <y> <z> <facing> <width> <height>` | a way through to another level, with its link. The first four words are those of `link`. The point is the middle of the threshold, and the door faces out of this level |
+| `exit <faces> <unit> <number> <own> <id>` | two trigger faces that the level already has lead to another level. What had the same own number is changed, so it mends a doorway with a wrong name too |
 | `texture <from> <to>` | every face that shows one texture shows another, from any of the sets |
 | `paint <face> <texture>` | one face shows another texture; faces count from 0, as they are stored |
 | `piece <unit> <faces> <x> <y> <z> <facing>` | copy faces of a level, a wall or a whole corridor, with their textures and colours. The middle of their underside goes to the point. `lost:` and `e3:` pick the set |
@@ -180,25 +181,38 @@ game.
 
 | Unit | Change |
 |---|---|
-| `lair32`, `lair33`, `lair35`, `undrct11`, `undrct24`, `undrct25`, `undrct26` | a start, in the middle of a large floor found with `tools/py/floor_points.py` |
+| `undrct11`, `undrct24`, `undrct25`, `undrct26` | a start, in the middle of a large floor found with `tools/py/floor_points.py` |
+| `lair32`, `lair33` | a start in the air: they are a shaft without a floor, and one falls to `lair2` |
 | `lair31` | its start was 200 units under the floor; moved to the nearest floor |
-| `city9` | the link to the Undercity that `undrct25` still has the other end of |
-| `lair9`, `retreat6` | the links back to `mrlock3` and `lair35` |
+| `city9` | the door to the Undercity that `undrct25` still has the other end of |
+| `lair9` | the door to the Smokestack, which `mrlock3` still has the other end of |
+| `retreat6`, `lair33` | the two ways between Kain's Retreat and the Smokestack's shaft |
 | `city4` | kept as released: the cut one is a lone forge without links |
 
-The starts are this project's choice: the original ones are UNKNOWN. With these
-changes the cut set has no unit without a start, and the Undercity is joined to
-the released game. Still open: `lair34`, which was never shipped, the two other
-large groups, and the forges.
+**Where the doors are** (`tools/py/room_gaps.py` finds what a lost link left):
 
-Raziel walks through every doorway whose other side has one too. The three added
-links have no doorway of their own yet, so they only show in the checker: reach
-those units with `--unit` or `--warp-to`.
+- `lair9` still has the hole, at the same coordinates as the doorway of
+  `mrlock3` and with its size (CONFIRMED).
+- `retreat6` still has both holes and their trigger faces, without a link.
+  `lair33` has two doorways at the same coordinates, with the unit id of
+  `retreat6`, but named `lair33,52` (CONFIRMED). So the way down from Kain's
+  Retreat goes into the Smokestack.
+- `lair35` has those two doorways with the right names at other coordinates, and
+  lies over `lair34`, which was never shipped. It is taken for an older version
+  of `lair33` (INFERRED) and is not used. It has no floor, so it has no start.
+- `city9` has no hole left. The door is this project's choice: a wall behind a
+  trigger that lost its link, which faces the way `undrct25` needs and has a gap
+  of its size (INFERRED).
+
+The starts are this project's choice: the original ones are UNKNOWN. The
+Undercity is joined to the released game, and Turel's fortress, the Smokestack
+and Kain's Retreat are one region of 54 units. Still open: where that region
+joins the released game, and the forges.
 
 ## 8. Next steps
 
-1. Doors for the three links that the Original experience adds (§7).
-2. Joining Turel's fortress, Kain's Retreat and the forges.
-3. Settings for added monsters.
-4. The checker in the window.
-5. The Plus experience.
+1. Joining Turel's fortress with Kain's Retreat, and the forges, to the released
+   game.
+2. Settings for added monsters.
+3. The checker in the window, and exits that lost their link in `Puertas`.
+4. The Plus experience.
