@@ -2285,10 +2285,10 @@ mod tests {
     fn world_with_wall() -> World {
         let mut world = world_with_raziel();
         let vertices = vec![
-            [100, -500, -100],
-            [100, 500, -100],
-            [100, 500, 400],
-            [100, -500, 400],
+            [100, -5000, -100],
+            [100, 5000, -100],
+            [100, 5000, 400],
+            [100, -5000, 400],
         ];
         let faces = vec![[0u32, 1, 2], [0, 2, 3]];
         world.collision = CollisionMesh::from_room_triangles(&vertices, &faces);
@@ -2362,18 +2362,18 @@ mod tests {
     fn world_with_wall_and_floor() -> World {
         let mut world = world_with_raziel();
         let mut vertices = vec![
-            [100, -500, -100],
-            [100, 500, -100],
-            [100, 500, 2000],
-            [100, -500, 2000],
+            [100, -5000, -100],
+            [100, 5000, -100],
+            [100, 5000, 2000],
+            [100, -5000, 2000],
         ];
         let mut faces = vec![[0u32, 1, 2], [0, 2, 3]];
         let base = vertices.len() as u32;
         vertices.extend([
-            [-500, -500, 0],
-            [100, -500, 0],
-            [100, 500, 0],
-            [-500, 500, 0],
+            [-5000, -5000, 0],
+            [100, -5000, 0],
+            [100, 5000, 0],
+            [-5000, 5000, 0],
         ]);
         faces.push([base, base + 1, base + 2]);
         faces.push([base, base + 2, base + 3]);
