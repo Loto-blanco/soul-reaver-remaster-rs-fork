@@ -58,8 +58,9 @@ Sections match the skeletons: `sluagh` `[0..7] [8..23]` (24 bones), `skinner`
   entry plays the first idle-list record looping; its process then draws
   weighted random idles through the behaviour list, or the stand animation
   (enum `10`, `11` when alerted). The **wander** state turns on the moving flag
-  and, in its looping branch, plays enum `2`. Enums `0`/`1` are the turn-left /
-  turn-right pair played once; enum `3` is the faster loop of the alert state.
+  and, in its looping branch, plays enum `2`. Enums `0`/`1` were read here as the turn-left /
+  turn-right pair; the later pass over the hit states found them to be the hit
+  from the front and from behind (`monster-combat.md` §8); enum `3` is the faster loop of the alert state.
 - Section ranges are set when the monster's animation is initialised, from the
   sub-attribute's section bytes.
 
@@ -150,10 +151,9 @@ mostly upper-body motion.
 
 ## 5. Not reproduced / UNKNOWN
 
-- The **AI itself**: monsters still move with the synthetic patrol
-  (`synthetic-locomotion.md`), so only idle (with its rotation) and walk are
-  selected. Turns, alert stand, attacks, hits and deaths need perception,
-  combat and the state machine, which the engine does not have yet.
+- The states that came later (chase, attacks, hits, deaths) and what is still
+  missing in them are in `monster-combat.md` §9. Idle monsters still move with
+  the synthetic patrol (`synthetic-locomotion.md`).
 - Which behaviour record applies: the engine always uses record 0. The
   per-sub-attribute behaviour map and the behaviour-state values are not
   decoded.
