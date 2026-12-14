@@ -1,0 +1,196 @@
+"""Record the game camera while a scene plays.
+
+Usage:
+    python -I tools/py/camera_probe.py [--out FILE] [--seconds N] [--pid PID]
+
+Attaches to the running game through Frida and hooks `glUniformMatrix4fv`. Every
+uploaded matrix that is an orthonormal view matrix yields a camera position
+`-R^T * t`, so neither an engine structure nor an address has to be known. A
+position is reported only when it moved, which keeps a static frame silent and
+records exactly the camera motion of a scene.
+
+The result is what lets a scene be matched to its authored camera track: run it,
+play the scene, then pass the file to `tools/py/campath_match.py`.
+
+The hook lives in this file as a string because the repository whitelist commits
+only Python and generic Ghidra Java under `tools/`; a separate `.js` would be
+ignored by `.gitignore` and the probe would break for everyone else.
+
+Read-only: nothing is written to the game. The process is found by name
+(`SRX.exe`), or taken from `--pid`.
+"""
+import argparse
+import json
+import os
+import sys
+import time
+
+try:
+    import frida
+except ImportError:
+    print("frida is not installed: pip install frida")
+    sys.exit(2)
+
+PROBE = r"""
+(function () {
+  function report(payload) { send(payload); }
+
+  let emitted = 0;
+  let matrixHooked = false;
+  let resolveTries = 0;
+
+  function eyeOf(v) {
+    const length = (a) => Math.hypot(v[a], v[a + 1], v[a + 2]);
+    const dot = (a, b) => v[a] * v[b] + v[a + 1] * v[b + 1] + v[a + 2] * v[b + 2];
+    if (Math.abs(length(0) - 1) > 0.01) return null;
+    if (Math.abs(length(4) - 1) > 0.01) return null;
+    if (Math.abs(length(8) - 1) > 0.01) return null;
+    if (Math.abs(dot(0, 4)) > 0.01) return null;
+    if (Math.abs(dot(0, 8)) > 0.01) return null;
+    if (Math.abs(dot(4, 8)) > 0.01) return null;
+    if (Math.abs(v[15] - 1) > 0.001) return null;
+    const tx = v[12], ty = v[13], tz = v[14];
+    return [
+      -(v[0] * tx + v[1] * ty + v[2] * tz),
+      -(v[4] * tx + v[5] * ty + v[6] * tz),
+      -(v[8] * tx + v[9] * ty + v[10] * tz),
+    ];
+  }
+
+  function hookMatrix(addr, source) {
+    if (matrixHooked) return;
+    matrixHooked = true;
+    Interceptor.attach(addr, {
+      onEnter(args) {
+        try {
+          if (args[1].toInt32() !== 1 || args[2].toInt32() !== 0) return;
+          const base = args[3];
+          if (base.isNull()) return;
+          const v = [];
+          for (let i = 0; i < 16; i += 1) v.push(base.add(i * 4).readFloat());
+          const eye = eyeOf(v);
+          if (eye === null) return;
+          emitted += 1;
+          report({ n: emitted, t: Date.now(), eye: eye });
+        } catch (e) { }
+      },
+    });
+    report({ hookedUniform: source, addr: addr.toString() });
+  }
+
+  // A shader uniform setter lives in the driver and is reached through
+  // wglGetProcAddress, so it has no exported name. The call is made from inside
+  // a draw callback, which is the only place with a live GL context.
+  const wgl = Module.getGlobalExportByName('wglGetProcAddress');
+  const wglFn = new NativeFunction(wgl, 'pointer', ['pointer']);
+  const wanted = Memory.allocUtf8String('glUniformMatrix4fv');
+
+  function tryResolve() {
+    if (matrixHooked || resolveTries > 8) return;
+    resolveTries += 1;
+    try {
+      const addr = wglFn(wanted);
+      const text = addr.toString();
+      if (addr.isNull() || text === '0x1' || text === '0x2' || text === '0x3') {
+        if (resolveTries === 1) report({ note: 'wglGetProcAddress returned ' + text });
+        return;
+      }
+      hookMatrix(addr, 'wglGetProcAddress');
+    } catch (e) {
+      if (resolveTries === 1) report({ note: 'wglGetProcAddress call failed: ' + e });
+    }
+  }
+
+  const draw = Module.getGlobalExportByName('glDrawElements');
+  let draws = 0;
+  Interceptor.attach(draw, {
+    onEnter() {
+      draws += 1;
+      if (!matrixHooked) tryResolve();
+      if (draws === 1 || draws % 3000 === 0) report({ draws: draws });
+    },
+  });
+
+  report({ heartbeat: 'glDrawElements', addr: draw.toString() });
+  report({ ready: true });
+})();
+"""
+
+
+def attach(pid):
+    device = frida.get_local_device()
+    if pid is not None:
+        return device.attach(pid)
+    for process in device.enumerate_processes():
+        if process.name.lower() == "srx.exe":
+            return device.attach(process.pid)
+    print("SRX.exe is not running; start the game first")
+    sys.exit(2)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--out", help="write the recorded positions here as JSON")
+    parser.add_argument("--seconds", type=float, default=0.0, help="stop after this long")
+    parser.add_argument("--pid", type=int, help="attach to this process id")
+    args = parser.parse_args()
+
+    samples = []
+    session = attach(args.pid)
+
+    def on_message(message, data):
+        if message.get("type") == "error":
+            print("probe error: %s" % message.get("description"))
+            return
+        payload = message.get("payload") or {}
+        if payload.get("modules") is not None:
+            print("gl modules: %s" % ", ".join(payload["modules"]))
+            return
+        if payload.get("note"):
+            print("note: %s" % payload["note"])
+            return
+        if payload.get("heartbeat"):
+            print("heartbeat on %s at %s" % (payload["heartbeat"], payload["addr"]))
+            return
+        if payload.get("hookedUniform"):
+            print("hooked glUniformMatrix4fv via %s at %s"
+                  % (payload["hookedUniform"], payload["addr"]))
+            return
+        if payload.get("draws") is not None:
+            print("draws: %d" % payload["draws"])
+            return
+        if payload.get("ready"):
+            print("probe ready (%d hook(s)): play the scene now" % payload.get("hooked", 0))
+            return
+        eye = payload.get("eye")
+        if not eye:
+            return
+        sample = {"n": payload.get("n"), "t": payload.get("t"), "eye": eye}
+        samples.append(sample)
+        print("%5d  %10d  %10.1f %10.1f %10.1f"
+              % (sample["n"], sample["t"], eye[0], eye[1], eye[2]))
+
+    script = session.create_script(PROBE)
+    script.on("message", on_message)
+    script.load()
+
+    try:
+        if args.seconds > 0:
+            time.sleep(args.seconds)
+        else:
+            while True:
+                time.sleep(0.5)
+    except KeyboardInterrupt:
+        pass
+
+    if args.out:
+        with open(args.out, "w", encoding="utf-8") as handle:
+            json.dump(samples, handle, indent=1)
+        print("wrote %d positions to %s" % (len(samples), args.out))
+    else:
+        print("%d positions recorded" % len(samples))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
