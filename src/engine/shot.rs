@@ -48,7 +48,8 @@ impl Shot {
     }
 }
 
-/// The measured shot list of the `under1` Elder God scene (`UND`).
+/// The measured shot list of the `train2` scene `UND` - Raziel's "I have no
+/// desire for blood" cutscene.
 ///
 /// Six shots captured from the original (`docs/notes/cutscene-shots.md`): four
 /// moves and two stills. The first move is linear, the second eases in and out,
@@ -56,56 +57,56 @@ impl Shot {
 /// are curved there; the endpoints and the look directions are the measured
 /// values).
 ///
-/// The capture frame has its up along -Z (the camera up vector reads roughly
-/// `(0, 0, -1)` in it), so every eye and look below is the captured value with
-/// z negated: that is the level's own Z-up frame.
-const UNDER1: [Shot; 6] = [
+/// The values are in `train2`'s own world frame, Z-up as stored: its floor sits
+/// around z = -1220 (not 0 as in `under1`), and every eye below clears that
+/// floor. No axis conversion is applied.
+const TRAIN2: [Shot; 6] = [
     Shot {
         start_ms: 0,
         end_ms: 2535,
-        from: [2457.0, 1153.0, 117.0],
-        to: [1663.0, 736.0, 117.0],
-        look: [-0.985, -0.083, -0.153],
+        from: [2457.0, 1153.0, -117.0],
+        to: [1663.0, 736.0, -117.0],
+        look: [-0.985, -0.083, 0.153],
         easing: Easing::Linear,
     },
     Shot {
         start_ms: 2535,
         end_ms: 10799,
-        from: [-672.0, -72.0, 449.0],
-        to: [-672.0, -72.0, 449.0],
-        look: [0.453, 0.794, -0.407],
+        from: [-672.0, -72.0, -449.0],
+        to: [-672.0, -72.0, -449.0],
+        look: [0.453, 0.794, 0.407],
         easing: Easing::Linear,
     },
     Shot {
         start_ms: 10799,
         end_ms: 17466,
-        from: [-4020.0, -1748.0, 236.0],
-        to: [-3329.0, -2429.0, 193.0],
-        look: [0.858, 0.505, -0.092],
+        from: [-4020.0, -1748.0, -236.0],
+        to: [-3329.0, -2429.0, -193.0],
+        look: [0.858, 0.505, 0.092],
         easing: Easing::Smoothstep,
     },
     Shot {
         start_ms: 17466,
         end_ms: 22309,
-        from: [70.0, 480.0, 69.0],
-        to: [-80.0, 408.0, 122.0],
-        look: [-0.9, -0.431, 0.069],
+        from: [70.0, 480.0, -69.0],
+        to: [-80.0, 408.0, -122.0],
+        look: [-0.9, -0.431, -0.069],
         easing: Easing::Smoothstep,
     },
     Shot {
         start_ms: 22309,
         end_ms: 33371,
-        from: [-2089.0, 1287.0, -203.0],
-        to: [-827.0, 674.0, -203.0],
-        look: [-0.135, -0.991, -0.003],
+        from: [-2089.0, 1287.0, 203.0],
+        to: [-827.0, 674.0, 203.0],
+        look: [-0.135, -0.991, 0.003],
         easing: Easing::Smoothstep,
     },
     Shot {
         start_ms: 33371,
         end_ms: 61303,
-        from: [791.0, 614.0, -310.0],
-        to: [791.0, 614.0, -310.0],
-        look: [-0.919, -0.145, 0.367],
+        from: [791.0, 614.0, 310.0],
+        to: [791.0, 614.0, 310.0],
+        look: [-0.919, -0.145, -0.367],
         easing: Easing::Linear,
     },
 ];
@@ -127,8 +128,8 @@ impl ShotCamera {
     /// The measured shot list of a unit's scene token, when one exists.
     pub fn for_scene(unit: &str, token: &str) -> Option<Self> {
         match (unit, token) {
-            ("under1", "UND") => Some(Self {
-                shots: UNDER1.to_vec(),
+            ("train2", "UND") => Some(Self {
+                shots: TRAIN2.to_vec(),
             }),
             _ => None,
         }
@@ -272,16 +273,17 @@ mod tests {
 
     #[test]
     fn only_the_measured_scene_resolves_a_shot_list() {
-        let camera = ShotCamera::for_scene("under1", "UND").expect("the under1 scene has shots");
+        let camera = ShotCamera::for_scene("train2", "UND").expect("the train2 scene has shots");
         assert_eq!(camera.shots().len(), 6);
         assert!(camera.shots().iter().filter(|shot| shot.is_still()).count() == 2);
-        assert!(ShotCamera::for_scene("under1", "ORC").is_none());
+        assert!(ShotCamera::for_scene("train2", "ORC").is_none());
+        assert!(ShotCamera::for_scene("under1", "UND").is_none());
         assert!(ShotCamera::for_scene("chrono", "UND").is_none());
     }
 
     #[test]
-    fn the_under1_list_starts_at_the_first_shot_and_is_contiguous() {
-        let camera = ShotCamera::for_scene("under1", "UND").unwrap();
+    fn the_train2_list_starts_at_the_first_shot_and_is_contiguous() {
+        let camera = ShotCamera::for_scene("train2", "UND").unwrap();
         let shots = camera.shots();
         assert_eq!(shots[0].start_ms, 0);
         for pair in shots.windows(2) {

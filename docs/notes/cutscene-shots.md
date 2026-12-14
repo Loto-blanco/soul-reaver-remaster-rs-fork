@@ -23,21 +23,25 @@ which is the dialogue clock.
 The list is keyed by `(unit, token)` in `engine::shot::ShotCamera::for_scene`.
 A scene with no measured list keeps the campath chain it had before.
 
-### `under1` / `UND` - the Elder God scene
+### `train2` / `UND` - Raziel's "I have no desire for blood" scene
 
 Six shots measured from the original, 0 to 61.3 s (the end of the scene's
 dialogue):
 
 | # | window (ms) | kind | eye from -> to | look | easing |
 |---|---|---|---|---|---|
-| 1 | 0 - 2535 | move | 2457,1153,117 -> 1663,736,117 | -0.985,-0.083,-0.153 | linear |
-| 2 | 2535 - 10799 | still | -672,-72,449 | 0.453,0.794,-0.407 | - |
-| 3 | 10799 - 17466 | move | -4020,-1748,236 -> -3329,-2429,193 | 0.858,0.505,-0.092 | smoothstep |
-| 4 | 17466 - 22309 | move | 70,480,69 -> -80,408,122 | -0.9,-0.431,0.069 | smoothstep |
-| 5 | 22309 - 33371 | move | -2089,1287,-203 -> -827,674,-203 | -0.135,-0.991,-0.003 | smoothstep |
-| 6 | 33371 - 61303 | still | 791,614,-310 | -0.919,-0.145,0.367 | - |
+| 1 | 0 - 2535 | move | 2457,1153,-117 -> 1663,736,-117 | -0.985,-0.083,0.153 | linear |
+| 2 | 2535 - 10799 | still | -672,-72,-449 | 0.453,0.794,0.407 | - |
+| 3 | 10799 - 17466 | move | -4020,-1748,-236 -> -3329,-2429,-193 | 0.858,0.505,0.092 | smoothstep |
+| 4 | 17466 - 22309 | move | 70,480,-69 -> -80,408,-122 | -0.9,-0.431,-0.069 | smoothstep |
+| 5 | 22309 - 33371 | move | -2089,1287,203 -> -827,674,203 | -0.135,-0.991,0.003 | smoothstep |
+| 6 | 33371 - 61303 | still | 791,614,310 | -0.919,-0.145,-0.367 | - |
 
-The capture frame is the level's own Z-up frame with Z negated: the camera up vector read out of the matrix is `(0, 0, -1)` in every shot, so the captured eye and look are converted with (x, y, z) -> (x, y, -z). With that, shots 1-4 sit just above the floor of the room (z 69 to 449, floor at 0). Shots 5 and 6 land below it (z -203 and -310) and are the open question of this list: the same capture frame says up is -Z, but those two eyes do not clear the floor, so their mapping may still be wrong.
+The values are in `train2`'s own world frame, Z-up as stored, with no axis
+conversion. `train2`'s floor is at z around -1220 (not 0 as in `under1`), so
+every eye above clears it by 600 to 1700 units. The two eyes of shot 3 sit over
+a gap in the floor mesh (no walkable triangle under them), at the same height
+band as the rest.
 
 Facts about the measurement:
 
@@ -51,6 +55,13 @@ Facts about the measurement:
   chord between its endpoints). The shot list does not model the bow.
 - None of the six shots lies on a `campath` of any unit (the tools matched the
   eyes against every unit's tracks: best median 382 units, `under1` 748).
+
+History of one wrong turn, kept so it is not repeated: the capture first went
+into `under1` — the scene's token is `UND` and `under1` places `undhost` — and
+was then read as the `under1` room, where its eyes landed below the floor
+(z -117 and lower against a floor at 0). Negating z made them "fit" `under1`,
+but that was the wrong room: the scene plays in `train2`, whose floor is at
+-1220, and the captured values fit it as they are.
 
 ## The actors animate with their own clips
 
@@ -82,6 +93,6 @@ presentation only.
 - The shot list is read from a constant measured from the original, not from a
   level record: the level data holds no camera keys for these shots.
 - The look direction, the ease approximation and the missing bow on shot 5.
-- Only `under1` / `UND` has a measured shot list; every other scene still runs
+- Only `train2` / `UND` has a measured shot list; every other scene still runs
   the campath chain.
 - The actors idle-animate; per-line gestures and facial animation are not read.
