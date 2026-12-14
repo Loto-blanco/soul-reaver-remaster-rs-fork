@@ -70,6 +70,7 @@ PROBE = r"""
           for (let i = 0; i < 16; i += 1) v.push(base.add(i * 4).readFloat());
           const eye = eyeOf(v);
           if (eye === null) return;
+          if (eye[0] === 0 && eye[1] === 0 && eye[2] === 0) return;
           emitted += 1;
           report({ n: emitted, t: Date.now(), eye: eye });
         } catch (e) { }

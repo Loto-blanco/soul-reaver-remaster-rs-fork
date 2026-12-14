@@ -31,6 +31,14 @@ from level_params import units  # noqa: E402
 SIZES = (0x20,)
 TICKS_PER_AUTHORED_FRAME = 2
 
+# The renderer is Y-up while the level records are Z-up, so a recorded eye has to
+# be turned before it can be compared with a campath position. Both orientations
+# are scored and the better one is reported rather than assumed.
+ORIENTATIONS = (
+    ("direct", lambda eye: tuple(eye)),
+    ("swap-xz", lambda eye: (eye[2], eye[1], eye[0])),
+)
+
 
 def u32(region, at):
     return struct.unpack_from("<I", region, at)[0]
@@ -161,12 +169,22 @@ def main(argv):
         source = "%d recorded positions" % len(eyes)
 
     print("%s: %d tracks, %s" % (unit, len(paths), source))
-    scored = []
-    for index, keys in paths:
-        result = score(keys, eyes)
-        if result is not None:
-            scored.append((result[0], result[1], index, duration_ticks(keys)))
-    scored.sort()
+    best = None
+    for name, orient in ORIENTATIONS:
+        turned = [orient(eye) for eye in eyes]
+        scored = []
+        for index, keys in paths:
+            result = score(keys, turned)
+            if result is not None:
+                scored.append((result[0], result[1], index, duration_ticks(keys)))
+        scored.sort()
+        if scored and (best is None or scored[0][0] < best[0][0]):
+            best = (scored[0], name, scored)
+    if best is None:
+        print("no track could be scored")
+        return 2
+    scored = best[2]
+    print("orientation: %s" % best[1])
     print("\n track  median  within600  ticks")
     for median, close, index, total in scored[:top]:
         print(" %5d %8.1f %10d %6d" % (index, median, close, total))
