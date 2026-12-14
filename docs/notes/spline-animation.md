@@ -90,6 +90,17 @@ Channels 0 and 2 always expand as position keys; channel 1 always expands as
 rotation keys; channel 3 is copied raw as a `0x30` key array. The descriptor is
 reached from an **object animation record**, not from a global table.
 
+The **file-side set is not four descriptors in a row**: it is four `u32` offsets,
+one per channel, each pointing at its own 8-byte descriptor above. A zero offset
+means the channel is absent, which is why the builder guards every channel
+separately. This is why scanning containers for a contiguous 32-byte descriptor
+block finds nothing, including on the one confirmed carrier.
+
+Reading the builder's three call sites answers the "which field" half of
+question 1b for the sub-model path: two read the four-offset record from the
+sub-model's `+0x2C` and one from `+0x24`. The `+0x2C` field is therefore the
+carrier, and its rarity is the real constraint (section 5.1).
+
 ### 1.3 The asset family
 
 The source is the **archived SR1 object container**: the `BIGFILE.DAT` object
@@ -264,11 +275,15 @@ confirmed path. This is a documented no-go, not a not-found-yet.
 
 ## 6. Explicit UNKNOWN list
 
-1. The exact file field that carries the **actor** spline-set descriptor. The
-   sub-model `+0x2C` carrier is confirmed but rare; the actor-block animation
-   record path is structurally identified but not mapped to one named field.
-   `actor-spline-census.md` adds the corpus negative that constrains this: no
-   actor container carries a valid descriptor in the documented shape.
+1. (Answered as a no-go) The exact file field that carries the **actor**
+   spline-set descriptor. The builder's three call sites read the four-offset set
+   record from the sub-model's `+0x2C` (two of them) and `+0x24` (one), so
+   `+0x2C` is that field. It is non-zero in **1 of 397** containers (`font`),
+   `actor-spline-census.md` finds no actor container with a descriptor in the
+   documented shape, and the live capture recorded in `README.md` saw the spline
+   sampler fire **zero** times with `font` as the only object holding a non-null
+   set. Actor motion is therefore not driven by this system from shipped data: a
+   cutscene actor plays a clip at an authored position.
 2. Whether the trio clip bytes select a spline slot, and how a `(name, id)` pair
    resolves to a spline set.
 3. The meaning of the twelve further qwords copied into the spline set at
