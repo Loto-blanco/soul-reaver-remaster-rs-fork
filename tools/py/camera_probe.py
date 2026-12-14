@@ -41,7 +41,64 @@ PROBE = r"""
   let lastEye = null;
   let lastMat = null;
   let lastStack = null;
+  let lastScan = null;
   let lastDraw = 0;
+  let scans = 0;
+
+  function hex(bytes) {
+    let out = '';
+    for (let i = 0; i < bytes.length; i += 1) {
+      out += (i ? ' ' : '') + ('0' + bytes[i].toString(16)).slice(-2);
+    }
+    return out;
+  }
+
+  function patternF32(eye) {
+    const buf = new ArrayBuffer(12);
+    const dv = new DataView(buf);
+    for (let i = 0; i < 3; i += 1) dv.setFloat32(i * 4, eye[i], true);
+    return hex(new Uint8Array(buf));
+  }
+
+  function patternI16(eye) {
+    const buf = new ArrayBuffer(6);
+    const dv = new DataView(buf);
+    for (let i = 0; i < 3; i += 1) {
+      let v = Math.round(eye[i]);
+      if (v < -32768) v = -32768;
+      if (v > 32767) v = 32767;
+      dv.setInt16(i * 2, v, true);
+    }
+    return hex(new Uint8Array(buf));
+  }
+
+  // Find where the engine keeps this camera position: scan the writable ranges
+  // for the eye as float32 and as int16. Runs only on the first few cameras so
+  // the cost stays bounded.
+  function scanEye(eye) {
+    if (scans >= 6) return null;
+    scans += 1;
+    const found = [];
+    try {
+      const patterns = [['f32', patternF32(eye)], ['i16', patternI16(eye)]];
+      const ranges = Process.enumerateRanges('rw-');
+      for (let i = 0; i < ranges.length && found.length < 24; i += 1) {
+        const r = ranges[i];
+        if (r.size > 0x4000000) continue;
+        let mod = null;
+        try { mod = Process.findModuleByAddress(r.base); } catch (e) { }
+        for (let p = 0; p < patterns.length; p += 1) {
+          let hits = [];
+          try { hits = Memory.scanSync(r.base, r.size, patterns[p][1]); } catch (e) { continue; }
+          for (let h = 0; h < hits.length && h < 4; h += 1) {
+            const a = hits[h].address;
+            found.push(patterns[p][0] + '@' + (mod ? mod.name + '|' + a.sub(mod.base).toString() : a.toString()));
+          }
+        }
+      }
+    } catch (e) { found.push('scan error: ' + e); }
+    return found;
+  }
 
   // The view matrix is uploaded by a generic renderer wrapper, so the caller
   // just above it is the game code that built the camera. Symbolize the stack
@@ -109,11 +166,13 @@ PROBE = r"""
           if (same) return;
           if (lastEye !== null) {
             emitted += 1;
-            report({ n: emitted, t: Date.now(), eye: lastEye, m: lastMat, life: draws - lastDraw, stack: lastStack });
+            report({ n: emitted, t: Date.now(), eye: lastEye, m: lastMat, life: draws - lastDraw,
+                     stack: lastStack, scan: lastScan });
           }
           lastEye = eye;
           lastMat = v;
           lastStack = describeStack(this.context);
+          lastScan = scanEye(eye);
           lastDraw = draws;
         } catch (e) { }
       },
@@ -209,13 +268,16 @@ def main():
         if not eye:
             return
         sample = {"n": payload.get("n"), "t": payload.get("t"), "eye": eye, "m": payload.get("m"),
-                  "life": payload.get("life", 0), "stack": payload.get("stack")}
+                  "life": payload.get("life", 0), "stack": payload.get("stack"),
+                  "scan": payload.get("scan")}
         samples.append(sample)
         print("%5d  %10d  %10.1f %10.1f %10.1f"
               % (sample["n"], sample["t"], eye[0], eye[1], eye[2]))
         if sample["stack"] and len(samples) <= 3:
             for frame in sample["stack"]:
                 print("      %s" % frame)
+        if sample["scan"]:
+            print("      scan: %s" % ", ".join(sample["scan"][:8]))
 
     script = session.create_script(PROBE)
     script.on("message", on_message)
