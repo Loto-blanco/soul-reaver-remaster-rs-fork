@@ -24,7 +24,7 @@ use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
 
 use crate::cli_out::outln;
-use crate::campath::Campath;
+use crate::campath::{Campath, CampathError};
 use crate::engine::doorway::Doorway;
 use crate::engine::next_rooms::{self, NextRooms, Sight};
 use crate::engine::region::Region;
@@ -36,6 +36,8 @@ use crate::engine::assets::{AssetRequest, AssetStore, ImmediateSource};
 use crate::engine::backend_wgpu::WgpuBackend;
 use crate::engine::class::RenderClass;
 use crate::engine::clock::ObjectTick;
+use crate::engine::cutscene::{self, Cutscene};
+use crate::engine::voice::VoicePlayer;
 use crate::engine::frame::{FrameError, FrameState, PLAYER_NAME};
 use crate::engine::input::{InputButton, InputEvent};
 use crate::engine::interaction::{InteractAt, InteractTrigger};
@@ -381,6 +383,19 @@ pub struct PlayOptions {
     /// `--cam-path <N>`: the N-th placed `campath` object, in placed order, is
     /// the camera source. `None` keeps the selected `--camera` mode.
     pub cam_path: Option<usize>,
+    /// `--cinematic`: chain every placed `campath` of the loaded unit, in placed
+    /// order, as one continuous camera move. Mutually exclusive with
+    /// `--cam-path`, `--group` and a warp schedule: a chain belongs to one
+    /// loaded unit.
+    pub cinematic: bool,
+    /// `--cutscene <TOKEN>`: play one scene's shipped voice timeline on the
+    /// loaded unit's campath chain. Implies the cinematic camera and is
+    /// mutually exclusive with `--cinematic` and `--cam-path`.
+    pub cutscene: Option<String>,
+    /// `--lang <CODE>`: voice and subtitle language for `--cutscene`.
+    pub lang: String,
+    /// `--mute`: never decode a voice line and never open an audio device.
+    pub mute: bool,
 }
 
 impl PlayOptions {
@@ -561,6 +576,10 @@ impl PlayOptions {
             interactions: true,
             interact_at: Vec::new(),
             cam_path: None,
+            cinematic: false,
+            cutscene: None,
+            lang: cutscene::DEFAULT_LANG.to_string(),
+            mute: false,
         };
         let mut bigfile = None;
         let mut unit_given = false;
@@ -707,6 +726,22 @@ impl PlayOptions {
                             .map_err(|_| PlayError::InvalidCamPath(raw.to_string()))?,
                     );
                 }
+                "--cinematic" => {
+                    options.cinematic = true;
+                    index += 1;
+                    continue;
+                }
+                "--cutscene" => {
+                    options.cutscene = Some(value(args, index, "--cutscene")?.to_string());
+                }
+                "--lang" => {
+                    options.lang = value(args, index, "--lang")?.to_ascii_uppercase();
+                }
+                "--mute" => {
+                    options.mute = true;
+                    index += 1;
+                    continue;
+                }
                 "--no-interactions" => {
                     options.interactions = false;
                     index += 1;
@@ -793,6 +828,40 @@ impl PlayOptions {
                 || options.warp_cycle.is_some())
         {
             return Err(PlayError::CamPathWithWarp);
+        }
+        // `--cinematic` chains one loaded unit's campaths, so it shares the
+        // camera-path constraints and cannot be combined with `--cam-path`.
+        if options.cinematic && options.cam_path.is_some() {
+            return Err(PlayError::CinematicWithCamPath);
+        }
+        if options.cinematic && options.group.is_some() {
+            return Err(PlayError::CinematicWithGroup);
+        }
+        if options.cinematic
+            && (options.warp_to.is_some()
+                || !options.warp_at.is_empty()
+                || options.warp_cycle.is_some())
+        {
+            return Err(PlayError::CinematicWithWarp);
+        }
+        // `--cutscene` implies the cinematic camera, so it owns the same one
+        // loaded unit and cannot ride on another camera source or a swap.
+        if options.cutscene.is_some() {
+            if options.cinematic {
+                return Err(PlayError::CutsceneWithCinematic);
+            }
+            if options.cam_path.is_some() {
+                return Err(PlayError::CutsceneWithCamPath);
+            }
+            if options.group.is_some() {
+                return Err(PlayError::CutsceneWithGroup);
+            }
+            if options.warp_to.is_some()
+                || !options.warp_at.is_empty()
+                || options.warp_cycle.is_some()
+            {
+                return Err(PlayError::CutsceneWithWarp);
+            }
         }
         if options.warp_cycle.is_some() && (options.headless || !options.clip_assign.is_empty()) {
             return Err(PlayError::WarpCycleRequiresWindow);
@@ -894,6 +963,13 @@ pub enum PlayError {
     InvalidCamPath(String),
     CamPathWithGroup,
     CamPathWithWarp,
+    CinematicWithCamPath,
+    CinematicWithGroup,
+    CinematicWithWarp,
+    CutsceneWithCinematic,
+    CutsceneWithCamPath,
+    CutsceneWithGroup,
+    CutsceneWithWarp,
 }
 
 impl fmt::Display for PlayError {
@@ -1007,6 +1083,34 @@ impl fmt::Display for PlayError {
                 f,
                 "--cam-path cannot be combined with a warp schedule: the camera path belongs to the loaded unit"
             ),
+            Self::CinematicWithCamPath => write!(
+                f,
+                "--cinematic and --cam-path are mutually exclusive: pick one camera source"
+            ),
+            Self::CinematicWithGroup => write!(
+                f,
+                "--cinematic requires one loaded unit: it cannot be combined with --group"
+            ),
+            Self::CinematicWithWarp => write!(
+                f,
+                "--cinematic cannot be combined with a warp schedule: the chain belongs to the loaded unit"
+            ),
+            Self::CutsceneWithCinematic => write!(
+                f,
+                "--cutscene and --cinematic are mutually exclusive: --cutscene already plays the cinematic camera"
+            ),
+            Self::CutsceneWithCamPath => write!(
+                f,
+                "--cutscene and --cam-path are mutually exclusive: pick one camera source"
+            ),
+            Self::CutsceneWithGroup => write!(
+                f,
+                "--cutscene requires one loaded unit: it cannot be combined with --group"
+            ),
+            Self::CutsceneWithWarp => write!(
+                f,
+                "--cutscene cannot be combined with a warp schedule: the scene belongs to the loaded unit"
+            ),
         }
     }
 }
@@ -1036,6 +1140,10 @@ pub enum RunError {
     WarpUnitNotFound { name: String, examples: Vec<String> },
     /// `--cam-path` could not resolve or decode the selected campath.
     CamPath(String),
+    /// `--cinematic` could not resolve or decode the chained campaths.
+    Cinematic(String),
+    /// `--cutscene` could not resolve the scene's voice timeline.
+    Cutscene(String),
 }
 
 impl RunError {
@@ -1093,6 +1201,8 @@ impl fmt::Display for RunError {
                 }
             }
             Self::CamPath(detail) => write!(f, "--cam-path: {detail}"),
+            Self::Cinematic(detail) => write!(f, "--cinematic: {detail}"),
+            Self::Cutscene(detail) => write!(f, "--cutscene: {detail}"),
         }
     }
 }
@@ -1121,6 +1231,32 @@ pub fn run(options: &PlayOptions) -> Result<(), RunError> {
     let camera_path = match options.cam_path {
         Some(index) => Some(load_camera_path(&world, &options.bigfile, index)?),
         None => None,
+    };
+    let cinematic = if options.cinematic {
+        Some(load_cinematic(&world, &options.bigfile)?)
+    } else {
+        None
+    };
+    // The cutscene's dialogue is read from the install beside the archive; its
+    // camera is exactly the `--cinematic` chain of the same loaded unit.
+    let cutscene_timeline = match &options.cutscene {
+        Some(token) => {
+            let root = options
+                .bigfile
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            Some(
+                Cutscene::load(root, token, &options.lang)
+                    .map_err(|error| RunError::Cutscene(error.to_string()))?,
+            )
+        }
+        None => None,
+    };
+    let cutscene_camera = if cutscene_timeline.is_some() {
+        Some(load_cinematic(&world, &options.bigfile)?)
+    } else {
+        None
     };
     let textures = if windowless {
         None
@@ -1176,12 +1312,29 @@ pub fn run(options: &PlayOptions) -> Result<(), RunError> {
     if windowless {
         let ticks = options.ticks.unwrap_or(60);
         if let Some(script) = &options.input_script {
-            return run_scripted(frame, script, ticks, options, &mut assets, camera_path.as_ref());
+            return run_scripted(
+                frame,
+                script,
+                ticks,
+                options,
+                &mut assets,
+                camera_path.as_ref(),
+                cinematic.as_ref(),
+                cutscene_timeline.as_ref(),
+            );
         }
         if options.has_warp_schedule() {
             return run_headless_warp(frame, ticks, options, &mut assets);
         }
-        return run_headless(frame, ticks, options, &mut assets, camera_path.as_ref());
+        return run_headless(
+            frame,
+            ticks,
+            options,
+            &mut assets,
+            camera_path.as_ref(),
+            cinematic.as_ref(),
+            cutscene_timeline.as_ref(),
+        );
     }
 
     run_windowed(
@@ -1192,6 +1345,9 @@ pub fn run(options: &PlayOptions) -> Result<(), RunError> {
         animation,
         clip_selector,
         camera_path,
+        cinematic,
+        cutscene_timeline,
+        cutscene_camera,
     )
 }
 
@@ -1303,6 +1459,234 @@ fn campath_placement(
             "unit '{}' places {count} campath object(s); --cam-path {index} is out of range",
             world.level.name
         ))),
+    }
+}
+
+/// One playable campath in a `--cinematic` chain.
+///
+/// `start_tick` is where the track begins on the chain's global timeline and
+/// `duration_ticks` is the authored frame duration converted to engine ticks.
+#[derive(Debug)]
+struct CinematicTrack {
+    campath: Campath,
+    start_tick: u64,
+    duration_frames: u32,
+    duration_ticks: u64,
+}
+
+/// The `--cinematic` camera: every playable campath of one unit, chained in
+/// placed order.
+///
+/// The chain is our own construction, not the original sequence: the level data
+/// carries no link between campath records (`docs/notes/campath-format.md`
+/// section 5), so the order is placed order and the sequencing is INFERRED.
+#[derive(Debug)]
+struct CinematicCamera {
+    tracks: Vec<CinematicTrack>,
+    total_ticks: u64,
+}
+
+impl CinematicCamera {
+    /// Build the chain from decoded campaths in placed order.
+    ///
+    /// Empty tracks (zero keys) are skipped and consume no ticks. `None` when
+    /// every campath is empty: there is no camera move to play.
+    fn from_campaths(campaths: Vec<Campath>) -> Option<Self> {
+        let mut tracks = Vec::new();
+        let mut start = 0u64;
+        for campath in campaths {
+            if campath.keys.is_empty() {
+                continue;
+            }
+            let duration_frames = campath.duration();
+            let duration_ticks = u64::from(duration_frames) * u64::from(TICKS_PER_AUTHORED_FRAME);
+            tracks.push(CinematicTrack {
+                campath,
+                start_tick: start,
+                duration_frames,
+                duration_ticks,
+            });
+            start = start.saturating_add(duration_ticks);
+        }
+        (!tracks.is_empty()).then_some(Self { tracks, total_ticks: start })
+    }
+
+    /// The track active at `tick`.
+    ///
+    /// A track owns ticks `[start, start + duration]`, so the tick exactly at a
+    /// track's end still shows its last sample and the next track starts one
+    /// tick later. Past the last track the final track stays selected.
+    fn track_index(&self, tick: u64) -> usize {
+        for (index, track) in self.tracks.iter().enumerate() {
+            if tick <= track.start_tick.saturating_add(track.duration_ticks) {
+                return index;
+            }
+        }
+        self.tracks.len() - 1
+    }
+
+    /// The camera position at `tick`, evaluated on the active track's local
+    /// authored frame so each move keeps its own geometry.
+    fn eye(&self, tick: u64) -> [f32; 3] {
+        let track = &self.tracks[self.track_index(tick)];
+        let local = tick.saturating_sub(track.start_tick);
+        let frame = u32::try_from(local / u64::from(TICKS_PER_AUTHORED_FRAME)).unwrap_or(u32::MAX);
+        track.campath.position_at(frame).unwrap_or([0.0; 3])
+    }
+
+    /// The exact headless diagnostic line.
+    fn line(&self, tick: u64) -> String {
+        let index = self.track_index(tick);
+        let track = &self.tracks[index];
+        let position = self.eye(tick);
+        format!(
+            "cinematic tracks={} index={} frames={} ticks={} tick={} pos={},{},{}",
+            self.tracks.len(),
+            index,
+            track.duration_frames,
+            self.total_ticks,
+            tick,
+            position[0].round() as i64,
+            position[1].round() as i64,
+            position[2].round() as i64,
+        )
+    }
+}
+
+/// Decode every placed campath of the loaded unit and chain them in placed
+/// order.
+///
+/// A unit with no campath is a typed [`RunError::Cinematic`]. A record with no
+/// block (`+0x38` zero) or an empty block is a dead path: it is skipped and
+/// consumes no ticks. Any other malformed block is a typed error naming the
+/// placed record, never a panic.
+fn load_cinematic(world: &World, bigfile: &Path) -> Result<CinematicCamera, RunError> {
+    if world.campaths.is_empty() {
+        return Err(RunError::Cinematic(format!(
+            "unit '{}' places no campath object; --cinematic cannot resolve",
+            world.level.name
+        )));
+    }
+    let bytes = world
+        .level
+        .source
+        .bytes(bigfile)
+        .map_err(|error| RunError::Asset(error.to_string()))?;
+    let unit = crate::level::parse_pcm_bytes(&bytes)
+        .map_err(|error| RunError::Asset(error.to_string()))?;
+    let data = bytes.get(unit.structure.data_base..).unwrap_or(&[]);
+    let mut campaths = Vec::new();
+    for placement in &world.campaths {
+        match Campath::parse(data, placement.spline_offset) {
+            Ok(campath) => campaths.push(campath),
+            Err(CampathError::NoBlock) => continue,
+            Err(error) => {
+                return Err(RunError::Cinematic(format!(
+                    "unit '{}' campath (placed record {}): {error}",
+                    world.level.name, placement.index
+                )));
+            }
+        }
+    }
+    CinematicCamera::from_campaths(campaths).ok_or_else(|| {
+        RunError::Cinematic(format!(
+            "unit '{}' places no playable campath object; --cinematic cannot resolve",
+            world.level.name
+        ))
+    })
+}
+
+/// Headless `--cutscene` observer: one line on every active-line change and
+/// once more at the run's final tick.
+struct CutsceneTracker<'a> {
+    timeline: &'a Cutscene,
+    last_index: Option<usize>,
+    last_printed_tick: Option<u64>,
+    lines: Vec<String>,
+}
+
+impl<'a> CutsceneTracker<'a> {
+    fn new(timeline: &'a Cutscene) -> Self {
+        Self {
+            timeline,
+            last_index: None,
+            last_printed_tick: None,
+            lines: Vec::new(),
+        }
+    }
+
+    /// Record the active line at `tick`, printing when it changes.
+    fn observe(&mut self, tick: u64) {
+        let elapsed = cutscene::elapsed_ms(tick);
+        let index = self.timeline.line_index_at(elapsed);
+        if self.last_index != Some(index) {
+            self.last_index = Some(index);
+            self.push(tick, elapsed);
+        }
+    }
+
+    /// Print once at the run's final tick when no change landed there.
+    fn finish(&mut self, tick: u64) {
+        if self.last_printed_tick != Some(tick) {
+            self.push(tick, cutscene::elapsed_ms(tick));
+        }
+    }
+
+    fn push(&mut self, tick: u64, elapsed: u64) {
+        self.lines.push(self.timeline.diagnostic(tick, elapsed));
+        self.last_printed_tick = Some(tick);
+    }
+}
+
+/// Windowed `--cutscene`: the dialogue clock, the cinematic camera and the
+/// optional voice channel.
+struct CutsceneApp {
+    timeline: Cutscene,
+    camera: CinematicCamera,
+    voice: VoicePlayer,
+    last_index: Option<usize>,
+    /// First tick at or past the dialogue's end; the camera freezes there.
+    end_tick: u64,
+}
+
+impl CutsceneApp {
+    fn new(timeline: Cutscene, camera: CinematicCamera, voice: VoicePlayer) -> Self {
+        let end_tick = cutscene::tick_at_ms(timeline.total_ms());
+        Self {
+            timeline,
+            camera,
+            voice,
+            last_index: None,
+            end_tick,
+        }
+    }
+
+    /// The camera tick: follow the engine clock while the dialogue runs and
+    /// hold the end position once it has ended.
+    fn camera_tick(&self, tick: u64) -> u64 {
+        tick.min(self.end_tick)
+    }
+
+    fn ended(&self, tick: u64) -> bool {
+        tick >= self.end_tick
+    }
+
+    /// Advance the active voice line from the engine tick. A decode problem is
+    /// reported once and playback continues silently.
+    fn update(&mut self, tick: u64) {
+        let elapsed = cutscene::elapsed_ms(tick);
+        let index = self.timeline.line_index_at(elapsed);
+        if self.last_index != Some(index) {
+            self.last_index = Some(index);
+            if let Some(line) = self.timeline.lines.get(index) {
+                if let Some(error) = self.voice.play_line(&line.path) {
+                    outln!("cutscene audio: {error}");
+                }
+            }
+        }
+        if self.ended(tick) {
+            self.voice.stop();
+        }
     }
 }
 
@@ -1824,7 +2208,7 @@ fn headless_run(
     ticks: u32,
 ) -> Result<HeadlessReport, RunError> {
     let counts = boot_world(frame, bigfile)?;
-    finish_headless(frame, counts, ticks, 0)
+    finish_headless_observed(frame, counts, ticks, 0, &mut |_| {})
 }
 
 /// Production headless path: boot, resolve and report per-actor animation, then
@@ -1840,6 +2224,7 @@ fn headless_run_with_actors(
     ticks: u32,
     assets: &mut SceneAssets,
     options: &PlayOptions,
+    observe: &mut dyn FnMut(&FrameState),
 ) -> Result<HeadlessReport, RunError> {
     let counts = boot_world(frame, bigfile)?;
     let mut start = 0;
@@ -1849,6 +2234,7 @@ fn headless_run_with_actors(
         frame
             .run_tick(ObjectTick::step(0))
             .map_err(RunError::engine)?;
+        observe(frame);
         if !options.clip_assign.is_empty() {
             apply_clip_assign(
                 options,
@@ -1862,7 +2248,7 @@ fn headless_run_with_actors(
         npc_start = npc_positions(frame);
         start = 1;
     }
-    let report = finish_headless(frame, counts, ticks, start)?;
+    let report = finish_headless_observed(frame, counts, ticks, start, observe)?;
     if options.sra_dir.is_some() {
         for line in npc_motion_lines(frame, &npc_start) {
             outln!("{line}");
@@ -1910,18 +2296,20 @@ fn npc_motion_lines(
     lines
 }
 
-/// The fixed-tick tail shared by the plain and per-actor headless paths.
-fn finish_headless(
+/// The fixed-tick tail with a per-tick observer for presentation diagnostics.
+fn finish_headless_observed(
     frame: &mut FrameState,
     counts: SeedCounts,
     ticks: u32,
     start: u64,
+    observe: &mut dyn FnMut(&FrameState),
 ) -> Result<HeadlessReport, RunError> {
     for index in start..u64::from(ticks) {
         frame.cull_to_player();
         frame
             .run_tick(ObjectTick::step(index))
             .map_err(RunError::engine)?;
+        observe(frame);
     }
     Ok(HeadlessReport {
         unit: frame.world().level.name.clone(),
@@ -1944,9 +2332,26 @@ fn run_headless(
     options: &PlayOptions,
     assets: &mut SceneAssets,
     camera_path: Option<&CampathCamera>,
+    cinematic: Option<&CinematicCamera>,
+    cutscene: Option<&Cutscene>,
 ) -> Result<(), RunError> {
-    let report =
-        headless_run_with_actors(&mut frame, &options.bigfile, ticks, assets, options)?;
+    let mut tracker = cutscene.map(CutsceneTracker::new);
+    if let Some(tracker) = tracker.as_mut() {
+        tracker.observe(0);
+    }
+    let mut observe = |frame: &FrameState| {
+        if let Some(tracker) = tracker.as_mut() {
+            tracker.observe(frame.ticks());
+        }
+    };
+    let report = headless_run_with_actors(
+        &mut frame,
+        &options.bigfile,
+        ticks,
+        assets,
+        options,
+        &mut observe,
+    )?;
     print_interaction_lines(&mut frame);
     outln!("{}", report.line());
     if options.cull_report {
@@ -1955,6 +2360,15 @@ fn run_headless(
     if let Some(camera) = camera_path {
         let tick = u32::try_from(frame.ticks()).unwrap_or(u32::MAX);
         outln!("{}", camera.line(tick));
+    }
+    if let Some(cinematic) = cinematic {
+        outln!("{}", cinematic.line(frame.ticks()));
+    }
+    if let Some(mut tracker) = tracker {
+        tracker.finish(report.ticks);
+        for line in tracker.lines {
+            outln!("{line}");
+        }
     }
     Ok(())
 }
@@ -2110,10 +2524,19 @@ fn run_scripted(
     options: &PlayOptions,
     assets: &mut SceneAssets,
     camera_path: Option<&CampathCamera>,
+    cinematic: Option<&CinematicCamera>,
+    cutscene: Option<&Cutscene>,
 ) -> Result<(), RunError> {
     let _counts = boot_world(&mut frame, &options.bigfile)?;
+    let mut tracker = cutscene.map(CutsceneTracker::new);
+    if let Some(tracker) = tracker.as_mut() {
+        tracker.observe(0);
+    }
     let mut region = Region::default();
     let report = run_script_ticks(&mut frame, script, u64::from(ticks), &mut |frame, door| {
+        if let Some(tracker) = tracker.as_mut() {
+            tracker.observe(frame.ticks());
+        }
         if let Some(door) = door {
             let change = walk_through(frame, assets, &mut region, &options.bigfile, door)?;
             outln!("{}", crossing_line(door, change.as_ref()));
@@ -2157,6 +2580,15 @@ fn run_scripted(
     if let Some(camera) = camera_path {
         let tick = u32::try_from(frame.ticks()).unwrap_or(u32::MAX);
         outln!("{}", camera.line(tick));
+    }
+    if let Some(cinematic) = cinematic {
+        outln!("{}", cinematic.line(frame.ticks()));
+    }
+    if let Some(mut tracker) = tracker {
+        tracker.finish(report.ticks);
+        for line in tracker.lines {
+            outln!("{line}");
+        }
     }
     Ok(())
 }
@@ -2208,9 +2640,23 @@ fn run_windowed(
     animation: Option<crate::sra::SraAnimation>,
     clip_selector: Option<ClipSelector>,
     camera_path: Option<CampathCamera>,
+    cinematic: Option<CinematicCamera>,
+    cutscene_timeline: Option<Cutscene>,
+    cutscene_camera: Option<CinematicCamera>,
 ) -> Result<(), RunError> {
     boot_before_window(frame, &options.bigfile, |frame| {
-        open_window(frame, assets, bank, options, animation, clip_selector, camera_path)
+        open_window(
+            frame,
+            assets,
+            bank,
+            options,
+            animation,
+            clip_selector,
+            camera_path,
+            cinematic,
+            cutscene_timeline,
+            cutscene_camera,
+        )
     })
 }
 
@@ -2239,6 +2685,9 @@ fn open_window(
     animation: Option<crate::sra::SraAnimation>,
     clip_selector: Option<ClipSelector>,
     camera_path: Option<CampathCamera>,
+    cinematic: Option<CinematicCamera>,
+    cutscene_timeline: Option<Cutscene>,
+    cutscene_camera: Option<CinematicCamera>,
 ) -> Result<(), RunError> {
     let mode = options.camera;
     let unit = options.unit.as_str();
@@ -2274,6 +2723,18 @@ fn open_window(
             PathBuf::from(PlayOptions::REPO_LABELS_STORE),
         )
     });
+    // Only the windowed cutscene ever opens an audio device; `--mute` keeps it
+    // silent, and a device failure degrades to a silent player with one line.
+    let cutscene = match (cutscene_timeline, cutscene_camera) {
+        (Some(timeline), Some(camera)) => {
+            let (voice, warning) = VoicePlayer::new(options.mute);
+            if let Some(reason) = warning {
+                outln!("cutscene audio unavailable: {reason}");
+            }
+            Some(CutsceneApp::new(timeline, camera, voice))
+        }
+        _ => None,
+    };
     let mut app = PlayApp {
         frame,
         assets,
@@ -2321,6 +2782,8 @@ fn open_window(
         warp_cycle_index: None,
         actor_reload_after: None,
         cam_path: camera_path,
+        cinematic,
+        cutscene,
     };
     event_loop
         .run_app(&mut app)
@@ -3029,6 +3492,11 @@ struct PlayApp {
     actor_reload_after: Option<u64>,
     /// `--cam-path`: the authored camera spline, when one was selected.
     cam_path: Option<CampathCamera>,
+    /// `--cinematic`: the chained campaths of the loaded unit, when requested.
+    cinematic: Option<CinematicCamera>,
+    /// `--cutscene`: the dialogue clock, the same cinematic chain and the
+    /// windowed voice channel.
+    cutscene: Option<CutsceneApp>,
 }
 
 impl PlayApp {
@@ -3351,6 +3819,43 @@ impl PlayApp {
     }
 
     fn camera_view(&mut self, aspect: f32) -> CameraView {
+        if let Some(cutscene) = &self.cutscene {
+            let tick = cutscene.camera_tick(self.frame.ticks());
+            let eye_world = cutscene.camera.eye(tick);
+            // While the dialogue runs the camera looks at the next sample; once
+            // the scene has ended the eye and target coincide and the camera
+            // holds the final position.
+            let target_world = if cutscene.ended(self.frame.ticks()) {
+                eye_world
+            } else {
+                cutscene.camera.eye(tick.saturating_add(1))
+            };
+            let transform = self.assets.transform();
+            self.sight = Sight::Free;
+            return CameraView {
+                mvp: third_person_mvp(
+                    transform.apply(eye_world),
+                    transform.apply(target_world),
+                    aspect,
+                ),
+            };
+        }
+        if let Some(cinematic) = &self.cinematic {
+            let tick = self.frame.ticks();
+            let eye_world = cinematic.eye(tick);
+            // Look toward the next sample, across a track boundary if needed;
+            // the shared MVP builder keeps a stable basis past the end.
+            let target_world = cinematic.eye(tick.saturating_add(1));
+            let transform = self.assets.transform();
+            self.sight = Sight::Free;
+            return CameraView {
+                mvp: third_person_mvp(
+                    transform.apply(eye_world),
+                    transform.apply(target_world),
+                    aspect,
+                ),
+            };
+        }
         if let Some(camera) = &self.cam_path {
             let tick = u32::try_from(self.frame.ticks()).unwrap_or(u32::MAX);
             let eye_world = camera.eye(tick);
@@ -3701,6 +4206,10 @@ impl ApplicationHandler for PlayApp {
             event_loop.exit();
             return;
         }
+        if let Some(cutscene) = self.cutscene.as_mut() {
+            let tick = self.frame.ticks();
+            cutscene.update(tick);
+        }
         print_interaction_lines(&mut self.frame);
         if let Some(door) = self.frame.take_crossing()
             && let Err(error) = self.walk_through(&door)
@@ -3748,12 +4257,14 @@ impl ApplicationHandler for PlayApp {
 #[cfg(test)]
 mod tests {
     use super::{
-        CameraMode, ClipAssignment, ClipInspector, CullReport, InputScript,
+        CameraMode, CinematicCamera, ClipAssignment, ClipInspector, CullReport, InputScript,
         PLAYER_CAMERA_DISTANCE, PLAYER_CAMERA_HEIGHT, PLAYER_FALLBACK_YAW_BINARY,
         PLAYER_LOOK_HEIGHT, PlayError, PlayOptions, RunError, apply_script_tick, authored_frame,
-        campath_placement, clip_assign_lines, cull_report, format_utc, player_camera_world,
-        resolve_clip_assignments, run_script_ticks, third_person_mvp, write_clip_assign,
+        campath_placement, clip_assign_lines, cull_report, format_utc, load_cinematic,
+        player_camera_world, resolve_clip_assignments, run_script_ticks, third_person_mvp,
+        write_clip_assign,
     };
+    use crate::campath::Campath;
     use crate::engine::clock::ObjectTick;
     use crate::engine::collision::CollisionMesh;
     use crate::engine::actors::{ActorAnimation, LabelStore};
@@ -3821,6 +4332,132 @@ mod tests {
             matches!(&error, RunError::CamPath(detail) if detail.contains("out of range")),
             "unexpected error: {error:?}"
         );
+    }
+
+    /// A synthetic campath keyed by `(frame delta, position)`, with zero
+    /// tangents so the spline degenerates to straight segments.
+    fn synthetic_campath(keys: &[(i16, [i16; 3])]) -> Campath {
+        const BLOCK: u32 = 0x40;
+        const STRIDE: usize = 0x20;
+        let count = keys.len();
+        let mut bytes = vec![0u8; BLOCK as usize + 0x38 + count * STRIDE];
+        let block = BLOCK as usize;
+        bytes[block..block + 4].copy_from_slice(&(BLOCK + 0x30).to_le_bytes());
+        bytes[block + 0x30..block + 0x34].copy_from_slice(&(BLOCK + 0x38).to_le_bytes());
+        bytes[block + 0x34..block + 0x36].copy_from_slice(&(count as u16).to_le_bytes());
+        bytes[block + 0x36] = 0;
+        bytes[block + 0x37] = 1;
+        for (index, &(delta, position)) in keys.iter().enumerate() {
+            let at = block + 0x38 + index * STRIDE;
+            bytes[at..at + 2].copy_from_slice(&delta.to_le_bytes());
+            for axis in 0..3 {
+                let field = at + 0x02 + 2 * axis;
+                bytes[field..field + 2].copy_from_slice(&position[axis].to_le_bytes());
+            }
+        }
+        Campath::parse(&bytes, BLOCK).expect("synthetic campath is valid")
+    }
+
+    #[test]
+    fn two_track_chain_hands_over_at_the_boundary_tick() {
+        // The first track is 10 authored frames (20 ticks) from [0,0,0] to
+        // [100,0,0]; the second is 4 frames (8 ticks) from [500,0,0] to
+        // [900,0,0].
+        let first = synthetic_campath(&[(10, [0, 0, 0]), (0, [100, 0, 0])]);
+        let second = synthetic_campath(&[(4, [500, 0, 0]), (0, [900, 0, 0])]);
+        let camera = CinematicCamera::from_campaths(vec![first, second]).expect("two tracks");
+        // The boundary tick belongs to the first track and shows its last key.
+        assert_eq!(camera.eye(20), [100.0, 0.0, 0.0]);
+        // One tick later the second track begins and shows its first key.
+        assert_eq!(camera.eye(21), [500.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn chain_total_duration_is_the_sum_of_frames_times_two() {
+        let first = synthetic_campath(&[(10, [0, 0, 0]), (0, [100, 0, 0])]);
+        let second = synthetic_campath(&[(4, [500, 0, 0]), (0, [900, 0, 0])]);
+        let camera = CinematicCamera::from_campaths(vec![first, second]).expect("two tracks");
+        assert_eq!(camera.total_ticks, (10u64 + 4) * 2);
+    }
+
+    #[test]
+    fn zero_key_track_is_skipped_and_consumes_no_ticks() {
+        let first = synthetic_campath(&[(10, [0, 0, 0]), (0, [100, 0, 0])]);
+        let empty = synthetic_campath(&[]);
+        let second = synthetic_campath(&[(4, [500, 0, 0]), (0, [900, 0, 0])]);
+        let camera = CinematicCamera::from_campaths(vec![first, empty, second]).expect("tracks");
+        assert_eq!(camera.tracks.len(), 2, "the empty track is skipped");
+        assert_eq!(camera.total_ticks, 28, "the empty track consumes no ticks");
+        // The second playable track starts where the first ended, not later.
+        assert_eq!(camera.tracks[1].start_tick, 20);
+        assert_eq!(camera.eye(21), [500.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn past_the_end_the_camera_holds_the_last_position() {
+        let first = synthetic_campath(&[(10, [0, 0, 0]), (0, [100, 0, 0])]);
+        let second = synthetic_campath(&[(4, [500, 0, 0]), (0, [900, 0, 0])]);
+        let camera = CinematicCamera::from_campaths(vec![first, second]).expect("two tracks");
+        // The total tick is the last track's last key.
+        assert_eq!(camera.eye(camera.total_ticks), [900.0, 0.0, 0.0]);
+        // Far past the end the same position is held.
+        assert_eq!(camera.eye(camera.total_ticks + 10_000), [900.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn cinematic_with_no_campath_is_a_clear_error() {
+        let world = World::from_report(
+            "empty".to_string(),
+            1,
+            &report(vec![record("raziel", [0, 0, 0])]),
+        );
+        let error = load_cinematic(&world, std::path::Path::new("unused"))
+            .expect_err("no campath is an error");
+        assert!(
+            matches!(&error, RunError::Cinematic(detail) if detail.contains("places no campath")),
+            "unexpected error: {error:?}"
+        );
+    }
+
+    #[test]
+    fn cinematic_together_with_cam_path_is_rejected() {
+        let error = parse(&["--bigfile", "B", "--cinematic", "--cam-path", "0"])
+            .expect_err("the two camera sources are mutually exclusive");
+        assert_eq!(error, PlayError::CinematicWithCamPath);
+    }
+
+    #[test]
+    fn cutscene_implies_the_cinematic_camera_and_owns_one_loaded_unit() {
+        let cutscene = parse(&[
+            "--bigfile", "B", "--cutscene", "ORC", "--lang", "en",
+        ])
+        .expect("a cutscene token parses");
+        assert_eq!(cutscene.cutscene.as_deref(), Some("ORC"));
+        assert_eq!(cutscene.lang, "EN", "--lang is canonicalised");
+        assert!(!cutscene.mute);
+
+        assert_eq!(
+            parse(&["--bigfile", "B", "--cutscene", "ORC", "--cinematic"]),
+            Err(PlayError::CutsceneWithCinematic)
+        );
+        assert_eq!(
+            parse(&["--bigfile", "B", "--cutscene", "ORC", "--cam-path", "0"]),
+            Err(PlayError::CutsceneWithCamPath)
+        );
+        assert_eq!(
+            parse(&["--bigfile", "B", "--cutscene", "ORC", "--group", "oracle"]),
+            Err(PlayError::CutsceneWithGroup)
+        );
+        assert_eq!(
+            parse(&[
+                "--bigfile", "B", "--headless", "--cutscene", "ORC", "--warp-at", "1:under2",
+            ]),
+            Err(PlayError::CutsceneWithWarp)
+        );
+
+        let muted = parse(&["--bigfile", "B", "--cutscene", "ORC", "--mute"])
+            .expect("--mute parses");
+        assert!(muted.mute);
     }
 
     fn record(name: &str, position: [i16; 3]) -> ObjectRecord {
