@@ -1,4 +1,4 @@
-﻿"""Build a cutscene timeline from the shipped voice files.
+"""Build a cutscene timeline from the shipped voice files.
 
 Usage:
     python -I tools/py/cutscene_timeline.py <game data dir> [--lang EN] [--json]
@@ -30,7 +30,7 @@ NAME = re.compile(r"^([A-Z]{3})([A-Z]{3})(\d{2})$")
 TOKEN_LEVEL = {
     "PIL": "pillars",
     "ALU": "aluka",
-    "ORC": "oracle",
+    "ORC": "chrono",   # the scene text is the Chronoplast monologue
     "SKN": "skinnr",
     "UND": "under",
     "UCT": "undrct",
