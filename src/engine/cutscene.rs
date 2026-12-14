@@ -143,23 +143,37 @@ pub fn tick_at_ms(ms: u64) -> u64 {
     ((u128::from(ms) * u128::from(TICKS_PER_SECOND) + 999) / 1000) as u64
 }
 
-/// Parse `FFFTTTNN` into its speaker token, scene token and line number.
+/// Parse a voice file base name into its speaker token, scene token and line.
 ///
-/// The base must be exactly eight bytes: three uppercase ASCII letters, three
-/// uppercase ASCII letters and two ASCII digits. Anything else (`ALUKA01`, a
-/// lower-case name, a longer suffix) is a different family and is ignored.
+/// Two families ship together. The primary one is `FFFTTTNN`: three uppercase
+/// letters of speaker, three of scene and two digits. The second one has no
+/// speaker and a longer name - `ALUKA01`, `MALEA01`, `RONIN13`, `KAININT` - so
+/// its scene token is the whole name and its speaker is empty, which the
+/// diagnostic reports as `NONE` instead of guessing one.
+///
+/// A lower-case name, a suffix longer than two digits, or a name longer than
+/// eight letters belongs to neither family and is ignored.
 fn parse_voice_name(base: &str) -> Option<(&str, &str, u16)> {
-    let bytes = base.as_bytes();
-    if bytes.len() != 8 {
+    let digits = base.len() - base.trim_end_matches(|character: char| character.is_ascii_digit()).len();
+    let (name, number) = base.split_at(base.len() - digits);
+    if name.is_empty() || name.len() > 8 || !name.bytes().all(|byte| byte.is_ascii_uppercase()) {
         return None;
     }
-    if !bytes[..6].iter().all(u8::is_ascii_uppercase)
-        || !bytes[6..8].iter().all(u8::is_ascii_digit)
-    {
-        return None;
+    let line: u16 = match digits {
+        0 => 1,
+        1 | 2 => number.parse().ok()?,
+        _ => return None,
+    };
+    if name.len() == 6 {
+        if digits != 2 {
+            return None;
+        }
+        Some((&name[..3], &name[3..6], line))
+    } else if name.len() >= 2 {
+        Some(("", name, line))
+    } else {
+        None
     }
-    let number = u16::from(bytes[6] - b'0') * 10 + u16::from(bytes[7] - b'0');
-    Some((&base[..3], &base[3..6], number))
 }
 
 /// The Ogg Vorbis duration in milliseconds, or `None` when the bytes are not
@@ -376,7 +390,7 @@ impl Cutscene {
             self.total_ms,
             tick,
             line.line,
-            line.speaker,
+            if line.speaker.is_empty() { "NONE" } else { &line.speaker },
             elapsed_ms,
             self.active_text(elapsed_ms),
         )
@@ -616,8 +630,17 @@ mod tests {
             .expect("unrelated file");
 
         let scene = Cutscene::load(dir.path(), "ORC", "EN").expect("scene loads");
-        assert_eq!(scene.line_count(), 1, "only FFFTTTNN.OGG belongs to the family");
+        assert_eq!(scene.line_count(), 1, "only the ORC lines belong to this scene");
         assert_eq!(scene.lines[0].voice, "RAZORC01.OGG");
+
+        // The second family carries a scene token and no speaker.
+        let aluka = Cutscene::load(dir.path(), "ALUKA", "EN").expect("second family loads");
+        assert_eq!(aluka.line_count(), 1);
+        assert_eq!(aluka.lines[0].speaker, "", "no speaker token is guessed");
+        assert!(
+            aluka.diagnostic(0, 0).contains("speaker=NONE"),
+            "an absent speaker is reported, not invented"
+        );
     }
 
     #[test]
@@ -649,11 +672,14 @@ mod tests {
     }
 
     #[test]
-    fn the_name_parser_accepts_only_three_three_two() {
+    fn the_name_parser_accepts_both_shipped_families() {
         assert_eq!(parse_voice_name("KANORC01"), Some(("KAN", "ORC", 1)));
-        assert_eq!(parse_voice_name("ALUKA01"), None);
+        // The second family carries a scene token and a line, but no speaker.
+        assert_eq!(parse_voice_name("ALUKA01"), Some(("", "ALUKA", 1)));
+        assert_eq!(parse_voice_name("KAININT"), Some(("", "KAININT", 1)));
         assert_eq!(parse_voice_name("kanorc01"), None);
-        assert_eq!(parse_voice_name("KANORC1"), None);
+        assert_eq!(parse_voice_name("KANORC1"), None, "the speaker form needs two digits");
+        assert_eq!(parse_voice_name("TOOLONGNAME01"), None);
     }
 
     #[test]

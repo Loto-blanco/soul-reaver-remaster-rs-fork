@@ -12,11 +12,19 @@ the subtitles. Nothing is copied into this repository.
 
 ## What it plays
 
-The voice files are named `FFFTTTNN.OGG`:
+The voice files ship in **two naming families**:
 
-- `FFF` is the speaker token;
-- `TTT` is the scene token;
-- `NN` is the line number inside that scene.
+- `FFFTTTNN.OGG`, the primary one: `FFF` is the speaker token, `TTT` the scene
+  token and `NN` the line number inside that scene. The speaker form needs
+  exactly two digits.
+- a longer name with no speaker - `ALUKA01.OGG`, `MALEA01.OGG`, `RONIN13.OGG`,
+  `KAININT.OGG` - where the whole name is the scene token and `NN` is the line.
+  These lines carry no speaker, and the diagnostic reports `speaker=NONE`
+  instead of guessing one.
+
+Anything else (a lower-case name, a suffix of three or more digits, a name
+longer than eight letters, credits and demo files) belongs to neither family and
+is ignored without error.
 
 Building the timeline groups the files of one scene token, orders them by line
 number (speaker token as the tie-breaker, because two speakers share a line
@@ -114,8 +122,11 @@ Add `--mute` to keep the window silent.
 
 ## Measured on the shipped corpus
 
-`TRACKS/EN` holds 480 voice files; 414 match `FFFTTTNN` and form 26 scenes for
-3,295.8 s of dialogue. `ORC` has 29 lines and a total of 410,025 ms (410.0 s).
+`TRACKS/EN` holds 480 voice files and **every one of them is reachable**: 414
+carry the speaker form and form 26 scenes for 3,295.8 s of dialogue, and the
+other 66 are the speaker-less family - `MALEA` (20 lines), `MALEB` (20),
+`RONIN` (13), `ALUKA` (12) and `KAININT` (1 file, the 210.9 s intro narration) -
+for another 362.0 s. `ORC` has 29 lines and a total of 410,025 ms (410.0 s).
 `KANORC01.OGG` alone is 58,996 ms.
 
 `oracle15` places 7 campath tracks, a chain of 864 engine ticks (14.4 s). The
