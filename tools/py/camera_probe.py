@@ -35,81 +35,84 @@ PROBE = r"""
 (function () {
   function report(payload) { send(payload); }
 
-  function findInModules(symbol) {
-    const hits = [];
-    for (const m of Process.enumerateModules()) {
-      try {
-        const addr = m.getExportByName(symbol);
-        if (addr) hits.push({ module: m.name, addr: addr.toString() });
-      } catch (e) { }
-    }
-    return hits;
-  }
-
-  const hits = findInModules('glUniformMatrix4fv');
-  if (hits.length === 0) {
-    const modules = Process.enumerateModules().map((m) => m.name);
-    report({ modules: modules.filter((n) => /gl|opengl|nv|ati|amd|intel|mesa|igd/i.test(n)) });
-    report({ note: 'glUniformMatrix4fv not exported by any loaded module' });
-  }
-
   let emitted = 0;
-  let hooked = 0;
+  let matrixHooked = false;
+  let resolveTries = 0;
 
-  function hookMatrix(addr, label) {
+  function eyeOf(v) {
+    const length = (a) => Math.hypot(v[a], v[a + 1], v[a + 2]);
+    const dot = (a, b) => v[a] * v[b] + v[a + 1] * v[b + 1] + v[a + 2] * v[b + 2];
+    if (Math.abs(length(0) - 1) > 0.01) return null;
+    if (Math.abs(length(4) - 1) > 0.01) return null;
+    if (Math.abs(length(8) - 1) > 0.01) return null;
+    if (Math.abs(dot(0, 4)) > 0.01) return null;
+    if (Math.abs(dot(0, 8)) > 0.01) return null;
+    if (Math.abs(dot(4, 8)) > 0.01) return null;
+    if (Math.abs(v[15] - 1) > 0.001) return null;
+    const tx = v[12], ty = v[13], tz = v[14];
+    return [
+      -(v[0] * tx + v[1] * ty + v[2] * tz),
+      -(v[4] * tx + v[5] * ty + v[6] * tz),
+      -(v[8] * tx + v[9] * ty + v[10] * tz),
+    ];
+  }
+
+  function hookMatrix(addr, source) {
+    if (matrixHooked) return;
+    matrixHooked = true;
     Interceptor.attach(addr, {
       onEnter(args) {
         try {
-          const count = args[1].toInt32();
-          const transpose = args[2].toInt32();
-          if (count !== 1 || transpose !== 0) return;
+          if (args[1].toInt32() !== 1 || args[2].toInt32() !== 0) return;
           const base = args[3];
           if (base.isNull()) return;
           const v = [];
           for (let i = 0; i < 16; i += 1) v.push(base.add(i * 4).readFloat());
-          const length = (a) => Math.hypot(v[a], v[a + 1], v[a + 2]);
-          const dot = (a, b) => v[a] * v[b] + v[a + 1] * v[b + 1] + v[a + 2] * v[b + 2];
-          if (Math.abs(length(0) - 1) > 0.01) return;
-          if (Math.abs(length(4) - 1) > 0.01) return;
-          if (Math.abs(length(8) - 1) > 0.01) return;
-          if (Math.abs(dot(0, 4)) > 0.01) return;
-          if (Math.abs(dot(0, 8)) > 0.01) return;
-          if (Math.abs(dot(4, 8)) > 0.01) return;
-          if (Math.abs(v[15] - 1) > 0.001) return;
-          const tx = v[12], ty = v[13], tz = v[14];
+          const eye = eyeOf(v);
+          if (eye === null) return;
           emitted += 1;
-          report({
-            n: emitted,
-            t: Date.now(),
-            eye: [
-              -(v[0] * tx + v[1] * ty + v[2] * tz),
-              -(v[4] * tx + v[5] * ty + v[6] * tz),
-              -(v[8] * tx + v[9] * ty + v[10] * tz),
-            ],
-          });
+          report({ n: emitted, t: Date.now(), eye: eye });
         } catch (e) { }
       },
     });
-    hooked += 1;
-    report({ hookedExport: label, addr: addr.toString() });
+    report({ hookedUniform: source, addr: addr.toString() });
   }
 
-  for (const hit of hits) hookMatrix(ptr(hit.addr), hit.module);
+  // A shader uniform setter lives in the driver and is reached through
+  // wglGetProcAddress, so it has no exported name. The call is made from inside
+  // a draw callback, which is the only place with a live GL context.
+  const wgl = Module.getGlobalExportByName('wglGetProcAddress');
+  const wglFn = new NativeFunction(wgl, 'pointer', ['pointer']);
+  const wanted = Memory.allocUtf8String('glUniformMatrix4fv');
 
-  // A GL 1.1 export that is always present, used as a heartbeat so an empty
-  // result can be told apart from "the game never drew".
-  try {
-    const draw = Module.getGlobalExportByName('glDrawElements');
-    let draws = 0;
-    Interceptor.attach(draw, {
-      onEnter() { draws += 1; if (draws === 1 || draws % 3000 === 0) report({ draws: draws }); },
-    });
-    report({ heartbeat: 'glDrawElements', addr: draw.toString() });
-  } catch (e) {
-    report({ note: 'no glDrawElements heartbeat: ' + e });
+  function tryResolve() {
+    if (matrixHooked || resolveTries > 8) return;
+    resolveTries += 1;
+    try {
+      const addr = wglFn(wanted);
+      const text = addr.toString();
+      if (addr.isNull() || text === '0x1' || text === '0x2' || text === '0x3') {
+        if (resolveTries === 1) report({ note: 'wglGetProcAddress returned ' + text });
+        return;
+      }
+      hookMatrix(addr, 'wglGetProcAddress');
+    } catch (e) {
+      if (resolveTries === 1) report({ note: 'wglGetProcAddress call failed: ' + e });
+    }
   }
 
-  report({ ready: true, hooked: hooked });
+  const draw = Module.getGlobalExportByName('glDrawElements');
+  let draws = 0;
+  Interceptor.attach(draw, {
+    onEnter() {
+      draws += 1;
+      if (!matrixHooked) tryResolve();
+      if (draws === 1 || draws % 3000 === 0) report({ draws: draws });
+    },
+  });
+
+  report({ heartbeat: 'glDrawElements', addr: draw.toString() });
+  report({ ready: true });
 })();
 """
 
@@ -149,9 +152,9 @@ def main():
         if payload.get("heartbeat"):
             print("heartbeat on %s at %s" % (payload["heartbeat"], payload["addr"]))
             return
-        if payload.get("hookedExport"):
-            print("hooked glUniformMatrix4fv in %s at %s"
-                  % (payload["hookedExport"], payload["addr"]))
+        if payload.get("hookedUniform"):
+            print("hooked glUniformMatrix4fv via %s at %s"
+                  % (payload["hookedUniform"], payload["addr"]))
             return
         if payload.get("draws") is not None:
             print("draws: %d" % payload["draws"])
