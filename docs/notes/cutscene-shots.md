@@ -30,12 +30,14 @@ dialogue):
 
 | # | window (ms) | kind | eye from -> to | look | easing |
 |---|---|---|---|---|---|
-| 1 | 0 - 2535 | move | 2457,1153,-117 -> 1663,736,-117 | -0.985,-0.083,0.153 | linear |
-| 2 | 2535 - 10799 | still | -672,-72,-449 | 0.453,0.794,0.407 | - |
-| 3 | 10799 - 17466 | move | -4020,-1748,-236 -> -3329,-2429,-193 | 0.858,0.505,0.092 | smoothstep |
-| 4 | 17466 - 22309 | move | 70,480,-69 -> -80,408,-122 | -0.9,-0.431,-0.069 | smoothstep |
-| 5 | 22309 - 33371 | move | -2089,1287,203 -> -827,674,203 | -0.135,-0.991,0.003 | smoothstep |
-| 6 | 33371 - 61303 | still | 791,614,310 | -0.919,-0.145,-0.367 | - |
+| 1 | 0 - 2535 | move | 2457,1153,117 -> 1663,736,117 | -0.985,-0.083,-0.153 | linear |
+| 2 | 2535 - 10799 | still | -672,-72,449 | 0.453,0.794,-0.407 | - |
+| 3 | 10799 - 17466 | move | -4020,-1748,236 -> -3329,-2429,193 | 0.858,0.505,-0.092 | smoothstep |
+| 4 | 17466 - 22309 | move | 70,480,69 -> -80,408,122 | -0.9,-0.431,0.069 | smoothstep |
+| 5 | 22309 - 33371 | move | -2089,1287,-203 -> -827,674,-203 | -0.135,-0.991,-0.003 | smoothstep |
+| 6 | 33371 - 61303 | still | 791,614,-310 | -0.919,-0.145,0.367 | - |
+
+The capture frame is the level's own Z-up frame with Z negated: the camera up vector read out of the matrix is `(0, 0, -1)` in every shot, so the captured eye and look are converted with (x, y, z) -> (x, y, -z). With that, shots 1-4 sit just above the floor of the room (z 69 to 449, floor at 0). Shots 5 and 6 land below it (z -203 and -310) and are the open question of this list: the same capture frame says up is -Z, but those two eyes do not clear the floor, so their mapping may still be wrong.
 
 Facts about the measurement:
 
