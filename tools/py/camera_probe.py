@@ -38,6 +38,9 @@ PROBE = r"""
   let emitted = 0;
   let matrixHooked = false;
   let resolveTries = 0;
+  let lastEye = null;
+  let lastMat = null;
+  let lastDraw = 0;
 
   function eyeOf(v) {
     const length = (a) => Math.hypot(v[a], v[a + 1], v[a + 2]);
@@ -49,6 +52,12 @@ PROBE = r"""
     if (Math.abs(dot(0, 8)) > 0.01) return null;
     if (Math.abs(dot(4, 8)) > 0.01) return null;
     if (Math.abs(v[15] - 1) > 0.001) return null;
+    // A camera is never axis-aligned with the identity: the 2D/UI pass is, and
+    // it is the one that otherwise dominates the stream.
+    const dev = Math.abs(v[0] - 1) + Math.abs(v[5] - 1) + Math.abs(v[10] - 1)
+      + Math.abs(v[1]) + Math.abs(v[2]) + Math.abs(v[4]) + Math.abs(v[6])
+      + Math.abs(v[8]) + Math.abs(v[9]);
+    if (dev < 0.05) return null;
     const tx = v[12], ty = v[13], tz = v[14];
     return [
       -(v[0] * tx + v[1] * ty + v[2] * tz),
@@ -71,8 +80,15 @@ PROBE = r"""
           const eye = eyeOf(v);
           if (eye === null) return;
           if (eye[0] === 0 && eye[1] === 0 && eye[2] === 0) return;
-          emitted += 1;
-          report({ n: emitted, t: Date.now(), eye: eye, m: v });
+          const same = lastEye !== null && eye[0] === lastEye[0] && eye[1] === lastEye[1] && eye[2] === lastEye[2];
+          if (same) return;
+          if (lastEye !== null) {
+            emitted += 1;
+            report({ n: emitted, t: Date.now(), eye: lastEye, m: lastMat, life: draws - lastDraw });
+          }
+          lastEye = eye;
+          lastMat = v;
+          lastDraw = draws;
         } catch (e) { }
       },
     });
@@ -166,7 +182,7 @@ def main():
         eye = payload.get("eye")
         if not eye:
             return
-        sample = {"n": payload.get("n"), "t": payload.get("t"), "eye": eye, "m": payload.get("m")}
+        sample = {"n": payload.get("n"), "t": payload.get("t"), "eye": eye, "m": payload.get("m"), "life": payload.get("life", 0)}
         samples.append(sample)
         print("%5d  %10d  %10.1f %10.1f %10.1f"
               % (sample["n"], sample["t"], eye[0], eye[1], eye[2]))

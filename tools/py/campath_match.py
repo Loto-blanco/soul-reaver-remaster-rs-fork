@@ -186,6 +186,11 @@ def main(argv):
     else:
         with open(argv[3], encoding="utf-8") as handle:
             record = json.load(handle)
+        life = 0
+        if "--life" in argv:
+            life = int(argv[argv.index("--life") + 1])
+        if life > 0:
+            record = [item for item in record if item.get("life", 0) >= life]
         if "--dominant" in argv:
             eyes = dominant_eyes(record)
             source = "%d recorded matrices -> %d dominant positions" % (len(record), len(eyes))
