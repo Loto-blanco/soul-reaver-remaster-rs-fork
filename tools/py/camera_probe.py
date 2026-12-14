@@ -72,7 +72,7 @@ PROBE = r"""
           if (eye === null) return;
           if (eye[0] === 0 && eye[1] === 0 && eye[2] === 0) return;
           emitted += 1;
-          report({ n: emitted, t: Date.now(), eye: eye });
+          report({ n: emitted, t: Date.now(), eye: eye, m: v });
         } catch (e) { }
       },
     });
@@ -166,7 +166,7 @@ def main():
         eye = payload.get("eye")
         if not eye:
             return
-        sample = {"n": payload.get("n"), "t": payload.get("t"), "eye": eye}
+        sample = {"n": payload.get("n"), "t": payload.get("t"), "eye": eye, "m": payload.get("m")}
         samples.append(sample)
         print("%5d  %10d  %10.1f %10.1f %10.1f"
               % (sample["n"], sample["t"], eye[0], eye[1], eye[2]))
