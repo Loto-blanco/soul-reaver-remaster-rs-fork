@@ -33,7 +33,16 @@ except ImportError:
 
 PROBE = r"""
 (function () {
-  const imported = Module.getExportByName('opengl32.dll', 'glUniformMatrix4fv');
+  function exportOf(moduleName, symbol) {
+    if (typeof Module.getGlobalExportByName === 'function') {
+      return Module.getGlobalExportByName(symbol);
+    }
+    if (typeof Module.getExportByName === 'function') {
+      return Module.getExportByName(moduleName, symbol);
+    }
+    return Process.getModuleByName(moduleName).getExportByName(symbol);
+  }
+  const imported = exportOf('opengl32.dll', 'glUniformMatrix4fv');
   let last = null;
   let emitted = 0;
 
@@ -74,7 +83,7 @@ PROBE = r"""
     },
   });
 
-  send({ ready: true });
+  send({ ready: true, hooked: imported.toString() });
 })();
 """
 
@@ -106,7 +115,7 @@ def main():
             return
         payload = message.get("payload") or {}
         if payload.get("ready"):
-            print("probe ready: play the scene now")
+            print("probe ready on %s: play the scene now" % payload.get("hooked"))
             return
         eye = payload.get("eye")
         if not eye:
