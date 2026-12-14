@@ -60,8 +60,9 @@ the change across the whole segment and is not multiplied by the delta.
 - scene sequencing or state changes;
 - orientation from the record: a campath carries no facing, so the camera
   looks at the next sample;
-- chaining several campath records: there is no confirmed link field, only one
-  record's own ordered keys (`campath-format.md` section 5).
+- the original's chaining: no link field exists between records
+  (`campath-format.md` section 5). `--cinematic` chains them by placed order,
+  which is our own choice, not the original sequence (see the section below).
 
 ## Commands
 
@@ -89,6 +90,60 @@ Windowed, where the same spline drives the camera:
 ```text
 soul-reaver-remaster-rs --play --bigfile <BIGFILE.DAT> --textures <TEXTURES.BIG> \
   --unit under1 --cam-path 0
+```
+
+## Chaining every track: our own order, INFERRED (not the original sequence)
+
+`--cinematic` plays **every** placed `campath` of the loaded unit, in placed
+order, as one continuous camera move. Each track keeps its own geometry: within
+a track the camera still uses that record's own `position_at`, and the next
+track starts exactly where the previous one ended, after
+`duration_in_frames * TICKS_PER_AUTHORED_FRAME` ticks. Past the last track the
+camera holds its final position, and a track with zero keys is skipped rather
+than holding the camera on a dead path.
+
+**The order is our own choice and is INFERRED, not the original sequence.** The
+level data carries no link or sequencing between campath records
+(`campath-format.md` section 5), so which track belongs to which moment, and
+what the actor does during a scene, live in native code with no level data
+(`spline-animation.md` section 6, `event-system.md`). Placed order is simply the
+order in which the unit stores the records. The actor performance and the audio
+are **not** part of this: only the camera moves.
+
+`--cinematic` is mutually exclusive with `--cam-path` (one camera source), and
+is refused with `--group` and a warp schedule for the same reason `--cam-path`
+is: a chain belongs to one loaded unit.
+
+Headless, which prints the acceptance line and then one cinematic line:
+
+```text
+soul-reaver-remaster-rs --play --bigfile <BIGFILE.DAT> --textures <TEXTURES.BIG> \
+  --unit under1 --headless --cinematic --ticks 200
+```
+
+The appended line is:
+
+```text
+cinematic tracks=N index=I frames=F ticks=T tick=N pos=x,y,z
+```
+
+`tracks` is the number of playable tracks, `index` the track active at the
+final tick, `frames` that track's authored duration, `ticks` the chain's total
+duration in engine ticks, `tick` the final tick and `pos` the integer camera
+position at that tick.
+
+Measured on `under1` (66 placed campaths, chain of 17,406 ticks):
+
+```text
+--ticks 200   cinematic tracks=66 index=0 frames=300 ticks=17406 tick=200 pos=-154,297,168
+--ticks 2000  cinematic tracks=66 index=7 frames=200 ticks=17406 tick=2000 pos=0,23,352
+```
+
+Windowed, where the same chain drives the camera:
+
+```text
+soul-reaver-remaster-rs --play --bigfile <BIGFILE.DAT> --textures <TEXTURES.BIG> \
+  --unit under1 --cinematic
 ```
 
 ## Observed on the shipped corpus

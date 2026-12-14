@@ -159,6 +159,10 @@ fn error_tag(error: &PlayError) -> u8 {
         PlayError::InvalidCamPath(_) => 28,
         PlayError::CamPathWithGroup => 29,
         PlayError::CamPathWithWarp => 30,
+        // Cinematic options: appended, never renumbered.
+        PlayError::CinematicWithCamPath => 31,
+        PlayError::CinematicWithGroup => 32,
+        PlayError::CinematicWithWarp => 33,
     }
 }
 
