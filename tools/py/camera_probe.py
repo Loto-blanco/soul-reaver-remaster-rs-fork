@@ -80,11 +80,12 @@ PROBE = r"""
 
 
 def attach(pid):
+    device = frida.get_local_device()
     if pid is not None:
-        return frida.attach(pid)
-    for process in frida.enumerate_processes():
+        return device.attach(pid)
+    for process in device.enumerate_processes():
         if process.name.lower() == "srx.exe":
-            return frida.attach(process.pid)
+            return device.attach(process.pid)
     print("SRX.exe is not running; start the game first")
     sys.exit(2)
 
