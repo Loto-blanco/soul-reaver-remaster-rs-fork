@@ -1,7 +1,7 @@
 """Match recorded camera positions to a level's authored campath tracks.
 
 Usage:
-    python -I tools/py/campath_match.py <BIGFILE.DAT> <UNIT> <SAMPLES.json> [--top N]
+    python -I tools/py/campath_match.py <BIGFILE.DAT> <UNIT> <SAMPLES.json> [--dominant] [--top N]
     python -I tools/py/campath_match.py <BIGFILE.DAT> <UNIT> --selftest [--track N]
 
 `SAMPLES.json` is what `tools/py/camera_probe.py --out` writes: a list of
@@ -108,6 +108,27 @@ def duration_ticks(keys):
     return TICKS_PER_AUTHORED_FRAME * sum(k[0] for k in keys)
 
 
+def dominant_eyes(record, bucket_ms=250):
+    """The most frequent eye per time window.
+
+    A frame uploads one view matrix and many model matrices; the view is the one
+    that repeats across the draws of the window, so the mode per bucket is the
+    camera and the rest is noise. This is what turns a raw recording into a
+    camera track.
+    """
+    buckets = {}
+    for item in record:
+        bucket = item.get("t", 0) // bucket_ms
+        key = tuple(round(v) for v in item["eye"])
+        slot = buckets.setdefault(bucket, {})
+        slot[key] = slot.get(key, 0) + 1
+    out = []
+    for bucket in sorted(buckets):
+        best = max(buckets[bucket].items(), key=lambda pair: pair[1])
+        out.append(list(best[0]))
+    return out
+
+
 def score(path, eyes):
     """(median distance, how many samples are within 600 units) for one track."""
     total = duration_ticks(path)
@@ -165,8 +186,12 @@ def main(argv):
     else:
         with open(argv[3], encoding="utf-8") as handle:
             record = json.load(handle)
-        eyes = [item["eye"] for item in record]
-        source = "%d recorded positions" % len(eyes)
+        if "--dominant" in argv:
+            eyes = dominant_eyes(record)
+            source = "%d recorded matrices -> %d dominant positions" % (len(record), len(eyes))
+        else:
+            eyes = [item["eye"] for item in record]
+            source = "%d recorded positions" % len(eyes)
 
     print("%s: %d tracks, %s" % (unit, len(paths), source))
     best = None
