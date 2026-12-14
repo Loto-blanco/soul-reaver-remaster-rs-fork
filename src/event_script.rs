@@ -10,6 +10,7 @@ pub const SIGNAL_ARRAY_OFFSET: usize = 0xDC;
 pub const MAX_SIGNALS: usize = 4096;
 pub const CONTROL_OFFSET: usize = 0x00; pub const ID_OFFSET: usize = 0x02;
 pub const STREAM_COUNT_OFFSET: usize = 0x04; pub const CURRENT_STREAM_OFFSET: usize = 0x05;
+pub const DESCRIPTOR_TABLE_OFFSET: usize = 0x10;
 pub const CONDITION_TABLE_OFFSET: usize = 0x14; pub const ACTION_TABLE_OFFSET: usize = 0x18;
 pub const SIGNAL_SIZE: usize = 0x1C;
 pub const RECORD_SIZE: usize = 8;
@@ -21,9 +22,11 @@ pub struct EventScript {
 
 #[derive(Debug, Clone, PartialEq, Eq)] #[allow(dead_code)]
 pub struct EventSignal {
+    pub signal_offset: u32,
     pub control: i16,
     pub id: i16,
     pub current_stream: u8,
+    pub descriptor_table: u32,
     pub conditions: Vec<Option<EventRecord>>,
     pub actions: Vec<Option<EventRecord>>,
 }
@@ -140,9 +143,10 @@ pub fn parse(data: &[u8]) -> Result<EventScript, EventScriptError> {
         let control = i16_at(signal, CONTROL_OFFSET); let id = i16_at(signal, ID_OFFSET);
         let slots = signal[STREAM_COUNT_OFFSET] as usize;
         let current_stream = signal[CURRENT_STREAM_OFFSET];
+        let descriptor_table = u32_at(signal, DESCRIPTOR_TABLE_OFFSET).expect("signal struct bounds were checked");
         let conditions = parse_records(data, signal, slots, CONDITION_TABLE_OFFSET, true)?;
         let actions = parse_records(data, signal, slots, ACTION_TABLE_OFFSET, false)?;
-        signals.push(EventSignal { control, id, current_stream, conditions, actions });
+        signals.push(EventSignal { signal_offset, control, id, current_stream, descriptor_table, conditions, actions });
     }
     Ok(EventScript { signals })
 }
@@ -203,6 +207,7 @@ mod tests {
     const COND_TABLE_AT: usize = 0x240;
     const ACTION_TABLE_AT: usize = 0x250;
     const RECORDS_AT: usize = 0x260;
+    const DESC_TABLE_AT: usize = 0x2A0;
     const BYTECODE_AT: usize = 0x2E0;
 
     fn put_u32(bytes: &mut [u8], at: usize, value: u32) { bytes[at..at + 4].copy_from_slice(&value.to_le_bytes()); }
@@ -220,6 +225,7 @@ mod tests {
         bytes[SIGNAL_AT + ID_OFFSET..SIGNAL_AT + ID_OFFSET + 2].copy_from_slice(&id.to_le_bytes());
         bytes[SIGNAL_AT + STREAM_COUNT_OFFSET] = conditions.len() as u8;
         bytes[SIGNAL_AT + CURRENT_STREAM_OFFSET] = current;
+        put_u32(&mut bytes, SIGNAL_AT + DESCRIPTOR_TABLE_OFFSET, DESC_TABLE_AT as u32);
         put_u32(&mut bytes, SIGNAL_AT + CONDITION_TABLE_OFFSET, COND_TABLE_AT as u32);
         put_u32(&mut bytes, SIGNAL_AT + ACTION_TABLE_OFFSET, ACTION_TABLE_AT as u32);
         let mut next = 0usize;
@@ -257,6 +263,7 @@ mod tests {
         assert_eq!(script.signals.len(), 1);
         let signal = &script.signals[0];
         assert_eq!((signal.control, signal.id, signal.current_stream), (-3, 42, 1));
+        assert_eq!((signal.signal_offset, signal.descriptor_table), (SIGNAL_AT as u32, DESC_TABLE_AT as u32));
         assert!(signal.is_armed());
         assert_eq!((signal.slot_count(), signal.conditions.len()), (2, 2));
         assert_eq!(signal.conditions[0], Some(EventRecord { record_offset: RECORDS_AT as u32, length_words: 1, flags: 2, bytecode_offset: BYTECODE_AT as u32 }));

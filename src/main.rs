@@ -68,6 +68,7 @@ mod launcher_cli;
 mod dds;
 mod editor;
 mod engine;
+mod event_decode;
 mod event_script;
 mod gallery;
 mod level;
@@ -270,6 +271,9 @@ fn dispatch(args: &[String]) -> ExitCode {
     if args.first().is_some_and(|a| a == "--event-census") {
         return run_event_census(&args[1..]);
     }
+    if args.first().is_some_and(|a| a == "--event-decode") {
+        return run_event_decode(&args[1..]);
+    }
     if args.first().is_some_and(|a| a == "--object-mesh") {
         return run_object_mesh(&args[1..]);
     }
@@ -321,6 +325,7 @@ fn dispatch(args: &[String]) -> ExitCode {
         eprintln!("   or: soul-reaver-remaster-rs --srl-info <FILE.SRL>");
         eprintln!("   or: soul-reaver-remaster-rs --cine-census <AREA_DIR>");
         eprintln!("   or: soul-reaver-remaster-rs --event-census <AREA_DIR>");
+        eprintln!("   or: soul-reaver-remaster-rs --event-decode <FILE.PCM>");
         eprintln!("`--textures ... --tlist` lists slot classes; `--tshow <entry>` shows");
         eprintln!("one slot's raw 256x256 A1R5G5B5 image.");
         eprintln!("Opens a window showing one .DDS texture file, or browses a");
@@ -3893,6 +3898,48 @@ fn run_event_census(args: &[String]) -> ExitCode {
         ExitCode::SUCCESS
     } else {
         eprintln!("error: event census failed: failed={}", census.failed);
+        ExitCode::from(1)
+    }
+}
+
+/// `--event-decode <FILE.PCM>`: read-only decoder for the unit's event bytecode.
+fn run_event_decode(args: &[String]) -> ExitCode {
+    if args.len() != 1 {
+        eprintln!("usage: soul-reaver-remaster-rs --event-decode <FILE.PCM>");
+        return ExitCode::from(1);
+    }
+    let path = Path::new(&args[0]);
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            eprintln!("error: cannot read {}: {error}", file_label(path));
+            return ExitCode::from(1);
+        }
+    };
+    let header = match cinematic_header::parse(&bytes) {
+        Ok(header) => header,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(error.exit_code());
+        }
+    };
+    let data = &bytes[header.base..];
+    let script = match event_script::parse(data) {
+        Ok(script) => script,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(error.exit_code());
+        }
+    };
+    let stem = path.file_stem().map_or_else(|| "?".to_string(), |s| s.to_string_lossy().into_owned());
+    let (lines, decoded, failed) = event_decode::render(&stem, data, &script);
+    for line in &lines {
+        outln!("{line}");
+    }
+    if failed == 0 {
+        ExitCode::SUCCESS
+    } else {
+        eprintln!("error: event decode failed: failed={failed} decoded={decoded}");
         ExitCode::from(1)
     }
 }
