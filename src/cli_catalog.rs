@@ -109,7 +109,7 @@ impl Capability {
 pub const GROUPS: [&str; 6] = ["texture", "archive", "mesh", "audio", "level", "game"];
 
 /// Every existing mode, exactly once. This is the single source for help.
-pub const CAPABILITIES: [Capability; 46] = [
+pub const CAPABILITIES: [Capability; 47] = [
     Capability { group: "texture", name: "list", legacy: "--textures <BIG> --tlist [--map <MAP>]", summary: "List the remaster .BIG header and slot classes.", window: false },
     Capability { group: "texture", name: "show", legacy: "--textures <BIG> --tshow <SEL> [--map <MAP>]", summary: "Show one slot as its raw 256x256 image.", window: true },
     Capability { group: "texture", name: "file", legacy: "<FILE.DDS>", summary: "Show one .DDS texture file.", window: true },
@@ -151,6 +151,7 @@ pub const CAPABILITIES: [Capability; 46] = [
         Capability { group: "level", name: "edit", legacy: "--level-edit --bigfile <DAT> [--textures <BIG>] [--experience <NAME>] [--unit <NAME>]", summary: "Open the level editor window on an experience (plus by default): browse the released, cut and demo levels, move, turn and remove objects, start new levels, save and play.", window: true },
         Capability { group: "level", name: "check", legacy: "--level-check --bigfile <DAT> [--set <cut|demo|archive>] [--experience <NAME>]", summary: "List what keeps each unit of a set from being playable: broken or one-way links, no start, no floor under the start, missing models, bad pages.", window: false },
         Capability { group: "level", name: "cine-census", legacy: "--cine-census <AREA_DIR>", summary: "Read-only census of cinematic headers in AREA/<FAMILY>/BIN/*.PCM: checks base, magic and unit name; counts only.", window: false },
+        Capability { group: "level", name: "event-census", legacy: "--event-census <AREA_DIR>", summary: "Read-only census of the area event-script containers: signal array at +0xDC, signals, streams and bytecode offsets; counts only.", window: false },
     Capability { group: "game", name: "play", legacy: "--play --bigfile <DAT> [--textures <BIG>] [--unit <NAME>] [--experience <NAME>] [--group <PREFIX>] [--ticks <N>] [--camera <MODE>] [--cam-path <N>] [--cinematic] [--cutscene <TOKEN>] [--lang <CODE>] [--mute] [--sra <FILE>] [--sra-dir <DIR>] [--labels-store <FILE>] [--clip-inspect <N>] [--anim-fps <N>] [--anim-once] [--headless --input-script <SPEC> [--player-pos <X,Y,Z>]] [--cam-distance <N>] [--cam-height <N>] [--headless --cull-report] [--no-npc-motion] [--warp-to <UNIT>] [--headless --warp-at <TICK>:<UNIT> ...] [--warp-cycle <U1,U2,...>]", summary: "Run the engine on an archive: a deterministic headless acceptance line with --headless, or a textured window; --group loads a whole level family (all `PREFIX`+digits rooms) instead of one --unit, and --sra animates the player mesh from a constant time-unit clock whose clips honor their divisors, and --anim-fps sets frames per second for a divisor-100 clip; --input-script prints the measured movement line; --cam-distance/--cam-height shape the player boom; --cull-report adds the read-only per-object visibility line; --sra-dir resolves per-actor files and --clip-inspect <N> plays clip N on every actor for visual labelling; --no-npc-motion disables our own synthetic non-player patrol stage (not original behaviour); --warp-to/--warp-at swap units at a deterministic tick, and the windowed --warp-cycle walks a room list on the G key, through one shared world-swap seam; --cam-path <N> follows the N-th placed campath object's authored spline (headless prints a campath line), and --cinematic chains every placed campath object in placed order as one continuous move (headless prints a cinematic line); --cutscene <TOKEN> plays one scene's shipped voice timeline (optional --lang, default EN) over that same chain, with --mute keeping it silent.", window: true },
     Capability { group: "game", name: "facing", legacy: "--facing --bigfile <DAT> --entry <INDEX> --direction <DX>:<DY>", summary: "Print the yaw produced for a movement direction and the first skinned vertices.", window: false },
     Capability { group: "game", name: "animate", legacy: "--animate --sra <FILE> --bigfile <DAT> --entry <INDEX> [--frame <N>] [--time <T>] [--anim-fps <N>] [--anim-once] [--list-clips] [--dump-unmapped <FILE>]", summary: "Decode one .SRA frame and print the first slot angles and skinned vertices; --frame overrides the divisor-aware playback clock, and --anim-fps sets frames per second for a divisor-100 clip; --list-clips prints the extended enumeration and --dump-unmapped writes the appended and rejected tables.", window: false },
@@ -203,7 +204,7 @@ pub fn render_help(group: Option<&str>) -> String {
 mod tests {
     use super::{catalog, is_known_group, render_help, GROUPS};
 
-    const EXPECTED: [(&str, &str); 46] = [
+    const EXPECTED: [(&str, &str); 47] = [
         ("texture", "list"),
         ("texture", "show"),
         ("texture", "file"),
@@ -245,6 +246,7 @@ mod tests {
         ("level", "edit"),
         ("level", "check"),
         ("level", "cine-census"),
+        ("level", "event-census"),
         ("game", "play"),
         ("game", "facing"),
         ("game", "animate"),

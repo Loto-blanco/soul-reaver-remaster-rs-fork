@@ -130,7 +130,7 @@ impl CinematicCensus {
     }
 }
 
-fn pcm_files(area_dir: &Path) -> Result<Vec<PathBuf>, std::io::Error> {
+pub(crate) fn pcm_files(area_dir: &Path) -> Result<Vec<PathBuf>, std::io::Error> {
     let mut files = Vec::new();
     for family in std::fs::read_dir(area_dir)? {
         let path = family?.path();
