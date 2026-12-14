@@ -23,6 +23,9 @@ pub mod class;
 pub mod clock;
 #[allow(dead_code)]
 pub mod collision;
+// The shipped voice timeline behind `--cutscene` (`docs/notes/cutscene-player.md`).
+#[allow(dead_code)]
+pub mod cutscene;
 #[allow(dead_code)]
 pub mod determinism;
 #[allow(dead_code)]
@@ -67,6 +70,9 @@ pub mod synthetic_locomotion;
 pub mod tracker;
 #[allow(dead_code)]
 pub mod world;
+// Windowed voice playback for `--cutscene`; headless never builds it.
+#[allow(dead_code)]
+pub mod voice;
 #[allow(dead_code)]
 pub mod warp;
 

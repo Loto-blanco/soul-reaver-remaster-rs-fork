@@ -13,6 +13,10 @@ bytemuck = { version = "1", features = ["derive"] }
 egui = { version = "0.38", default-features = false, features = ["default_fonts"] }
 egui-wgpu = { version = "0.38", default-features = false }
 egui-winit = { version = "0.38", default-features = false }
+# Cutscene voice playback. Both are pure Rust with no extra system libraries on
+# Windows; lewton decodes Ogg Vorbis and cpal owns the output stream.
+lewton = "0.10.2"
+cpal = "0.18.2"
 
 [dev-dependencies]
 tempfile = "3"

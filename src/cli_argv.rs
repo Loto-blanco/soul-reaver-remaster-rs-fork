@@ -420,6 +420,15 @@ mod tests {
             ),
             (
                 &[
+                    "game", "play", "--bigfile", "B.DAT", "--cutscene", "ORC", "--lang", "EN",
+                    "--mute",
+                ],
+                &[
+                    "--play", "--bigfile", "B.DAT", "--cutscene", "ORC", "--lang", "EN", "--mute",
+                ],
+            ),
+            (
+                &[
                     "game", "play", "--bigfile", "B.DAT", "--sra", "R.SRA", "--anim-fps", "25",
                     "--anim-once",
                 ],

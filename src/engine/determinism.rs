@@ -163,6 +163,11 @@ fn error_tag(error: &PlayError) -> u8 {
         PlayError::CinematicWithCamPath => 31,
         PlayError::CinematicWithGroup => 32,
         PlayError::CinematicWithWarp => 33,
+        // Cutscene options: appended, never renumbered.
+        PlayError::CutsceneWithCinematic => 34,
+        PlayError::CutsceneWithCamPath => 35,
+        PlayError::CutsceneWithGroup => 36,
+        PlayError::CutsceneWithWarp => 37,
     }
 }
 

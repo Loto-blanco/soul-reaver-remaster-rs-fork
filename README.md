@@ -30,8 +30,8 @@ game and its numbers are the same. Where something differs, the note says how.
 | Pushing blocks, climbing walls, swimming | **no** | |
 | Finishing vampires, eating souls, the Soul Reaver, glyphs | **no** | |
 | Coming back after dying, warp gates, saving | **no** | |
-| Bosses and scenes | **no** | bosses use the rules of common monsters. A placed `campath` can drive the camera with `--cam-path` ([notes](docs/notes/campath-playback.md)), but no scene sequencing runs |
-| Sound, music, effects, health on screen, menus | **no** | |
+| Bosses and scenes | **stand-in** | bosses use the rules of common monsters. `--cutscene <TOKEN>` plays a scene's shipped dialogue and subtitles over the campath chain ([notes](docs/notes/cutscene-player.md)), but body and facial performance and the original scripted sequencing do not run |
+| Sound, music, effects, health on screen, menus | **partial** | cutscene voice lines play through the system audio device with `--cutscene`; there is no music, effects, mixing or `.SND` sequence playback, and no on-screen health or menus |
 
 So you can walk through the world, shift between realms and fight. You cannot
 finish it yet.
@@ -505,7 +505,7 @@ Dumps, databases and addresses always stay outside the repository.
 | Game data | Read-only at runtime from the user's install; paths via CLI args/env only, never committed. |
 | Legal guardrails | Whitelist `.gitignore` verified every commit; single-player/offline owned copy only; community work credited in `THIRD-PARTY-NOTICES.md` once reuse starts. |
 | Process | Small chained slices (≤400 changed lines each); proposal → spec → tasks → code → playtest report. |
-| Tests | `cargo test` — 996 tests on synthetic bytes only; no game files in the suite. |
+| Tests | `cargo test` — 1035 tests on synthetic bytes only; no game files in the suite. |
 
 ## Further reading
 
