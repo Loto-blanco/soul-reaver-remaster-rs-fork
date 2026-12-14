@@ -53,11 +53,14 @@ PROBE = r"""
       for (let i = 0; i < frames.length && i < 18; i += 1) {
         try {
           const a = frames[i];
-          const s = DebugSymbol.fromAddress(a);
-          if (!s || !s.moduleName) { out.push(a.toString()); continue; }
-          const mod = Process.findModuleByName(s.moduleName);
-          const off = mod ? a.sub(mod.base).toString() : '?';
-          out.push(s.moduleName + '!' + (s.name || '?') + '+' + off);
+          let label = '';
+          try { const s = DebugSymbol.fromAddress(a); if (s && s.name) label = s.name; } catch (e) { }
+          const mod = Process.findModuleByAddress(a);
+          if (mod) {
+            out.push(mod.name + '|' + a.sub(mod.base).toString() + '|' + label);
+          } else {
+            out.push('?' + a.toString());
+          }
         } catch (e) { out.push(frames[i].toString()); }
       }
       return out;
