@@ -40,7 +40,29 @@ PROBE = r"""
   let resolveTries = 0;
   let lastEye = null;
   let lastMat = null;
+  let lastStack = null;
   let lastDraw = 0;
+
+  // The view matrix is uploaded by a generic renderer wrapper, so the caller
+  // just above it is the game code that built the camera. Symbolize the stack
+  // to module + offset so it can be decompiled at a known address.
+  function describeStack(ctx) {
+    try {
+      const frames = Thread.backtrace(ctx, Backtracer.ACCURATE);
+      const out = [];
+      for (let i = 0; i < frames.length && i < 18; i += 1) {
+        try {
+          const a = frames[i];
+          const s = DebugSymbol.fromAddress(a);
+          if (!s || !s.moduleName) { out.push(a.toString()); continue; }
+          const mod = Process.findModuleByName(s.moduleName);
+          const off = mod ? a.sub(mod.base).toString() : '?';
+          out.push(s.moduleName + '!' + (s.name || '?') + '+' + off);
+        } catch (e) { out.push(frames[i].toString()); }
+      }
+      return out;
+    } catch (e) { return ['stack error: ' + e]; }
+  }
 
   function eyeOf(v) {
     const length = (a) => Math.hypot(v[a], v[a + 1], v[a + 2]);
@@ -84,10 +106,11 @@ PROBE = r"""
           if (same) return;
           if (lastEye !== null) {
             emitted += 1;
-            report({ n: emitted, t: Date.now(), eye: lastEye, m: lastMat, life: draws - lastDraw });
+            report({ n: emitted, t: Date.now(), eye: lastEye, m: lastMat, life: draws - lastDraw, stack: lastStack });
           }
           lastEye = eye;
           lastMat = v;
+          lastStack = describeStack(this.context);
           lastDraw = draws;
         } catch (e) { }
       },
@@ -182,10 +205,14 @@ def main():
         eye = payload.get("eye")
         if not eye:
             return
-        sample = {"n": payload.get("n"), "t": payload.get("t"), "eye": eye, "m": payload.get("m"), "life": payload.get("life", 0)}
+        sample = {"n": payload.get("n"), "t": payload.get("t"), "eye": eye, "m": payload.get("m"),
+                  "life": payload.get("life", 0), "stack": payload.get("stack")}
         samples.append(sample)
         print("%5d  %10d  %10.1f %10.1f %10.1f"
               % (sample["n"], sample["t"], eye[0], eye[1], eye[2]))
+        if sample["stack"] and len(samples) <= 3:
+            for frame in sample["stack"]:
+                print("      %s" % frame)
 
     script = session.create_script(PROBE)
     script.on("message", on_message)
