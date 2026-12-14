@@ -26,6 +26,28 @@ Anything else (a lower-case name, a suffix of three or more digits, a name
 longer than eight letters, credits and demo files) belongs to neither family and
 is ignored without error.
 
+## The speakers are placed objects
+
+Each line names its speaker, and that speaker is a **placed object of the level**,
+not an actor spawned for the scene. The token is *not* a prefix of the object
+name, so the mapping is explicit (`SPEAKER_ACTOR` in `engine/cutscene.rs`):
+
+| token | object | where it is placed |
+|---|---|---|
+| `RAZ` | `raziel` | 326 placements across the archive |
+| `KAN` | `Kain` | `chrono`, at `-5456,-2325,-16352` facing `1282` |
+| `MOB` | `Moebius` | `chrono`, at `1351,-1492,640` facing `-1535` |
+| `ELD` | `undhost` | **`under1` only**, once in the whole archive |
+| `SKI` `SLU` `MOR` `WRA` `WAL` `RON` `ARI` | `skinner` `sluagh` `morlock` `vwraith` `wallcr` `ronin` `ariel` | across the archive |
+
+So the staging of a scene is authored: the position and facing of Kain, Moebius
+and the Elder God are in the level record, and the diagnostic reports the
+resolved `actor=` for every line. Nothing is placed synthetically.
+
+An earlier pass concluded that Kain and the Elder God were "not placed" because it
+searched for the speaker token as a name prefix; `KAN` is not a prefix of `Kain`,
+and `ELD` is not a prefix of `undhost`. The corpus does place both.
+
 Building the timeline groups the files of one scene token, orders them by line
 number (speaker token as the tie-breaker, because two speakers share a line
 number on the same beat), and reads each file's real duration from its Ogg

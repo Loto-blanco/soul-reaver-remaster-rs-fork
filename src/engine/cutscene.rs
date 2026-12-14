@@ -21,6 +21,35 @@ use std::path::{Path, PathBuf};
 /// Default voice/subtitle language.
 pub const DEFAULT_LANG: &str = "EN";
 
+/// Speaker token to the placed-object name that carries that actor.
+///
+/// The token is **not** a prefix of the object name: `KAN` is `Kain`, `MOB` is
+/// `Moebius` and `ELD` is `undhost`, which is placed once in the whole archive
+/// and only in `under1`. The mapping is therefore explicit, and a token that is
+/// absent stays unresolved instead of being guessed.
+pub const SPEAKER_ACTOR: [(&str, &str); 11] = [
+    ("RAZ", "raziel"),
+    ("KAN", "kain"),
+    ("MOB", "moebius"),
+    ("ELD", "undhost"),
+    ("SKI", "skinner"),
+    ("SLU", "sluagh"),
+    ("MOR", "morlock"),
+    ("WRA", "vwraith"),
+    ("WAL", "wallcr"),
+    ("RON", "ronin"),
+    ("ARI", "ariel"),
+];
+
+/// The placed-object name of a speaker token, or the empty string.
+pub fn actor_of(speaker: &str) -> &'static str {
+    SPEAKER_ACTOR
+        .iter()
+        .find(|(token, _)| *token == speaker)
+        .map(|(_, name)| *name)
+        .unwrap_or("")
+}
+
 /// One voice line of a scene, with its shipped subtitle.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CutsceneLine {
@@ -383,7 +412,7 @@ impl Cutscene {
     pub fn diagnostic(&self, tick: u64, elapsed_ms: u64) -> String {
         let line = self.active_line(elapsed_ms);
         format!(
-            "cutscene token={} lang={} lines={} total={} tick={} line={} speaker={} elapsed={} text=\"{}\"",
+            "cutscene token={} lang={} lines={} total={} tick={} line={} speaker={} actor={} elapsed={} text=\"{}\"",
             self.token,
             self.lang,
             self.lines.len(),
@@ -391,6 +420,10 @@ impl Cutscene {
             tick,
             line.line,
             if line.speaker.is_empty() { "NONE" } else { &line.speaker },
+            {
+                let actor = actor_of(&line.speaker);
+                if actor.is_empty() { "NONE" } else { actor }
+            },
             elapsed_ms,
             self.active_text(elapsed_ms),
         )
@@ -481,9 +514,24 @@ fn diagnostic_text(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        Cutscene, CutsceneError, elapsed_ms, ogg_duration_ms, parse_voice_name, tick_at_ms,
+        Cutscene, CutsceneError, actor_of, elapsed_ms, ogg_duration_ms, parse_voice_name,
+        tick_at_ms,
     };
     use std::path::Path;
+
+    #[test]
+    fn a_speaker_token_maps_to_its_placed_object_name() {
+        // The token is not a prefix of the object name.
+        assert_eq!(actor_of("KAN"), "kain");
+        assert_eq!(actor_of("MOB"), "moebius");
+        assert_eq!(
+            actor_of("ELD"),
+            "undhost",
+            "the Elder God is a placed object, in under1 only"
+        );
+        assert_eq!(actor_of("RAZ"), "raziel");
+        assert_eq!(actor_of("XXX"), "", "an unknown token resolves to nothing");
+    }
 
     /// One Ogg page: the identification packet and a granule that carries the
     /// total sample count. Byte by byte, exactly what the parser reads.
@@ -704,7 +752,10 @@ mod tests {
         );
         let scene = Cutscene::load(dir.path(), "ORC", "EN").expect("scene loads");
         let line = scene.diagnostic(60, 1000);
-        assert!(line.contains("tick=60 line=1 speaker=RAZ elapsed=1000"), "{line}");
+        assert!(
+            line.contains("tick=60 line=1 speaker=RAZ actor=raziel elapsed=1000"),
+            "{line}"
+        );
         assert!(line.contains("text=\"hello \\\"world\\\" again\""), "{line}");
     }
 }
