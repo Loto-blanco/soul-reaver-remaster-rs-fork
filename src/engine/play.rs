@@ -37,6 +37,7 @@ use crate::engine::backend_wgpu::WgpuBackend;
 use crate::engine::class::RenderClass;
 use crate::engine::clock::ObjectTick;
 use crate::engine::cutscene::{self, Cutscene};
+use crate::engine::shot::ShotCamera;
 use crate::engine::voice::VoicePlayer;
 use crate::engine::frame::{FrameError, FrameState, PLAYER_NAME};
 use crate::engine::input::{InputButton, InputEvent};
@@ -1253,10 +1254,9 @@ pub fn run(options: &PlayOptions) -> Result<(), RunError> {
         }
         None => None,
     };
-    let cutscene_camera = if cutscene_timeline.is_some() {
-        Some(load_cinematic(&world, &options.bigfile)?)
-    } else {
-        None
+    let cutscene_camera = match &cutscene_timeline {
+        Some(timeline) => Some(load_scene_camera(&world, &options.bigfile, &timeline.token)?),
+        None => None,
     };
     let textures = if windowless {
         None
@@ -1553,6 +1553,48 @@ impl CinematicCamera {
     }
 }
 
+/// The camera a `--cutscene` runs on: the measured shot list when the scene has
+/// one (`crate::engine::shot`), else the campath chain.
+enum SceneCamera {
+    Shots(ShotCamera),
+    Chain(CinematicCamera),
+}
+
+impl SceneCamera {
+    /// The camera eye at `tick` on the cutscene clock.
+    fn eye(&self, tick: u64) -> [f32; 3] {
+        match self {
+            Self::Shots(shots) => shots.eye(tick),
+            Self::Chain(chain) => chain.eye(tick),
+        }
+    }
+
+    /// The point the camera looks at. A shot keeps its authored direction for
+    /// the whole window, including a still one; the chain looks at its next
+    /// sample and freezes the eye once the scene has ended.
+    fn target(&self, tick: u64, ended: bool) -> [f32; 3] {
+        match self {
+            Self::Shots(shots) => shots.target(tick),
+            Self::Chain(chain) => {
+                if ended {
+                    chain.eye(tick)
+                } else {
+                    chain.eye(tick.saturating_add(1))
+                }
+            }
+        }
+    }
+}
+
+/// The camera of one cutscene: the scene's shot list when one is measured for
+/// the loaded unit and token, otherwise the campath chain of the unit.
+fn load_scene_camera(world: &World, bigfile: &Path, token: &str) -> Result<SceneCamera, RunError> {
+    if let Some(shots) = ShotCamera::for_scene(&world.level.name, token) {
+        return Ok(SceneCamera::Shots(shots));
+    }
+    Ok(SceneCamera::Chain(load_cinematic(world, bigfile)?))
+}
+
 /// Decode every placed campath of the loaded unit and chain them in placed
 /// order.
 ///
@@ -1642,7 +1684,7 @@ impl<'a> CutsceneTracker<'a> {
 /// optional voice channel.
 struct CutsceneApp {
     timeline: Cutscene,
-    camera: CinematicCamera,
+    camera: SceneCamera,
     voice: VoicePlayer,
     last_index: Option<usize>,
     /// First tick at or past the dialogue's end; the camera freezes there.
@@ -1650,7 +1692,7 @@ struct CutsceneApp {
 }
 
 impl CutsceneApp {
-    fn new(timeline: Cutscene, camera: CinematicCamera, voice: VoicePlayer) -> Self {
+    fn new(timeline: Cutscene, camera: SceneCamera, voice: VoicePlayer) -> Self {
         let end_tick = cutscene::tick_at_ms(timeline.total_ms());
         Self {
             timeline,
@@ -2642,7 +2684,7 @@ fn run_windowed(
     camera_path: Option<CampathCamera>,
     cinematic: Option<CinematicCamera>,
     cutscene_timeline: Option<Cutscene>,
-    cutscene_camera: Option<CinematicCamera>,
+    cutscene_camera: Option<SceneCamera>,
 ) -> Result<(), RunError> {
     boot_before_window(frame, &options.bigfile, |frame| {
         open_window(
@@ -2687,7 +2729,7 @@ fn open_window(
     camera_path: Option<CampathCamera>,
     cinematic: Option<CinematicCamera>,
     cutscene_timeline: Option<Cutscene>,
-    cutscene_camera: Option<CinematicCamera>,
+    cutscene_camera: Option<SceneCamera>,
 ) -> Result<(), RunError> {
     let mode = options.camera;
     let unit = options.unit.as_str();
@@ -3822,14 +3864,12 @@ impl PlayApp {
         if let Some(cutscene) = &self.cutscene {
             let tick = cutscene.camera_tick(self.frame.ticks());
             let eye_world = cutscene.camera.eye(tick);
-            // While the dialogue runs the camera looks at the next sample; once
-            // the scene has ended the eye and target coincide and the camera
-            // holds the final position.
-            let target_world = if cutscene.ended(self.frame.ticks()) {
-                eye_world
-            } else {
-                cutscene.camera.eye(tick.saturating_add(1))
-            };
+            // A shot keeps its authored look direction for the whole window; the
+            // chain looks at its next sample and holds the eye once the scene has
+            // ended.
+            let target_world = cutscene
+                .camera
+                .target(tick, cutscene.ended(self.frame.ticks()));
             let transform = self.assets.transform();
             self.sight = Sight::Free;
             return CameraView {

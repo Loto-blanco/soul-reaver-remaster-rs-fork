@@ -74,6 +74,10 @@ The dialogue clock is the cutscene clock. A line owns
 `[start, start + duration)`, so the exact boundary millisecond is the next
 line's first millisecond. Past the last line the cutscene ends.
 
+A scene with a measured shot list (`docs/notes/cutscene-shots.md`; today
+`under1` / `UND`) runs those shots instead of the campath chain, and its
+placed actors that have an `.SRA` animate from that file (`undhost` included).
+
 ## What is ours
 
 **The mapping of the dialogue clock onto the campath chain is our own
