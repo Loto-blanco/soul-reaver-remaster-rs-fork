@@ -88,6 +88,11 @@ a campath to a voice line or to a moment in the scene
 (`campath-format.md` section 5); the original sequencing lives in native code
 with no level data (`spline-animation.md` section 6, `event-system.md`).
 
+> Update: the original sequencing is the armed event script of the area unit
+> (`event-binding.md`), decoded read-only by `--event-decode` and dry-run by
+> `--event-run`. The dialogue clock and campath chain described here remain the
+> playback stand-in until an engine slice wires the script in.
+
 So the engine advances both clocks from the same 60 Hz engine tick:
 
 - while the dialogue runs, the camera evaluates the chain at that tick;
