@@ -60,7 +60,10 @@ fn schedule(actions: &[EventAction], mut blocking: impl FnMut(i32) -> Option<u64
                 (0x65, Some(Value::Object(obj))) => if let ObjId::Desc(index) = obj.id { host_desc = Some(index); },
                 (0x1E, Some(Value::Number(index))) => clip = usize::try_from(*index).ok(),
                 (0x66, Some(Value::Number(frame))) => end_frame = *frame,
-                (0x29 | 0x2A | 0x6B, _) => if let Some(clip) = clip {
+                // 0x29 = play once (clamps on the last frame), 0x2A = play looped;
+                // 0x6B (commit, mode 0) only holds the section at its start in
+                // the original, so it emits no cue.
+                (0x29 | 0x2A, _) => if let Some(clip) = clip {
                     let mode = if action.attr == 0x2A { AnimMode::Loop } else { AnimMode::Once };
                     cues.push(AnimCue { tick: clock, clip, mode, end_frame });
                 },
@@ -164,7 +167,6 @@ mod tests {
             AnimCue { tick: 180, clip: 2, mode: once, end_frame: 12 },
             AnimCue { tick: 280, clip: 3, mode: once, end_frame: 12 },
             AnimCue { tick: 280, clip: 12, mode: AnimMode::Loop, end_frame: 12 },
-            AnimCue { tick: 280, clip: 0, mode: once, end_frame: 12 },
         ]);
         let voice = [action(Kind::Game, 0x76, &[], number(1))];
         assert!(schedule(&voice, |_| None).is_none(), "an unresolved voice fails");

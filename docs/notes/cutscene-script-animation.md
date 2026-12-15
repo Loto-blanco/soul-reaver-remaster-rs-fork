@@ -11,8 +11,9 @@
   other non-animate actions do nothing.
 - Animate actions (`Kind::Animate`): `0x65` sets the host descriptor
   (`ObjId::Desc`), `0x1E` the clip index, `0x66` the end frame; each play
-  attribute (`0x29`, `0x2A`, `0x6B`) emits a cue at the current clock when a
-  clip is known. `0x29`/`0x6B` -> once, `0x2A` -> loop (INFERRED); `0x0E`
+  attribute emits a cue at the current clock when a clip is known: `0x29`
+  (mode 1) -> once, `0x2A` (mode 2) -> loop. `0x6B` (commit, mode 0) only
+  holds the section at its start in the original and emits no cue; `0x0E`
   stop is ignored. The script sets host/clip/frame before the play.
 - Host: descriptor table entry -> type-1 instance id at `+8` -> placed slot
   whose `level::authored_instance_id` matches -> record name (`undhost`).
@@ -38,7 +39,21 @@ Headless `--unit movie1 --cutscene ORC --ticks 4000` prints:
   `ActorAnimations::force_clip_by_name(host, tick, clip)`. A miss leaves it
   pending (retried next tick); an applied cue advances the cursor.
 
+## Playback semantics (confirmed against the original's G2 path)
+- Section time: 3000 units/s (100 per authored 1/30 s frame), so the 60 Hz
+  `ActorAnimation` clock (50 units per tick) matches; frame =
+  `floor(time / divisor)`; fps = `3000 / divisor`.
+- Mode 1 (once) clamps on the last frame and holds; mode 2 (loop) wraps the
+  clip; that matches `PlaybackLoop::Once`/`Loop` in the engine.
+- Packed playback uses the clip's own frame count for its end: the script's
+  start/end frame arguments are stored in the section record but are not
+  clamped on this path (exact keyed-path start scaling is UNKNOWN), so the
+  engine playing the clip from frame 0 is correct for these cutscenes.
+- `UNDHOST.SRA` clips: 0 = 101 frames / divisor 150; 1 = 49/150; 2 = 151/150;
+  3 = 61/300; 12 = 49/150.
+
 ## Limits
-- Start/end frame are not clamped or applied; the clip plays from frame 0.
-- Only the placed host actor animates; camera/voices are unchanged; the G2
-  section stepper is not implemented.
+- Only the placed host actor animates; camera/voices are unchanged; the
+  section count/range machinery (`host+0x194`/`+0x1B8`) is not ported.
+- Windowed diagnostics print `script-anim applied host=<h> tick=<t> clip=<c>`
+  when a cue is forced (the first MOVIE1 cue is at tick 380, about 6.3 s in).

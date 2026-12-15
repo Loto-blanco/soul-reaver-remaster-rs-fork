@@ -95,7 +95,7 @@ repo's campath format unchanged.
 `pushplayer; attr instance 0x1D` turns the player instance into its animate
 object; `0x65 = instance` sets the animation host, followed by `0x1E` (anim
 index), `0x66` (end frame), `0x0F/0x28` (start), `0x29` (play, mode 1), `0x2A`
-(play, mode 2), `0x6B` (commit) and `0x0E` (stop).
+(play, mode 2), `0x6B` (commit, mode 0) and `0x0E` (stop).
 
 The animation host is a placed instance of the same unit, not a campath:
 `MOVIE1` uses the placed `undhost` (descriptor 3). There the five MOVIE1
@@ -103,7 +103,21 @@ animate actions play host animation indices 2, 3, 0, 1 and 12 from frame 12
 (start 0) of the host's own animation data. Other units use their own hosts
 (`tmbhost`, `pilhost`, `pilhostk`, `prthstr`, `Kain`). This is the G2
 animation path (host `.SRA` files such as `UNDHOST.SRA`), not the campath
-spline path; the `.SRA` section stepper and queue are still UNKNOWN.
+spline path.
+
+G2 playback facts confirmed by the follow-up pass:
+
+- The section clock advances 100 units per authored 1/30 s frame = 3000
+  units/s; frame index = `floor(time / divisor)`; clip fps = `3000 / divisor`.
+  `UNDHOST.SRA` clips used by MOVIE1: clip 0 = 101 frames / divisor 150
+  (20 fps), clip 1 = 49/150, clip 2 = 151/150 (7.55 s), clip 3 = 61/300
+  (10 fps, 6.10 s), clip 12 = 49/150.
+- Mode 1 (`0x29`) plays once and clamps on the last frame; mode 2 (`0x2A`)
+  loops the clip; mode 0 (`0x6B` commit) holds at the start and does not play.
+- In packed playback the clip's own frame count sets the end; the script's
+  start/end frame arguments are stored in the section record but the packed
+  path does not clamp to them (exact keyed-path scaling UNKNOWN). The engine's
+  clip playback (3000 units/s, Once clamps, Loop wraps) matches this.
 
 ## MOVIE1 signal 0 action order (dry run, `--event-run`)
 
@@ -114,11 +128,29 @@ animate host `desc3` / index 2 / end frame 12 / start 0 / play, `voice 284`,
 (mode 2), the closing restore/mode 13/tilt sequence. That is the sequence the
 engine slice has to execute with the camera and voice pieces above.
 
+## Confirmed by the follow-up reverse-engineering pass
+
+- **Type-1 descriptors at load.** The level init walks the signal descriptor
+  tables: a type-1 descriptor's `+0x10` dword is replaced by the placed-record
+  pointer found by area id (`+4`) and instance id (`+8`) against the placed
+  array's `+0x14` dword (sound-object fallback if no placed record matches);
+  `+0xC` is filled with the runtime instance pointer. The Rust resolution
+  (instance id -> placed record authored id -> slot) matches the original.
+- **Per-tick delta.** The original computes the delta from measured elapsed
+  milliseconds as `(elapsed_ms << 12) / 33` (about `0x80D` at 60 Hz, elapsed
+  clamped at 66 ms): one authored frame (`0x1000`) is 33 ms, not 1/30 s. Event
+  timers use the same delta; timer `n` is `n` authored frames of 33 ms each.
+  This confirms `0x800` per 60 Hz tick and the two-ticks-per-unit model.
+- **Cutscene units arrive through the level/stream mechanism** (the room
+  signal-command block's stream-level action with the target unit name), not
+  through a script opcode; the script target `0x11` "signal" is that room
+  signal-command block, not an EVENT signal.
+
 ## Unknown
 
-- The trigger that arms a signal (`control < 0`, `current stream = 1`).
-- Runtime resolution of type-1 descriptors (instance id lookup at load).
-- G2 host `.SRA` layout and section stepping for the animate actions.
-- The runtime voice name table lookup (algorithm accepted, code not written).
-- Exact per-tick delta (half an authored frame is INFERRED from the 2-tick
-  convention and the 4.12 time unit).
+- The writer that sets the armed signal's `current stream` from 0 to 1 was
+  not found: an exhaustive scan shows only the event processor itself writes
+  that byte. The port therefore starts the unit's negative-control signal
+  explicitly (the stored `control < 0` marks the armed signal to run).
+- Exact start-frame scaling in G2 packed playback and the game attribute
+  `0x1B` value (`== 144`) in the companion condition of `MOVIE1` signal 1.
