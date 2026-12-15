@@ -4315,7 +4315,9 @@ impl ApplicationHandler for PlayApp {
                 }
                 let clip = StateClip {
                     clip: cue.clip,
-                    interp_frames: 0,
+                    // G2: the script end value is the crossfade duration in
+                    // 100-unit steps, i.e. the engine's interpolation frames.
+                    interp_frames: cue.end_frame.clamp(0, 255) as u8,
                     mode: if cue.mode == AnimMode::Loop {
                         PlaybackLoop::Loop
                     } else {

@@ -44,16 +44,22 @@ Headless `--unit movie1 --cutscene ORC --ticks 4000` prints:
   `ActorAnimation` clock (50 units per tick) matches; frame =
   `floor(time / divisor)`; fps = `3000 / divisor`.
 - Mode 1 (once) clamps on the last frame and holds; mode 2 (loop) wraps the
-  clip; that matches `PlaybackLoop::Once`/`Loop` in the engine.
-- Packed playback uses the clip's own frame count for its end: the script's
-  start/end frame arguments are stored in the section record but are not
-  clamped on this path (exact keyed-path start scaling is UNKNOWN), so the
-  engine playing the clip from frame 0 is correct for these cutscenes.
-- `UNDHOST.SRA` clips: 0 = 101 frames / divisor 150; 1 = 49/150; 2 = 151/150;
-  3 = 61/300; 12 = 49/150.
+  whole clip; that matches `PlaybackLoop::Once`/`Loop` in the engine.
+- The script `end` value (`0x66`) is a **crossfade duration**, not a playback
+  limit: the original blends from the previous pose into the new clip over
+  `end * 100` units (end 12 = 0.4 s, end 3 = 0.1 s), then plays the full clip.
+  The windowed cue maps it to the engine's `interp_frames` (`end` frames of
+  100 units each).
+- The script `start` value (`0x28`) is the start time in frame units
+  (`start * keylist[+1]`); every cutscene script sets start 0 and the port
+  plays from frame 0.
+- Packed playback uses the clip's own frame count for its end, so no end clamp
+  is applied. `UNDHOST.SRA` clips: 0 = 101 frames / divisor 150; 1 = 49/150;
+  2 = 151/150; 3 = 61/300; 12 = 49/150.
 
 ## Limits
 - Only the placed host actor animates; camera/voices are unchanged; the
-  section count/range machinery (`host+0x194`/`+0x1B8`) is not ported.
+  section count/range machinery (`host+0x194`/`+0x1B8`) is not ported; a
+  nonzero script `start` (none in the cutscene scripts) is not applied.
 - Windowed diagnostics print `script-anim applied host=<h> tick=<t> clip=<c>`
   when a cue is forced (the first MOVIE1 cue is at tick 380, about 6.3 s in).

@@ -40,12 +40,11 @@ per-area units carry a no-voice camera/animate scene of their own.
 
 ## How an armed signal starts
 
-An armed signal (`control < 0`) is not started at unit load: its `current
-stream` byte stays 0 (idle) until it becomes 1. A positive-control (monitor)
-signal does that from its own script. Event descriptor type 3 is an **Event**
-reference `{ type i16; control value i16 at +2; area id u32 at +4; signal
-pointer at +8 }`; at load the pointer is resolved by area id and the target
-signal's first `i16` (`control`). On that Event object:
+An armed signal (`control < 0`) is not started at unit load in the original:
+its `current stream` byte stays 0 (idle) until it becomes 1. Event descriptor
+type 3 is an **Event** reference `{ type i16; control value i16 at +2; area id
+u32 at +4; signal pointer at +8 }`; at load the pointer is resolved by area id
+and the target signal's first `i16` (`control`). On that Event object:
 
 - attribute `0x1A` (executed by the `attr` opcode) arms the target:
   `if signal.current_stream == 0 { current_stream = 1 }`; a following `=` or
@@ -53,18 +52,29 @@ signal's first `i16` (`control`). On that Event object:
 - attribute `3` with one inline index gives a pointer to the target's five
   saved `i16` variables at signal `+6 .. +0xF`.
 
-`MOVIE1` example: `sig1` (`control +1`, id 2) is the monitor. Its condition is
-`game attr 0x1B == 144` and `Event(area, control value 1).var[0] == 0`; its
-action arms `sig0` (descriptor type 3, control value -1) with attr `0x1A`,
-then sets `sig1.var[0] = 1` as a one-shot gate. `sig0` runs on the next tick;
-when its slot count wraps, `current stream` returns to 0. `MOVIE1`'s closing
-statements write `sig1.var[0] = 0`, re-opening the gate.
+Attribute `0x1B` on the game object reads the P1 controller command word (its
+bits come from the pad mapping: Triangle `0x10`, Cross `0x80`, Square `0x20`,
+Circle `0x40`, Start `0x4000`, ...), and the read strips `0x10|0x80`:
+`if (word & 0x90) == 0x90 { word &= ~0x90 }`, so the result can never equal
+`0x90` (144). `MOVIE1` `sig1` (`control +1`, id 2) monitors
+`game attr 0x1B == 144` AND `Event(control 1).var[0] == 0` and would arm
+`sig0` (descriptor type 3, control value -1) with Event attr `0x1A`, then set
+`sig1.var[0] = 1`. Because the first clause is always false, this monitor
+never arms `sig0` in the original. The original's armer of `sig0` is UNKNOWN.
 
-The port therefore picks the signal the monitor arms (the Event attr `0x1A`
-target; the first armed signal only as a fallback, `src/event_arm.rs`) and
-`--cutscene <TOKEN>` starts it explicitly instead of modelling the game-state
-gate (`game attr 0x1B`, whose flags word is still UNKNOWN). The monitor script
-itself is not run.
+The remaster (`sr1.dll`) keeps the same Event attr `0x1A` store (`cur 0 -> 1`
+when 0, with extra remaster hooks and a guard that requires a word different
+from `0xB`) and adds an explicit rule: its movie loader, after loading a
+movie unit, sets `current stream = 1` for every signal whose `control` is
+exactly `-1`. So in the remaster the `control == -1` signal of `MOVIE1`..`MOVIE6`
+starts on load (e.g. `MOVIE1` sig0, `MOVIE2` sig2, `MOVIE3` sig1); the `-2`
+and `-3` signals are armed only by a monitor or another trigger.
+
+The port follows the remaster: for a movie unit (`movie<digits>`) it picks the
+first `control == -1` signal with an action record; for other units it picks
+the target a monitor arms (`Event attr 0x1A`), falling back to the first armed
+signal (`src/event_arm.rs`). `--cutscene <TOKEN>` starts that signal
+explicitly; the monitor script itself is not run.
 
 ## Scene tokens are voice-asset abbreviations
 
@@ -176,10 +186,12 @@ engine slice has to execute with the camera and voice pieces above.
 
 ## Unknown
 
-- The producer and exact meaning of the game-state flags word read by
-  `game attr 0x1B` (value 144 in the `MOVIE1` monitor condition) and by the
-  `0x4A`/`0x86` attributes; `--cutscene <TOKEN>` starts the signal explicitly
-  instead of waiting for that gate.
-- Exact start-frame scaling in G2 packed playback.
-- Whether the remaster executable keeps the identical Event-attr arming code
-  (assumed; the original is the specification).
+- The original's armer of the `MOVIE1` `-1` signal (`sig0`); the remaster
+  movie-loader rule covers the remaster data the port reads.
+- Meaning of the remaster hook guard in Event attr `0x1A` (a word other than
+  `0xB` is required before the store) and of its extra area/achievement hooks.
+- Exact gameplay meaning of the game flags words behind attr `0x4A`/`0x86`
+  (not needed by the cutscene path).
+- Remaster parity of the descriptor type-3 load fix-up, the event processor
+  armed branch and the G2 functions was not checked; the original stays the
+  specification for those.
