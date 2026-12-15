@@ -1756,10 +1756,11 @@ impl CutsceneApp {
                     .line_start_ms(index)
                     .unwrap_or(0)
                     .saturating_add(line.duration_ms);
-                if elapsed < end
-                    && let Some(error) = self.voice.play_line(&line.path)
-                {
-                    outln!("cutscene audio: {error}");
+                if elapsed < end {
+                    match self.voice.play_line(&line.path) {
+                        None => outln!("cutscene audio play tick={tick} line={index} file={}", line.voice),
+                        Some(error) => outln!("cutscene audio: {error}"),
+                    }
                 }
             }
         }
@@ -4327,6 +4328,7 @@ impl ApplicationHandler for PlayApp {
                 if !self.actors.force_clip_by_name(&anim.host, tick, Some(clip)) {
                     break;
                 }
+                outln!("script-anim applied host={} tick={} clip={}", anim.host, tick, clip.clip);
                 self.script_anim_cursor += 1;
             }
         }

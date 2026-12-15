@@ -11,7 +11,7 @@ Read-only slice 4 note: clean-room value/action model only, no addresses, no gam
 - `assign` pops value then target; target must be `AttrRef` (`AssignTargetNotRef`) and emits an action with `value: Some`. `apply` with a non-empty stack pops it, requires an `AttrRef` (`ApplyNotAction`) and emits `value: None`; an empty `apply` is a checkpoint no-op. `nop` does nothing; `end` sets `ended` and stops.
 - `compare ==,<,!=,&` pops two numbers and pushes `1/0` (`&` is bit test `(a & b) != 0`); non-numbers are `CompareNeedsNumbers`.
 - Timer `Game 0x31 <inline n>` advances the virtual tick after emitting, by `TICKS_PER_TIMER_UNIT * n`. The action's own tick is before the advance; `n < 0` or missing is `BadTimer`.
-- Timer rule is INFERRED: authored frame units are `0x1000` per unit and the repository's 60 Hz tick delta is `0x800`, so one unit is two ticks.
+- Timer rule CONFIRMED by the follow-up reverse-engineering pass: one authored frame unit is `0x1000` = 33 ms, and the engine's per-tick delta comes from measured elapsed milliseconds as `(elapsed_ms << 12) / 33` (about `0x80D`, i.e. `0x800`, at a 60 Hz tick, elapsed clamped to 66 ms). Timer `n` is `n` authored frames of 33 ms each, so two 60 Hz ticks per unit is the right fixed-step equivalent.
 - Voice `Game 0x76` does not advance the tick; the dry run does not simulate voice duration.
 - `math`, `dupeq` and `block` are `UnsupportedStep`; armed cutscene scripts do not use them.
 ## Action names
