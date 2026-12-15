@@ -53,6 +53,7 @@ mod bigfile;
 #[allow(dead_code)]
 mod bone_hierarchy;
 mod campath;
+mod cinematic_header;
 mod cli_argv;
 mod cli_catalog;
 mod cli_out;
@@ -262,6 +263,9 @@ fn dispatch(args: &[String]) -> ExitCode {
     if args.first().is_some_and(|a| a == "--srl-info") {
         return run_srl_info(&args[1..]);
     }
+    if args.first().is_some_and(|a| a == "--cine-census") {
+        return run_cine_census(&args[1..]);
+    }
     if args.first().is_some_and(|a| a == "--object-mesh") {
         return run_object_mesh(&args[1..]);
     }
@@ -311,6 +315,7 @@ fn dispatch(args: &[String]) -> ExitCode {
         eprintln!("   or: soul-reaver-remaster-rs --clip-metrics --sra <FILE.SRA> [--slots <N>] [--bigfile <DAT> --entry <INDEX>] [--top <N>] [--validate]");
         eprintln!("   or: soul-reaver-remaster-rs --clip-metrics --sra-dir <DIR> [--slots <N>] [--top <N>] [--validate]");
         eprintln!("   or: soul-reaver-remaster-rs --srl-info <FILE.SRL>");
+        eprintln!("   or: soul-reaver-remaster-rs --cine-census <AREA_DIR>");
         eprintln!("`--textures ... --tlist` lists slot classes; `--tshow <entry>` shows");
         eprintln!("one slot's raw 256x256 A1R5G5B5 image.");
         eprintln!("Opens a window showing one .DDS texture file, or browses a");
@@ -3821,6 +3826,39 @@ fn run_srl_info(args: &[String]) -> ExitCode {
             eprintln!("error: {error}");
             ExitCode::from(error.exit_code())
         }
+    }
+}
+
+/// `--cine-census <AREA_DIR>`: read-only header census over
+/// `<AREA_DIR>/<FAMILY>/BIN/*.PCM`, counts only.
+fn run_cine_census(args: &[String]) -> ExitCode {
+    if args.len() != 1 {
+        eprintln!("usage: soul-reaver-remaster-rs --cine-census <AREA_DIR>");
+        return ExitCode::from(1);
+    }
+    let dir = Path::new(&args[0]);
+    let census = match cinematic_header::scan(dir) {
+        Ok(census) => census,
+        Err(error) => {
+            eprintln!("error: cannot read AREA directory {}: {error}", file_label(dir));
+            return ExitCode::from(1);
+        }
+    };
+    for line in census.lines() {
+        outln!("{line}");
+    }
+    if census.units == 0 {
+        eprintln!("error: no .PCM units found under {}", file_label(dir));
+        return ExitCode::from(1);
+    }
+    if census.failed == 0 && census.names_ok == census.magic_ok {
+        ExitCode::SUCCESS
+    } else {
+        eprintln!(
+            "error: cine census failed: failed={} names_ok={} magic_ok={}",
+            census.failed, census.names_ok, census.magic_ok
+        );
+        ExitCode::from(1)
     }
 }
 
