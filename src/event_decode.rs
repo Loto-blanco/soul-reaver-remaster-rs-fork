@@ -80,7 +80,7 @@ fn attr_cc(kind: Kind, attr: u16) -> usize {
     }
 }
 
-fn attr_result(kind: Kind, attr: u16) -> Option<Kind> {
+pub(crate) fn attr_result(kind: Kind, attr: u16) -> Option<Kind> {
     let numeric_instance = matches!(attr, 0x12 | 0x13 | 0x2B | 0x38 | 0x3C | 0x3F | 0x6A | 0x79 | 0x7A | 0x7D | 0x89 | 0x8B | 0x92 | 0x97 | 0x99 | 0x9F | 0xA0 | 0xA1 | 0xA6 | 0xA7 | 0xA9 | 0xAA);
     let numeric_game = matches!(attr, 0x1B | 0x31 | 0x02 | 0x14 | 0x15 | 0x3D | 0x5A | 0x78 | 0x76 | 0x86 | 0x9A | 0x9B | 0x9D | 0x9E);
     match kind {
@@ -96,6 +96,15 @@ fn attr_result(kind: Kind, attr: u16) -> Option<Kind> {
         Kind::Special | Kind::SavedEvent if attr == 3 => Some(Kind::ShortPtr),
         _ => Some(kind),
     }
+}
+
+pub(crate) fn attr_result_kind(kind: Kind, attr: u16) -> Kind {
+    attr_result(kind, attr).unwrap_or(kind)
+}
+
+pub(crate) fn attr_kind_transform(kind: Kind, attr: u16) -> Option<Kind> {
+    let next = attr_result(kind, attr)?;
+    (next != kind && matches!(next, Kind::Camera | Kind::Spline | Kind::Animate | Kind::AnimateTexture | Kind::Sound)).then_some(next)
 }
 
 fn take<'a>(words: &'a [i16], at: &mut usize, word: usize, opcode: u16, count: usize) -> Result<&'a [i16], EventDecodeError> {
