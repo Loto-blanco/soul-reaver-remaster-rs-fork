@@ -198,6 +198,19 @@ pub fn campath_placements(objects: &[ObjectRecord]) -> Vec<CampathPlacement> {
         .collect()
 }
 
+/// The `u32` at a placed record's `+0x14` dword. Event-script type-1
+/// descriptors resolve their instance id against this field, not
+/// [`ObjectRecord::instance_id`] (the low 16 bits of `+0x28`).
+pub fn authored_instance_id(data: &[u8], report: &ObjectReport, slot: usize) -> Option<u32> {
+    if slot >= report.objects.len() {
+        return None;
+    }
+    let at = (report.array_offset as usize)
+        .checked_add(slot.checked_mul(OBJECT_STRIDE)?)?
+        .checked_add(OBJECT_AUTHORED_ID)?;
+    read_u32(data, at)
+}
+
 /// One per-instance parameter command of a placed object: `u16 command`,
 /// `u16 count`, then `count` × `i32` arguments. A command `0` ends the list.
 /// The monster initialiser applies them (`docs/notes/monster-params.md`).
@@ -495,6 +508,8 @@ const OBJECT_COUNT: usize = 0x08;
 const OBJECT_OFFSET: usize = 0x0C;
 const OBJECT_STRIDE: usize = 0x4C;
 const OBJECT_NAME_LEN: usize = 12;
+/// Placed record `+0x14` dword: the id event-script type-1 descriptors use.
+const OBJECT_AUTHORED_ID: usize = 0x14;
 /// Rotation `x, y, z` (`i16`, 4096 units per turn).
 const OBJECT_ROTATION: usize = 0x18;
 const OBJECT_X: usize = 0x20;
@@ -4050,6 +4065,21 @@ mod tests {
         let group = read_group_links(&path, "under").expect("group links must read");
         let names: Vec<&str> = group.iter().map(|unit| unit.name.as_str()).collect();
         assert_eq!(names, vec!["under1", "under2"]);
+    }
+
+    #[test]
+    fn authored_instance_id_reads_the_slot_dword_and_refuses_out_of_range() {
+        let mut data = vec![0u8; 0x80];
+        let at = 0x20 + OBJECT_AUTHORED_ID;
+        data[at..at + 4].copy_from_slice(&77u32.to_le_bytes());
+        let report = ObjectReport {
+            array_offset: 0x20,
+            objects: vec![ObjectRecord::default()],
+            ..ObjectReport::default()
+        };
+        assert_eq!(authored_instance_id(&data, &report, 0), Some(77));
+        assert_eq!(authored_instance_id(&data, &report, 1), None);
+        assert_eq!(authored_instance_id(&data, &report, usize::MAX), None);
     }
 
     #[test]

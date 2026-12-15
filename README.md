@@ -30,7 +30,7 @@ game and its numbers are the same. Where something differs, the note says how.
 | Pushing blocks, climbing walls, swimming | **no** | |
 | Finishing vampires, eating souls, the Soul Reaver, glyphs | **no** | |
 | Coming back after dying, warp gates, saving | **no** | |
-| Bosses and scenes | **stand-in** | bosses use the rules of common monsters. `--cutscene <TOKEN>` plays a scene's shipped dialogue and subtitles over the campath chain ([notes](docs/notes/cutscene-player.md)), but body and facial performance and the original scripted sequencing do not run |
+| Bosses and scenes | **stand-in** | bosses use the rules of common monsters. `--cutscene <TOKEN>` plays a scene's shipped dialogue and subtitles; the camera comes from the unit's armed event script when present ([notes](docs/notes/cutscene-script-camera.md)), while the voice timeline and body animation are still stand-in |
 | Sound, music, effects, health on screen, menus | **partial** | cutscene voice lines play through the system audio device with `--cutscene`; there is no music, effects, mixing or `.SND` sequence playback, and no on-screen health or menus |
 
 So you can walk through the world, shift between realms and fight. You cannot
@@ -77,6 +77,7 @@ your own install; nothing is bundled.
 | Event script census | `cargo run -- --event-census <AREA_DIR>` | Read-only walk of `AREA/<FAMILY>/BIN/*.PCM`: reads the `+0xDC` signal array, per-signal condition/action record tables and 8-byte records (bytecode length and offsets only, no bytecode interpretation); counts units, signals, slots and records (`docs/notes/event-script.md`). Playback remains stand-in. |
 | Event bytecode decode | `cargo run -- --event-decode <FILE.PCM>` | Read-only clean-room decode of one unit's event-script bytecode words with a stack-kind simulation; prints signal/slot headers and one indented step per instruction, or per-record errors (`docs/notes/event-decode.md`). Playback unchanged. |
 | Event script dry run | `cargo run -- --event-run <FILE.PCM>` | Read-only clean-room dry-run evaluation of armed event-script action records: prints timer/camera/animate/voice actions at virtual ticks (`docs/notes/event-vm.md`). Playback unchanged. |
+| Cutscene script camera | `cargo run -- --play --headless --bigfile <BIGFILE.DAT> --unit movie1 --cutscene ORC --ticks <N>` | Runs the unit's armed mode-5 camera script: prints the engine line, cutscene lines and the `script-camera mode=5 ...` eye/target line (`docs/notes/cutscene-script-camera.md`). |
 | Voice name table | `cargo run -- --voice-table <SR1_DLL> [--id <N>]` | Read-only runtime scan of the executable's longest pointer-to-name run; prints `entries`/`unique` counts, or one id's OGG stem (`docs/notes/voice-table.md`). |
 | Level check | `cargo run -- --level-check --bigfile <BIGFILE.DAT> [--set <cut\|demo\|archive>] [--experience <NAME>]` | Lists what keeps the cut levels from being playable: dead, one-way and missing links, no start, no floor under the start, missing models. 66 of the 89 cut units have no fault. It is the first tool of the level editor (`docs/level-editor.md`). |
 | **Level editor** | `cargo run --release -- --level-edit --bigfile <BIGFILE.DAT>` | Opens the level editor on the **Plus** experience. See [Level editor](#level-editor). |
