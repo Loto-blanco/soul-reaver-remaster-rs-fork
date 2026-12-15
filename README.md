@@ -77,6 +77,7 @@ your own install; nothing is bundled.
 | Event script census | `cargo run -- --event-census <AREA_DIR>` | Read-only walk of `AREA/<FAMILY>/BIN/*.PCM`: reads the `+0xDC` signal array, per-signal condition/action record tables and 8-byte records (bytecode length and offsets only, no bytecode interpretation); counts units, signals, slots and records (`docs/notes/event-script.md`). Playback remains stand-in. |
 | Event bytecode decode | `cargo run -- --event-decode <FILE.PCM>` | Read-only clean-room decode of one unit's event-script bytecode words with a stack-kind simulation; prints signal/slot headers and one indented step per instruction, or per-record errors (`docs/notes/event-decode.md`). Playback unchanged. |
 | Event script dry run | `cargo run -- --event-run <FILE.PCM>` | Read-only clean-room dry-run evaluation of armed event-script action records: prints timer/camera/animate/voice actions at virtual ticks (`docs/notes/event-vm.md`). Playback unchanged. |
+| Voice name table | `cargo run -- --voice-table <SR1_DLL> [--id <N>]` | Read-only runtime scan of the executable's longest pointer-to-name run; prints `entries`/`unique` counts, or one id's OGG stem (`docs/notes/voice-table.md`). |
 | Level check | `cargo run -- --level-check --bigfile <BIGFILE.DAT> [--set <cut\|demo\|archive>] [--experience <NAME>]` | Lists what keeps the cut levels from being playable: dead, one-way and missing links, no start, no floor under the start, missing models. 66 of the 89 cut units have no fault. It is the first tool of the level editor (`docs/level-editor.md`). |
 | **Level editor** | `cargo run --release -- --level-edit --bigfile <BIGFILE.DAT>` | Opens the level editor on the **Plus** experience. See [Level editor](#level-editor). |
 | Experiences | `cargo run -- --play --experience original --bigfile <BIGFILE.DAT> --textures <TEXTURES.BIG> --unit undrct25` | Plays a level with this project's changes, which are text files under `experiences/` applied in memory. `original` puts the cut levels back, with eight missing or broken starts and three lost links repaired. The game files are only read (`docs/level-editor.md` §5). |
@@ -86,7 +87,7 @@ your own install; nothing is bundled.
 offset zones draw their actors (`docs/notes/play-culling.md`). Current 60-tick
 digests: `under1` `ede39c540a10ee39`, `skinnr1` `37b012b75f371587`. |
 
-| Unified CLI | `cargo run -- --help` / `cargo run -- menu` / `cargo run -- texture list <BIG>` | `--help` lists the 49 capabilities in six groups (`texture` 4, `archive` 3, `mesh` 10, `audio` 2, `level` 25, `game` 5); grouped commands rewrite to the exact legacy argv; `menu` is a numbered terminal picker (`q` quits). |
+| Unified CLI | `cargo run -- --help` / `cargo run -- menu` / `cargo run -- texture list <BIG>` | `--help` lists the 50 capabilities in six groups (`texture` 4, `archive` 3, `mesh` 10, `audio` 3, `level` 25, `game` 5); grouped commands rewrite to the exact legacy argv; `menu` is a numbered terminal picker (`q` quits). |
 
 `<PATH>` accepts a `.PCM` file or a room directory. The level arms also accept
 `--bigfile <DAT> --entry <INDEX>` or `--bigfile <DAT> --group <PREFIX>`.
