@@ -118,6 +118,7 @@ mod sra;
 mod snd;
 mod textures;
 mod textures_object;
+mod voice_table;
 mod wav;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -278,6 +279,9 @@ fn dispatch(args: &[String]) -> ExitCode {
     if args.first().is_some_and(|a| a == "--event-run") {
         return run_event_run(&args[1..]);
     }
+    if args.first().is_some_and(|a| a == "--voice-table") {
+        return run_voice_table(&args[1..]);
+    }
     if args.first().is_some_and(|a| a == "--object-mesh") {
         return run_object_mesh(&args[1..]);
     }
@@ -331,6 +335,7 @@ fn dispatch(args: &[String]) -> ExitCode {
         eprintln!("   or: soul-reaver-remaster-rs --event-census <AREA_DIR>");
         eprintln!("   or: soul-reaver-remaster-rs --event-decode <FILE.PCM>");
         eprintln!("   or: soul-reaver-remaster-rs --event-run <FILE.PCM>");
+        eprintln!("   or: soul-reaver-remaster-rs --voice-table <SR1_DLL> [--id <N>]");
         eprintln!("`--textures ... --tlist` lists slot classes; `--tshow <entry>` shows");
         eprintln!("one slot's raw 256x256 A1R5G5B5 image.");
         eprintln!("Opens a window showing one .DDS texture file, or browses a");
@@ -4017,6 +4022,48 @@ fn run_event_run(args: &[String]) -> ExitCode {
         eprintln!("error: event run failed: failed={failed} records={records} actions={actions}");
         ExitCode::from(1)
     }
+}
+
+/// `--voice-table <SR1_DLL> [--id <N>]`: read-only runtime voice-name table resolver.
+fn run_voice_table(args: &[String]) -> ExitCode {
+    let usage = "usage: soul-reaver-remaster-rs --voice-table <SR1_DLL> [--id <N>]";
+    let Some(path) = args.first() else {
+        eprintln!("{usage}");
+        return ExitCode::from(1);
+    };
+    let id = match &args[1..] {
+        [] => None,
+        [flag, value] if flag == "--id" => match value.parse::<i64>() {
+            Ok(id) => Some(id),
+            Err(_) => {
+                eprintln!("{usage}");
+                return ExitCode::from(1);
+            }
+        },
+        _ => {
+            eprintln!("{usage}");
+            return ExitCode::from(1);
+        }
+    };
+    let table = match voice_table::VoiceTable::from_dll(Path::new(path)) {
+        Ok(table) => table,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(error.exit_code());
+        }
+    };
+    let unique: BTreeSet<&str> = table.names().iter().map(String::as_str).collect();
+    outln!("voice table: entries={} unique={}", table.len(), unique.len());
+    if let Some(id) = id {
+        match table.name(id) {
+            Some(name) => outln!("voice id {id} = {}", name.to_ascii_uppercase()),
+            None => {
+                eprintln!("error: voice id {id} is out of range (entries={})", table.len());
+                return ExitCode::from(1);
+            }
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 fn object_info_input<'a>(args: &'a [String], usage: &'static str) -> Result<(&'a str, usize, bool), object::ObjectError> {

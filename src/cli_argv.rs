@@ -266,6 +266,11 @@ mod tests {
                 &["audio", "wave", "bank.SND", "2", "--out", "out.wav"],
                 &["--audio", "bank.SND", "--wave", "2", "--out", "out.wav"],
             ),
+            (&["audio", "voice-table", "sr1.dll"], &["--voice-table", "sr1.dll"]),
+            (
+                &["audio", "voice-table", "sr1.dll", "--id", "284"],
+                &["--voice-table", "sr1.dll", "--id", "284"],
+            ),
             (&["level", "info", "LAIR1.PCM"], &["--level-info", "LAIR1.PCM"]),
             (&["level", "cine-census", "AREA"], &["--cine-census", "AREA"]),
             (&["level", "event-census", "AREA"], &["--event-census", "AREA"]),
