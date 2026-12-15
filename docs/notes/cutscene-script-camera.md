@@ -1,0 +1,48 @@
+# cutscene-script-camera - the mode-5 camera of an armed event script
+
+`--cutscene` reads the camera that a unit's armed event script sets up in
+camera mode 5 (`docs/notes/event-binding.md`). Headless mode prints one
+`script-camera` line; the windowed camera uses the same splines.
+
+## The mode-5 rule
+- `focus1` is the eye spline and `focus2` the look-at spline.
+- The frame clock starts at the `camera mode 5` action tick; frames advance at
+  two engine ticks per authored frame (`(tick - start) / 2`). Before the start
+  the frame is 0, and key advance clamps at the last key.
+- `restore` or a later camera mode other than 5 freezes the camera at that tick.
+- `eye = focus1.position_at(frame)`, `target = focus2.position_at(frame)`;
+  orientation follows eye to target. Positions stay in raw level coordinates.
+
+## Descriptor resolution
+A focus is a type-1 object descriptor: entry `+8` gives the instance id, which
+matches the placed record's `+0x14` dword (`level::authored_instance_id`), not
+`ObjectRecord::instance_id`. The matching slot must be a `world.campaths`
+placement whose `+0x38` block reads through `Campath` (position channel only).
+Any failure falls back, as does a unit with no armed mode-5 action.
+
+## Precedence
+A scene's measured shot list stays first (`train2`/`UND`,
+`docs/notes/cutscene-shots.md`), then an armed script camera, then the campath
+chain. In the shipped archive `train2` and `under1` both carry armed mode-5
+signals absent from the loose-area census table; `train2` keeps its shots,
+`under1` takes its script camera.
+
+## MOVIE1 check
+`cargo run -- --play --headless --bigfile <BIGFILE.DAT> --unit movie1 --cutscene ORC --ticks <N>`:
+
+```text
+tick 181  eye=5933,2201,5457 target=-99,355,-17
+tick 200  eye=5929,2198,5450 target=-99,355,-17
+tick 600  eye=4628,1392,3381 target=-99,355,-17
+tick 2000 eye=230,-678,325  target=-99,355,-17
+```
+
+Mode 5 starts at tick 180 and `restore` is at tick 1804; tick 181 is frame 0
+(the eye spline's first key) and tick 2000 holds the frozen restore value.
+Windowed playtest: add `--textures <TEXTURES.BIG>`, drop `--headless --ticks`.
+
+## Limits
+- Voice pacing is still the token dialogue timeline, not script timers.
+- The animate host is not played yet.
+- Only mode 5 is implemented; smooth, roll and tilt are ignored.
+- Armed means `control < 0`; the runtime trigger is not modelled.

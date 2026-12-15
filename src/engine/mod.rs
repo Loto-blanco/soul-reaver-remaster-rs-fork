@@ -61,6 +61,8 @@ pub mod render_backend;
 #[allow(dead_code)]
 pub mod scene;
 #[allow(dead_code)]
+pub mod script_camera;
+#[allow(dead_code)]
 pub mod shot;
 #[allow(dead_code)]
 pub mod spawn;

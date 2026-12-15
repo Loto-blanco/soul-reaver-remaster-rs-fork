@@ -37,6 +37,7 @@ use crate::engine::backend_wgpu::WgpuBackend;
 use crate::engine::class::RenderClass;
 use crate::engine::clock::ObjectTick;
 use crate::engine::cutscene::{self, Cutscene};
+use crate::engine::script_camera::ScriptCamera;
 use crate::engine::shot::ShotCamera;
 use crate::engine::voice::VoicePlayer;
 use crate::engine::frame::{FrameError, FrameState, PLAYER_NAME};
@@ -1334,6 +1335,7 @@ pub fn run(options: &PlayOptions) -> Result<(), RunError> {
             camera_path.as_ref(),
             cinematic.as_ref(),
             cutscene_timeline.as_ref(),
+            cutscene_camera.as_ref(),
         );
     }
 
@@ -1553,10 +1555,12 @@ impl CinematicCamera {
     }
 }
 
-/// The camera a `--cutscene` runs on: the measured shot list when the scene has
-/// one (`crate::engine::shot`), else the campath chain.
+/// The camera a `--cutscene` runs on: the unit's armed script camera when it
+/// has one, else the measured shot list (`crate::engine::shot`), else the
+/// campath chain.
 enum SceneCamera {
     Shots(ShotCamera),
+    Script(ScriptCamera),
     Chain(CinematicCamera),
 }
 
@@ -1565,16 +1569,19 @@ impl SceneCamera {
     fn eye(&self, tick: u64) -> [f32; 3] {
         match self {
             Self::Shots(shots) => shots.eye(tick),
+            Self::Script(script) => script.eye(tick),
             Self::Chain(chain) => chain.eye(tick),
         }
     }
 
     /// The point the camera looks at. A shot keeps its authored direction for
-    /// the whole window, including a still one; the chain looks at its next
-    /// sample and freezes the eye once the scene has ended.
+    /// the whole window, including a still one; the script camera reads its
+    /// look spline; the chain looks at its next sample and freezes the eye
+    /// once the scene has ended.
     fn target(&self, tick: u64, ended: bool) -> [f32; 3] {
         match self {
             Self::Shots(shots) => shots.target(tick),
+            Self::Script(script) => script.target(tick),
             Self::Chain(chain) => {
                 if ended {
                     chain.eye(tick)
@@ -1586,11 +1593,16 @@ impl SceneCamera {
     }
 }
 
-/// The camera of one cutscene: the scene's shot list when one is measured for
-/// the loaded unit and token, otherwise the campath chain of the unit.
+/// The camera of one cutscene: the scene's measured shot list when one
+/// exists, otherwise the unit's armed script camera when present, otherwise
+/// the campath chain of the unit.
 fn load_scene_camera(world: &World, bigfile: &Path, token: &str) -> Result<SceneCamera, RunError> {
     if let Some(shots) = ShotCamera::for_scene(&world.level.name, token) {
         return Ok(SceneCamera::Shots(shots));
+    }
+    match crate::engine::script_camera::load(world, bigfile).map_err(RunError::Cinematic)? {
+        Some(script) => return Ok(SceneCamera::Script(script)),
+        None => {}
     }
     Ok(SceneCamera::Chain(load_cinematic(world, bigfile)?))
 }
@@ -2376,6 +2388,7 @@ fn run_headless(
     camera_path: Option<&CampathCamera>,
     cinematic: Option<&CinematicCamera>,
     cutscene: Option<&Cutscene>,
+    cutscene_camera: Option<&SceneCamera>,
 ) -> Result<(), RunError> {
     let mut tracker = cutscene.map(CutsceneTracker::new);
     if let Some(tracker) = tracker.as_mut() {
@@ -2405,6 +2418,9 @@ fn run_headless(
     }
     if let Some(cinematic) = cinematic {
         outln!("{}", cinematic.line(frame.ticks()));
+    }
+    if let Some(SceneCamera::Script(script)) = cutscene_camera {
+        outln!("{}", script.line(frame.ticks()));
     }
     if let Some(mut tracker) = tracker {
         tracker.finish(report.ticks);
