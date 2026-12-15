@@ -1248,10 +1248,13 @@ pub fn run(options: &PlayOptions) -> Result<(), RunError> {
                 .parent()
                 .filter(|parent| !parent.as_os_str().is_empty())
                 .unwrap_or_else(|| Path::new("."));
-            Some(
-                Cutscene::load(root, token, &options.lang)
-                    .map_err(|error| RunError::Cutscene(error.to_string()))?,
-            )
+            let timeline = match crate::engine::script_voice::load(root, &world, &options.bigfile, token, &options.lang)
+                .map_err(|error| RunError::Cutscene(error.to_string()))?
+            {
+                Some(timeline) => timeline,
+                None => Cutscene::load(root, token, &options.lang).map_err(|error| RunError::Cutscene(error.to_string()))?,
+            };
+            Some(timeline)
         }
         None => None,
     };
@@ -1672,7 +1675,9 @@ impl<'a> CutsceneTracker<'a> {
     /// Record the active line at `tick`, printing when it changes.
     fn observe(&mut self, tick: u64) {
         let elapsed = cutscene::elapsed_ms(tick);
-        let index = self.timeline.line_index_at(elapsed);
+        let Some(index) = self.timeline.started_line_index_at(elapsed) else {
+            return;
+        };
         if self.last_index != Some(index) {
             self.last_index = Some(index);
             self.push(tick, elapsed);
@@ -1681,8 +1686,11 @@ impl<'a> CutsceneTracker<'a> {
 
     /// Print once at the run's final tick when no change landed there.
     fn finish(&mut self, tick: u64) {
-        if self.last_printed_tick != Some(tick) {
-            self.push(tick, cutscene::elapsed_ms(tick));
+        let elapsed = cutscene::elapsed_ms(tick);
+        if self.last_printed_tick != Some(tick)
+            && self.timeline.started_line_index_at(elapsed).is_some()
+        {
+            self.push(tick, elapsed);
         }
     }
 
@@ -1729,11 +1737,19 @@ impl CutsceneApp {
     /// reported once and playback continues silently.
     fn update(&mut self, tick: u64) {
         let elapsed = cutscene::elapsed_ms(tick);
-        let index = self.timeline.line_index_at(elapsed);
-        if self.last_index != Some(index) {
+        if let Some(index) = self.timeline.started_line_index_at(elapsed)
+            && self.last_index != Some(index)
+        {
             self.last_index = Some(index);
             if let Some(line) = self.timeline.lines.get(index) {
-                if let Some(error) = self.voice.play_line(&line.path) {
+                let end = self
+                    .timeline
+                    .line_start_ms(index)
+                    .unwrap_or(0)
+                    .saturating_add(line.duration_ms);
+                if elapsed < end
+                    && let Some(error) = self.voice.play_line(&line.path)
+                {
                     outln!("cutscene audio: {error}");
                 }
             }
