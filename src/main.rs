@@ -70,6 +70,7 @@ mod editor;
 mod engine;
 mod event_decode;
 mod event_script;
+mod event_vm;
 mod gallery;
 mod level;
 mod level_check;
@@ -274,6 +275,9 @@ fn dispatch(args: &[String]) -> ExitCode {
     if args.first().is_some_and(|a| a == "--event-decode") {
         return run_event_decode(&args[1..]);
     }
+    if args.first().is_some_and(|a| a == "--event-run") {
+        return run_event_run(&args[1..]);
+    }
     if args.first().is_some_and(|a| a == "--object-mesh") {
         return run_object_mesh(&args[1..]);
     }
@@ -326,6 +330,7 @@ fn dispatch(args: &[String]) -> ExitCode {
         eprintln!("   or: soul-reaver-remaster-rs --cine-census <AREA_DIR>");
         eprintln!("   or: soul-reaver-remaster-rs --event-census <AREA_DIR>");
         eprintln!("   or: soul-reaver-remaster-rs --event-decode <FILE.PCM>");
+        eprintln!("   or: soul-reaver-remaster-rs --event-run <FILE.PCM>");
         eprintln!("`--textures ... --tlist` lists slot classes; `--tshow <entry>` shows");
         eprintln!("one slot's raw 256x256 A1R5G5B5 image.");
         eprintln!("Opens a window showing one .DDS texture file, or browses a");
@@ -3940,6 +3945,76 @@ fn run_event_decode(args: &[String]) -> ExitCode {
         ExitCode::SUCCESS
     } else {
         eprintln!("error: event decode failed: failed={failed} decoded={decoded}");
+        ExitCode::from(1)
+    }
+}
+
+/// `--event-run <FILE.PCM>`: dry-run evaluator for armed event-script action records.
+fn run_event_run(args: &[String]) -> ExitCode {
+    if args.len() != 1 {
+        eprintln!("usage: soul-reaver-remaster-rs --event-run <FILE.PCM>");
+        return ExitCode::from(1);
+    }
+    let path = Path::new(&args[0]);
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            eprintln!("error: cannot read {}: {error}", file_label(path));
+            return ExitCode::from(1);
+        }
+    };
+    let header = match cinematic_header::parse(&bytes) {
+        Ok(header) => header,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(error.exit_code());
+        }
+    };
+    let data = &bytes[header.base..];
+    let script = match event_script::parse(data) {
+        Ok(script) => script,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(error.exit_code());
+        }
+    };
+    let stem = path.file_stem().map_or_else(|| "?".to_string(), |s| s.to_string_lossy().into_owned());
+    let armed = script.signals.iter().filter(|signal| signal.is_armed()).count();
+    outln!("event run: file={stem} signals={} armed={armed}", script.signals.len());
+    let (mut records, mut actions, mut ticks, mut failed) = (0usize, 0usize, 0u64, 0usize);
+    for (si, signal) in script.signals.iter().enumerate() {
+        if !signal.is_armed() {
+            continue;
+        }
+        for record in signal.actions.iter().flatten() {
+            records += 1;
+            outln!("signal={si} id={} ctrl={} record=0x{:X} words={}", signal.id, signal.control, record.record_offset, record.length_words);
+            match event_decode::decode(data, signal, record) {
+                Ok(steps) => match event_vm::run(signal.id, &steps) {
+                    Ok(run) => {
+                        for action in &run.actions {
+                            outln!("  tick={} {}", action.tick, event_vm::action_line(action));
+                        }
+                        actions += run.actions.len();
+                        ticks = ticks.max(run.ticks);
+                    }
+                    Err(error) => {
+                        failed += 1;
+                        outln!("  error: {error}");
+                    }
+                },
+                Err(error) => {
+                    failed += 1;
+                    outln!("  error: {error}");
+                }
+            }
+        }
+    }
+    outln!("run: records={records} actions={actions} ticks={ticks} failed={failed}");
+    if failed == 0 {
+        ExitCode::SUCCESS
+    } else {
+        eprintln!("error: event run failed: failed={failed} records={records} actions={actions}");
         ExitCode::from(1)
     }
 }
