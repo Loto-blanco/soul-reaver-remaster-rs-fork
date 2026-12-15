@@ -121,6 +121,8 @@ pub enum CutsceneError {
     ReadVoice { file: String, reason: String },
     /// A matching voice file is not a decodable Ogg Vorbis stream.
     NotOgg(String),
+    /// The unit's armed event script could not drive a voice timeline.
+    Script(String),
 }
 
 impl fmt::Display for CutsceneError {
@@ -153,6 +155,7 @@ impl fmt::Display for CutsceneError {
             Self::NotOgg(file) => {
                 write!(f, "voice file '{file}' is not an Ogg Vorbis stream")
             }
+            Self::Script(message) => write!(f, "script timeline: {message}"),
         }
     }
 }
@@ -182,7 +185,7 @@ pub fn tick_at_ms(ms: u64) -> u64 {
 ///
 /// A lower-case name, a suffix longer than two digits, or a name longer than
 /// eight letters belongs to neither family and is ignored.
-fn parse_voice_name(base: &str) -> Option<(&str, &str, u16)> {
+pub(crate) fn parse_voice_name(base: &str) -> Option<(&str, &str, u16)> {
     let digits = base.len() - base.trim_end_matches(|character: char| character.is_ascii_digit()).len();
     let (name, number) = base.split_at(base.len() - digits);
     if name.is_empty() || name.len() > 8 || !name.bytes().all(|byte| byte.is_ascii_uppercase()) {
@@ -248,6 +251,57 @@ pub fn ogg_duration_ms(data: &[u8]) -> Option<u64> {
 }
 
 impl Cutscene {
+    /// Build a timeline from its lines and their absolute start times.
+    ///
+    /// `starts` must match `lines` in length and be non-decreasing; otherwise
+    /// the pieces do not form a timeline and `None` is returned. `total_ms` is
+    /// the end of the last line, `start + duration_ms` at its maximum.
+    pub fn from_parts(
+        token: &str,
+        lang: &str,
+        lines: Vec<CutsceneLine>,
+        starts: Vec<u64>,
+    ) -> Option<Self> {
+        if starts.len() != lines.len() || starts.windows(2).any(|pair| pair[1] < pair[0]) {
+            return None;
+        }
+        let total_ms = lines
+            .iter()
+            .zip(&starts)
+            .map(|(line, start)| start.saturating_add(line.duration_ms))
+            .max()
+            .unwrap_or(0);
+        Some(Self {
+            token: token.to_string(),
+            lang: lang.to_string(),
+            lines,
+            starts,
+            total_ms,
+        })
+    }
+
+    /// The absolute start of line `index`, in milliseconds.
+    pub fn line_start_ms(&self, index: usize) -> Option<u64> {
+        self.starts.get(index).copied()
+    }
+
+    /// The last line whose start is at or before `elapsed_ms`, or `None` when
+    /// there are no lines or the scene has not reached its first line yet.
+    pub fn started_line_index_at(&self, elapsed_ms: u64) -> Option<usize> {
+        if elapsed_ms < *self.starts.first()? {
+            return None;
+        }
+        let mut index = 0usize;
+        for (candidate, start) in self.starts.iter().enumerate() {
+            if elapsed_ms >= *start {
+                index = candidate;
+            } else {
+                break;
+            }
+        }
+        Some(index)
+    }
+
     /// Build the timeline for `token` from `root`, the directory holding
     /// `BIGFILE.DAT`.
     ///
@@ -453,7 +507,7 @@ fn split_cue(line: &str) -> Option<(u64, &str)> {
 /// A file without markers becomes one cue at zero, so every line has text to
 /// show. A marker with no text is kept as an empty cue, which is how the files
 /// close a sentence before the next one starts.
-fn parse_cues(raw: &str) -> Vec<Cue> {
+pub(crate) fn parse_cues(raw: &str) -> Vec<Cue> {
     let mut cues: Vec<Cue> = Vec::new();
     let mut open: Option<Cue> = None;
     for line in raw.lines() {
