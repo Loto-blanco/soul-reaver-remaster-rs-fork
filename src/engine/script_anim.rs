@@ -1,0 +1,205 @@
+//! Cutscene host animation cues driven by the unit's armed event script.
+//!
+//! The script sets an animate host (a type-1 placed descriptor), clip index,
+//! end frame and play mode; the host is a placed object whose `.SRA` the
+//! windowed engine drives through `ActorAnimations::force_clip_by_name`. See
+//! `docs/notes/cutscene-script-animation.md`.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use crate::engine::cutscene::{ogg_duration_ms, parse_voice_name};
+use crate::engine::script_camera::descriptor_instance_id;
+use crate::engine::script_voice::voice_files;
+use crate::engine::world::World;
+use crate::event_decode::{self, Kind};
+use crate::event_script::{self, EventSignal};
+use crate::event_vm::{self, EventAction, ObjId, Value};
+use crate::level::{self, ObjectReport};
+use crate::voice_table::VoiceTable;
+
+/// How an animate cue plays its clip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnimMode { Once, Loop }
+
+/// One scheduled animate action: the engine tick it fires and the clip it plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AnimCue { pub tick: u64, pub clip: usize, pub mode: AnimMode, pub end_frame: i32 }
+
+impl AnimCue {
+    /// The exact headless diagnostic line for this cue.
+    pub fn line(&self, host: &str) -> String {
+        let mode = match self.mode { AnimMode::Once => "once", AnimMode::Loop => "loop" };
+        format!("script-anim host={host} tick={} clip={} mode={mode} end_frame={}", self.tick, self.clip, self.end_frame)
+    }
+}
+
+/// The armed script's animate schedule on its placed host object.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptAnim { pub host: String, pub cues: Vec<AnimCue> }
+
+struct Schedule { host_desc: Option<u16>, cues: Vec<AnimCue>, voices: Vec<i32> }
+
+/// Walk the VM actions on a 60 Hz clock: timers add `2 * n`, voices block for
+/// the ticks returned by `blocking`, and animate play attributes emit cues.
+fn schedule(actions: &[EventAction], mut blocking: impl FnMut(i32) -> Option<u64>) -> Option<Schedule> {
+    let (mut clock, mut host_desc, mut clip, mut end_frame) = (0u64, None, None, 0i32);
+    let (mut cues, mut voices) = (Vec::new(), Vec::new());
+    for action in actions {
+        match action.target.kind {
+            Kind::Game => match (action.attr, &action.value) {
+                (0x31, _) => if let Some(&delay) = action.inline.first() && delay >= 0 {
+                    clock = clock.saturating_add(2 * delay as u64);
+                },
+                (0x76, Some(Value::Number(id))) => {
+                    clock = clock.saturating_add(blocking(*id)?);
+                    voices.push(*id);
+                }
+                _ => {}
+            },
+            Kind::Animate => match (action.attr, &action.value) {
+                (0x65, Some(Value::Object(obj))) => if let ObjId::Desc(index) = obj.id { host_desc = Some(index); },
+                (0x1E, Some(Value::Number(index))) => clip = usize::try_from(*index).ok(),
+                (0x66, Some(Value::Number(frame))) => end_frame = *frame,
+                (0x29 | 0x2A | 0x6B, _) => if let Some(clip) = clip {
+                    let mode = if action.attr == 0x2A { AnimMode::Loop } else { AnimMode::Once };
+                    cues.push(AnimCue { tick: clock, clip, mode, end_frame });
+                },
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    Some(Schedule { host_desc, cues, voices })
+}
+
+/// The placed name of the descriptor's instance id, when one matches.
+fn host_name(data: &[u8], signal: &EventSignal, report: &ObjectReport, desc: u16) -> Option<String> {
+    let instance = descriptor_instance_id(data, signal, desc)?;
+    let slot = (0..report.objects.len())
+        .find(|&slot| level::authored_instance_id(data, report, slot) == Some(instance))?;
+    report.objects.get(slot).map(|object| object.name.clone())
+}
+
+/// Build the animate cue timeline of `world`'s armed script, or `Ok(None)`
+/// when there is no host, no cues or any part fails to resolve.
+pub fn load(root: &Path, world: &World, bigfile: &Path, token: &str, lang: &str) -> Result<Option<ScriptAnim>, String> {
+    let Ok(bytes) = world.level.source.bytes(bigfile) else { return Ok(None); };
+    let Ok(unit) = level::parse_pcm_bytes(&bytes) else { return Ok(None); };
+    let data = &bytes[unit.structure.data_base..];
+    let Ok(script) = event_script::parse(data) else { return Ok(None); };
+    let Some((signal, record)) = script.signals.iter().find_map(|signal| {
+        if !signal.is_armed() { return None; }
+        signal.actions.iter().flatten().next().map(|record| (signal, record))
+    }) else { return Ok(None); };
+    let Ok(steps) = event_decode::decode(data, signal, record) else { return Ok(None); };
+    let Ok(run) = event_vm::run(signal.id, &steps) else { return Ok(None); };
+    let mut voice_info = None;
+    let Some(schedule) = schedule(&run.actions, |id| -> Option<u64> {
+        if voice_info.is_none() {
+            let table = VoiceTable::from_dll(&root.join("sr1.dll")).ok()?;
+            let files = voice_files(&root.join("TRACKS").join(lang)).ok()?;
+            voice_info = Some((table, files));
+        }
+        let (table, files) = voice_info.as_ref()?;
+        let name = table.name(i64::from(id))?;
+        let path = files.get(&name.to_ascii_lowercase())?;
+        let bytes = std::fs::read(path).ok()?;
+        let duration_ms = ogg_duration_ms(&bytes)?;
+        Some((duration_ms.saturating_mul(60) + 999) / 1000)
+    }) else { return Ok(None); };
+    if !schedule.voices.is_empty() && !token.is_empty() {
+        let Some((table, _)) = voice_info.as_ref() else { return Ok(None); };
+        let mut scenes = BTreeSet::new();
+        for &id in &schedule.voices {
+            let Some(name) = table.name(i64::from(id)) else { continue; };
+            let upper = name.to_ascii_uppercase();
+            if let Some((_, scene, _)) = parse_voice_name(&upper) { scenes.insert(scene.to_ascii_uppercase()); }
+        }
+        if !scenes.contains(&token.to_ascii_uppercase()) { return Ok(None); }
+    }
+    if schedule.cues.is_empty() { return Ok(None); }
+    let Some(host_desc) = schedule.host_desc else { return Ok(None); };
+    let Ok((_, report, _, _, _)) = level::unit_world(&bytes) else { return Ok(None); };
+    let Some(host) = host_name(data, signal, &report, host_desc) else { return Ok(None); };
+    Ok(Some(ScriptAnim { host, cues: schedule.cues }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::event_vm::ObjRef;
+    use crate::level::ObjectRecord;
+
+    fn action(kind: Kind, attr: u16, inline: &[i16], value: Option<Value>) -> EventAction {
+        EventAction { tick: 0, target: ObjRef { kind, id: ObjId::None }, attr, inline: inline.to_vec(), value }
+    }
+
+    #[test]
+    fn cues_follow_timers_voices_and_play_attributes() {
+        let host = Value::Object(ObjRef { kind: Kind::Instance, id: ObjId::Desc(3) });
+        let number = |n| Some(Value::Number(n));
+        let actions = vec![
+            action(Kind::Game, 0x31, &[90], None),
+            action(Kind::Animate, 0x65, &[], Some(host)),
+            action(Kind::Animate, 0x1E, &[], number(2)),
+            action(Kind::Animate, 0x66, &[], number(12)),
+            action(Kind::Animate, 0x28, &[], number(0)),
+            action(Kind::Animate, 0x29, &[], None),
+            action(Kind::Game, 0x76, &[], number(284)),
+            action(Kind::Animate, 0x1E, &[], number(3)),
+            action(Kind::Animate, 0x29, &[], None),
+            action(Kind::Animate, 0x1E, &[], number(12)),
+            action(Kind::Animate, 0x2A, &[], None),
+            action(Kind::Animate, 0x1E, &[], number(0)),
+            action(Kind::Animate, 0x6B, &[], None),
+            action(Kind::Camera, 0x10, &[], number(5)),
+            action(Kind::Animate, 0x1E, &[], number(-1)),
+            action(Kind::Animate, 0x29, &[], None),
+        ];
+        let plan = schedule(&actions, |id| (id == 284).then_some(100)).expect("schedule");
+        assert_eq!(plan.host_desc, Some(3));
+        assert_eq!(plan.voices, vec![284]);
+        let once = AnimMode::Once;
+        assert_eq!(plan.cues, vec![
+            AnimCue { tick: 180, clip: 2, mode: once, end_frame: 12 },
+            AnimCue { tick: 280, clip: 3, mode: once, end_frame: 12 },
+            AnimCue { tick: 280, clip: 12, mode: AnimMode::Loop, end_frame: 12 },
+            AnimCue { tick: 280, clip: 0, mode: once, end_frame: 12 },
+        ]);
+        let voice = [action(Kind::Game, 0x76, &[], number(1))];
+        assert!(schedule(&voice, |_| None).is_none(), "an unresolved voice fails");
+    }
+
+    #[test]
+    fn a_cue_prints_the_exact_diagnostic_line() {
+        let cue = AnimCue { tick: 180, clip: 2, mode: AnimMode::Once, end_frame: 12 };
+        assert_eq!(cue.line("undhost"), "script-anim host=undhost tick=180 clip=2 mode=once end_frame=12");
+        let looped = AnimCue { mode: AnimMode::Loop, ..cue };
+        assert_eq!(looped.line("undhost"), "script-anim host=undhost tick=180 clip=2 mode=loop end_frame=12");
+    }
+
+    #[test]
+    fn the_host_descriptor_resolves_to_the_placed_object_name() {
+        let mut data = vec![0u8; 0x400];
+        let table = 0x20usize;
+        data[table..table + 4].copy_from_slice(&0x100u32.to_le_bytes());
+        data[0x100..0x102].copy_from_slice(&1i16.to_le_bytes());
+        data[0x108..0x10C].copy_from_slice(&65u32.to_le_bytes());
+        let array = 0x200usize;
+        data[array + 0x4C + 0x14..array + 0x4C + 0x18].copy_from_slice(&65u32.to_le_bytes());
+        let signal = EventSignal {
+            signal_offset: 0, control: -1, id: 0, current_stream: 1,
+            descriptor_table: table as u32, conditions: Vec::new(), actions: Vec::new(),
+        };
+        let report = ObjectReport {
+            room_offset: 0, count: 1, array_offset: array as u32,
+            objects: vec![
+                ObjectRecord { name: "other".to_string(), ..ObjectRecord::default() },
+                ObjectRecord { name: "undhost".to_string(), ..ObjectRecord::default() },
+            ],
+            unit_id: None,
+        };
+        assert_eq!(host_name(&data, &signal, &report, 0).as_deref(), Some("undhost"));
+        assert_eq!(host_name(&data, &signal, &report, 1), None);
+    }
+}

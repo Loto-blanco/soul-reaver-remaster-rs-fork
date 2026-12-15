@@ -10,7 +10,7 @@ use crate::event_script;
 use crate::event_vm::{self, Value};
 use crate::level;
 use crate::voice_table::VoiceTable;
-fn voice_files(voice_dir: &Path) -> Result<BTreeMap<String, PathBuf>, CutsceneError> {
+pub(crate) fn voice_files(voice_dir: &Path) -> Result<BTreeMap<String, PathBuf>, CutsceneError> {
     let entries = std::fs::read_dir(voice_dir).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound { CutsceneError::MissingVoiceDir(voice_dir.to_path_buf()) }
         else { CutsceneError::ReadVoiceDir { path: voice_dir.to_path_buf(), reason: error.to_string() } }
