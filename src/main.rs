@@ -68,6 +68,7 @@ mod launcher_cli;
 mod dds;
 mod editor;
 mod engine;
+mod event_arm;
 mod event_decode;
 mod event_script;
 mod event_vm;

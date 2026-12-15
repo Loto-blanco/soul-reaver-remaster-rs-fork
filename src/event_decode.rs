@@ -6,8 +6,8 @@ use crate::event_script::{EventRecord, EventScript, EventSignal};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code)]
-pub enum Kind { Instance, Game, Ins1, Intro, Raw, Number, Vec3, ShortPtr, U32Ptr, CharPtr, Rot3d, Spline, Special, Signal, SubList, Animate, AnimateTexture, SavedEvent, List, TGroup, Camera, VmObject, Sound }
-const KIND_NAMES: [&str; 23] = ["Instance", "Game", "Ins1", "Intro", "Raw", "Number", "Vec3", "ShortPtr", "U32Ptr", "CharPtr", "Rot3d", "Spline", "Special", "Signal", "SubList", "Animate", "AnimateTexture", "SavedEvent", "List", "TGroup", "Camera", "VmObject", "Sound"];
+pub enum Kind { Instance, Game, Ins1, Intro, Raw, Number, Vec3, ShortPtr, U32Ptr, CharPtr, Rot3d, Spline, Event, Signal, SubList, Animate, AnimateTexture, SavedEvent, List, TGroup, Camera, VmObject, Sound }
+const KIND_NAMES: [&str; 23] = ["Instance", "Game", "Ins1", "Intro", "Raw", "Number", "Vec3", "ShortPtr", "U32Ptr", "CharPtr", "Rot3d", "Spline", "Event", "Signal", "SubList", "Animate", "AnimateTexture", "SavedEvent", "List", "TGroup", "Camera", "VmObject", "Sound"];
 impl Kind { pub fn as_str(self) -> &'static str { KIND_NAMES[self as usize] } }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,7 +23,7 @@ pub enum EventDecodeError {
     BytecodeOutOfRange(u32), TruncatedInline { word: usize, opcode: u16, needed: usize },
     StackUnderflow { word: usize, opcode: u16, needed: usize, have: usize }, DescriptorTableOutOfRange(u32),
     DescriptorEntryOutOfRange { index: u16, offset: u32 }, DescriptorEntryZero(u16),
-    DescriptorTruncated { index: u16, offset: u32 }, UnknownDescriptorType { index: u16, value: i16 },
+    UnknownDescriptorType { index: u16, value: i16 },
     UnknownOpcode { word: usize, opcode: u16 }, MissingEnd,
 }
 
@@ -36,7 +36,6 @@ impl fmt::Display for EventDecodeError {
             Self::DescriptorTableOutOfRange(o) => write!(f, "descriptor table offset 0x{o:X} is zero or out of range"),
             Self::DescriptorEntryOutOfRange { index, offset } => write!(f, "descriptor entry {index} at 0x{offset:X} is out of range"),
             Self::DescriptorEntryZero(index) => write!(f, "descriptor entry {index} is zero"),
-            Self::DescriptorTruncated { index, offset } => write!(f, "descriptor {index} at 0x{offset:X} is truncated"),
             Self::UnknownDescriptorType { index, value } => write!(f, "descriptor {index} has unknown type {value}"),
             Self::UnknownOpcode { word, opcode } => write!(f, "unknown opcode 0x{opcode:04X} at word {word}"),
             Self::MissingEnd => f.write_str("bytecode ends without an END word"),
@@ -62,10 +61,9 @@ fn descriptor_kind(data: &[u8], signal: &EventSignal, index: u16) -> Result<Kind
     match ty {
         1 => Ok(Kind::Instance), 2 => Ok(Kind::SubList), 4 => Ok(Kind::TGroup), 5 => Ok(Kind::Ins1),
         6 => Ok(Kind::Signal), 7 => Ok(Kind::VmObject),
-        3 => {
-            let extra = at.checked_add(8).and_then(|p| u32_at(data, p)).ok_or(EventDecodeError::DescriptorTruncated { index, offset: entry })?;
-            Ok(if extra != 0 { Kind::Special } else { Kind::SavedEvent })
-        }
+        // Type 3 is an Event (event-signal) reference: control value i16 at
+        // +2, area id u32 at +4; attr 0x1A arms the signal, attr 3 its vars.
+        3 => Ok(Kind::Event),
         value => Err(EventDecodeError::UnknownDescriptorType { index, value }),
     }
 }
@@ -73,7 +71,7 @@ fn descriptor_kind(data: &[u8], signal: &EventSignal, index: u16) -> Result<Kind
 fn attr_cc(kind: Kind, attr: u16) -> usize {
     match (kind, attr) {
         (Kind::Instance, 0x7E) | (Kind::Game, 0x31) | (Kind::Camera, 0x69)
-        | (Kind::Special | Kind::SavedEvent, 3) | (Kind::TGroup, 0x2D | 0x2F) => 1,
+        | (Kind::Event | Kind::SavedEvent, 3) | (Kind::TGroup, 0x2D | 0x2F) => 1,
         (Kind::Game, 0x4A | 0x5A) | (Kind::Spline, 0x1F) | (Kind::Camera, 0x5D) | (Kind::TGroup, 0x2C | 0x2E) => 2,
         (Kind::Game, 0xA2) => 4,
         _ => 0,
@@ -93,7 +91,7 @@ pub(crate) fn attr_result(kind: Kind, attr: u16) -> Option<Kind> {
             0x7E => Some(Kind::Sound), 5 => Some(Kind::Vec3), 9 => Some(Kind::Rot3d),
             _ if numeric_instance => Some(Kind::Number), _ => Some(Kind::Instance),
         },
-        Kind::Special | Kind::SavedEvent if attr == 3 => Some(Kind::ShortPtr),
+        Kind::Event | Kind::SavedEvent if attr == 3 => Some(Kind::ShortPtr),
         _ => Some(kind),
     }
 }
@@ -247,13 +245,11 @@ mod tests {
         assert_eq!(steps[2].op, StepOp::Attr { target: Kind::Camera, attr: 0x5D, inline: vec![2,3] });
         let steps = run(&[], &[0x1C, 2,0x76, 2,0x7E, 7]).expect("game to number");
         assert_eq!(steps[2].op, StepOp::Attr { target: Kind::Number, attr: 0x7E, inline: vec![] });
-        let steps = run(&[3], &[1,0, 2,3,9, 2,0x99, 7]).expect("saved event attr");
-        assert_eq!(steps[1].op, StepOp::Attr { target: Kind::SavedEvent, attr: 3, inline: vec![9] });
+        let steps = run(&[3], &[1,0, 2,3,9, 2,0x99, 7]).expect("event var attr");
+        assert_eq!(steps[1].op, StepOp::Attr { target: Kind::Event, attr: 3, inline: vec![9] });
         assert_eq!(steps[2].op, StepOp::Attr { target: Kind::ShortPtr, attr: 0x99, inline: vec![] });
-        let mut data = base(&[3]); put_u32(&mut data, DESC_BASE + 8, 1);
-        let steps = run_data(data, &[1,0, 2,3,9, 2,0x99, 7]).expect("special attr");
-        assert_eq!(steps[1].op, StepOp::Attr { target: Kind::Special, attr: 3, inline: vec![9] });
-        assert_eq!(steps[2].op, StepOp::Attr { target: Kind::ShortPtr, attr: 0x99, inline: vec![] });
+        let steps = run(&[3], &[1,0, 2,0x1A, 5, 7]).expect("event arm attr");
+        assert_eq!(steps[1].op, StepOp::Attr { target: Kind::Event, attr: 0x1A, inline: vec![] });
     }
 
     #[test]
@@ -262,7 +258,7 @@ mod tests {
         for i in 0..types.len() as i16 { words.push(1); words.push(i); } words.push(7);
         let steps = run(&types, &words).expect("typed descriptors");
         let kinds: Vec<Kind> = steps[..types.len()].iter().map(|s| match s.op { StepOp::PushObj { kind, .. } => kind, _ => panic!("pushobj") }).collect();
-        assert_eq!(kinds, vec![Kind::Instance, Kind::SubList, Kind::SavedEvent, Kind::TGroup, Kind::Ins1, Kind::Signal, Kind::VmObject]);
+        assert_eq!(kinds, vec![Kind::Instance, Kind::SubList, Kind::Event, Kind::TGroup, Kind::Ins1, Kind::Signal, Kind::VmObject]);
         let unknown = run(&[], &[0x33, 7]).unwrap_err();
         assert_eq!(unknown, EventDecodeError::UnknownOpcode { word: 0, opcode: 0x33 });
         assert!(unknown.to_string().contains("0x0033") && unknown.to_string().contains("word 0"));
