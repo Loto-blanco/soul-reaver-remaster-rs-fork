@@ -3,6 +3,12 @@
 Goal: an in-game cutscene plays like the original in three parts: the camera
 path, the character animation, and the voice lines, all on the same clock.
 
+> Update: the trigger and the scene-to-signal binding were resolved afterwards.
+> In-game cutscenes are armed event signals in area units, the camera is camera
+> mode 5 over two focus splines, and voices follow the script's voice ids. See
+> `event-binding.md`, `event-script.md`, `event-decode.md` and `event-vm.md`.
+> The slices below stay the delivery order; the playback wiring is still pending.
+
 ## Verdict
 
 A 1:1 cutscene is **not reachable in one change**. Today we play the voice lines
