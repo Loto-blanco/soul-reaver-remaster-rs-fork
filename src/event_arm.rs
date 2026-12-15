@@ -32,17 +32,36 @@ fn event_control_value(data: &[u8], signal: &EventSignal, index: u16) -> Option<
     Some(i16::from_le_bytes(word))
 }
 
-/// The signal and first action record the unit's script starts: the armed
-/// signal a positive-control monitor arms through an Event object (descriptor
-/// type 3) and attribute `0x1A`, or otherwise the first armed signal with an
-/// action record.
-pub fn armed_action<'a>(data: &[u8], script: &'a EventScript) -> Option<(&'a EventSignal, &'a EventRecord)> {
+/// Whether `name` is a movie unit (`movie` + digits, e.g. `MOVIE1`), which the
+/// remaster movie loader auto-arms for signals with `control == -1`.
+fn is_movie_unit(name: &str) -> bool {
+    name.len() > 5
+        && name.is_char_boundary(5)
+        && name[..5].eq_ignore_ascii_case("movie")
+        && name[5..].bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// The signal and first action record the unit's script starts. For a movie
+/// unit (`movie<digits>`) the remaster movie loader arms every `control == -1`
+/// signal on load, so the first such signal wins. Otherwise the armed signal
+/// a positive-control monitor arms through an Event object (descriptor type 3)
+/// and attribute `0x1A` wins, or the first armed signal with an action record.
+pub fn armed_action<'a>(data: &[u8], script: &'a EventScript, unit_name: &str) -> Option<(&'a EventSignal, &'a EventRecord)> {
     let armed = |signal: &'a EventSignal| -> Option<(&'a EventSignal, &'a EventRecord)> {
         if !signal.is_armed() {
             return None;
         }
         signal.actions.iter().flatten().next().map(|record| (signal, record))
     };
+    if is_movie_unit(unit_name)
+        && let Some(found) = script
+            .signals
+            .iter()
+            .filter(|signal| signal.control == -1)
+            .find_map(armed)
+    {
+        return Some(found);
+    }
     for monitor in script.signals.iter().filter(|signal| signal.control > 0) {
         let Some(record) = monitor.actions.iter().flatten().next() else { continue; };
         let Ok(steps) = event_decode::decode(data, monitor, record) else { continue; };
@@ -124,21 +143,37 @@ mod tests {
     fn a_monitor_event_arm_selects_its_target_signal() {
         let data = unit(-2);
         let script = script(-2);
-        let (picked, record) = armed_action(&data, &script).expect("armed action");
+        let (picked, record) = armed_action(&data, &script, "train2").expect("armed action");
         assert_eq!((picked.control, picked.id, record.bytecode_offset), (-2, 6, 0x200));
+    }
+
+    #[test]
+    fn a_movie_unit_prefers_the_control_minus_one_signal() {
+        let data = unit(-2);
+        let movie = EventScript {
+            signals: vec![
+                signal(-2, 6, 0, record(0x200, 1)),
+                signal(1, 2, 0x20, record(0x210, 6)),
+                signal(-1, 7, 0, record(0x200, 1)),
+            ],
+        };
+        let (picked, _) = armed_action(&data, &movie, "MOVIE2").expect("movie unit");
+        assert_eq!((picked.control, picked.id), (-1, 7));
+        let (picked, _) = armed_action(&data, &movie, "train2").expect("non movie unit");
+        assert_eq!((picked.control, picked.id), (-2, 6));
     }
 
     #[test]
     fn unresolved_or_missing_monitor_falls_back_to_the_first_armed_signal() {
         let data = unit(99);
         let monitor = script(99);
-        let (picked, _) = armed_action(&data, &monitor).expect("fallback");
+        let (picked, _) = armed_action(&data, &monitor, "train2").expect("fallback");
         assert_eq!((picked.control, picked.id), (-1, 5));
         let mut only_armed = script(-1);
         only_armed.signals.retain(|signal| signal.control < 0);
         let data = unit(-1);
-        let (picked, _) = armed_action(&data, &only_armed).expect("first armed");
+        let (picked, _) = armed_action(&data, &only_armed, "train2").expect("first armed");
         assert_eq!(picked.id, 5);
-        assert!(armed_action(&data, &EventScript { signals: Vec::new() }).is_none());
+        assert!(armed_action(&data, &EventScript { signals: Vec::new() }, "train2").is_none());
     }
 }

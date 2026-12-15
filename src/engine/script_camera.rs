@@ -65,7 +65,7 @@ pub fn load(world: &World, bigfile: &Path) -> Result<Option<ScriptCamera>, Strin
         Ok(script) => script,
         Err(_) => return Ok(None),
     };
-    let Some((signal, record)) = crate::event_arm::armed_action(data, &script) else {
+    let Some((signal, record)) = crate::event_arm::armed_action(data, &script, &world.level.name) else {
         return Ok(None);
     };
     let Ok(steps) = event_decode::decode(data, signal, record) else {
