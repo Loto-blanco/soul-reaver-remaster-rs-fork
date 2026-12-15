@@ -1355,8 +1355,13 @@ impl ActorAnimations {
             // two classes whose tick hook is the actor path. The carrier is the
             // data key; the class keeps the player (whose block is attached
             // after load) in the set even when its model profile is absent.
+            // A placed object that has its own `.SRA` in the directory is an
+            // actor too: cutscene speakers such as `undhost` are plain placed
+            // objects with an animation file, and they perform with the rest.
+            let directory_has = directory.resolve(&object.name).is_some();
             let is_actor = object.actor.is_some()
-                || matches!(object.class, RenderClass::Raziel | RenderClass::Monster);
+                || matches!(object.class, RenderClass::Raziel | RenderClass::Monster)
+                || directory_has;
             if !is_actor {
                 continue;
             }
@@ -1389,6 +1394,11 @@ impl ActorAnimations {
                 continue;
             };
             let mut labels = store.for_sra(file_name);
+            // An actor whose labels were never measured still has an animation:
+            // its first clip plays as the idle instead of leaving it in rest.
+            if labels.idle.is_none() {
+                labels.idle = Some(0);
+            }
             // A monster's idle and walk come from its own animation tables, the
             // data the original's idle and wander states play; they replace any
             // stored visual guess (`docs/notes/monster-animation.md`).
