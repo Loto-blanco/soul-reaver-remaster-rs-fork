@@ -65,12 +65,7 @@ pub fn load(world: &World, bigfile: &Path) -> Result<Option<ScriptCamera>, Strin
         Ok(script) => script,
         Err(_) => return Ok(None),
     };
-    let Some((signal, record)) = script.signals.iter().find_map(|signal| {
-        if !signal.is_armed() {
-            return None;
-        }
-        signal.actions.iter().flatten().next().map(|record| (signal, record))
-    }) else {
+    let Some((signal, record)) = crate::event_arm::armed_action(data, &script) else {
         return Ok(None);
     };
     let Ok(steps) = event_decode::decode(data, signal, record) else {

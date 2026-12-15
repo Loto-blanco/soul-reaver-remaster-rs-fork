@@ -90,10 +90,7 @@ pub fn load(root: &Path, world: &World, bigfile: &Path, token: &str, lang: &str)
     let Ok(unit) = level::parse_pcm_bytes(&bytes) else { return Ok(None); };
     let data = &bytes[unit.structure.data_base..];
     let Ok(script) = event_script::parse(data) else { return Ok(None); };
-    let Some((signal, record)) = script.signals.iter().find_map(|signal| {
-        if !signal.is_armed() { return None; }
-        signal.actions.iter().flatten().next().map(|record| (signal, record))
-    }) else { return Ok(None); };
+    let Some((signal, record)) = crate::event_arm::armed_action(data, &script) else { return Ok(None); };
     let Ok(steps) = event_decode::decode(data, signal, record) else { return Ok(None); };
     let Ok(run) = event_vm::run(signal.id, &steps) else { return Ok(None); };
     let mut voice_info = None;

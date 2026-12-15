@@ -38,6 +38,34 @@ owned install are the cutscenes (all have one slot):
 `MOVIE1..6` are dedicated cutscene units (`AREA/MOVIE/BIN/MOVIEx.PCM`); the
 per-area units carry a no-voice camera/animate scene of their own.
 
+## How an armed signal starts
+
+An armed signal (`control < 0`) is not started at unit load: its `current
+stream` byte stays 0 (idle) until it becomes 1. A positive-control (monitor)
+signal does that from its own script. Event descriptor type 3 is an **Event**
+reference `{ type i16; control value i16 at +2; area id u32 at +4; signal
+pointer at +8 }`; at load the pointer is resolved by area id and the target
+signal's first `i16` (`control`). On that Event object:
+
+- attribute `0x1A` (executed by the `attr` opcode) arms the target:
+  `if signal.current_stream == 0 { current_stream = 1 }`; a following `=` or
+  `apply` does nothing;
+- attribute `3` with one inline index gives a pointer to the target's five
+  saved `i16` variables at signal `+6 .. +0xF`.
+
+`MOVIE1` example: `sig1` (`control +1`, id 2) is the monitor. Its condition is
+`game attr 0x1B == 144` and `Event(area, control value 1).var[0] == 0`; its
+action arms `sig0` (descriptor type 3, control value -1) with attr `0x1A`,
+then sets `sig1.var[0] = 1` as a one-shot gate. `sig0` runs on the next tick;
+when its slot count wraps, `current stream` returns to 0. `MOVIE1`'s closing
+statements write `sig1.var[0] = 0`, re-opening the gate.
+
+The port therefore picks the signal the monitor arms (the Event attr `0x1A`
+target; the first armed signal only as a fallback, `src/event_arm.rs`) and
+`--cutscene <TOKEN>` starts it explicitly instead of modelling the game-state
+gate (`game attr 0x1B`, whose flags word is still UNKNOWN). The monitor script
+itself is not run.
+
 ## Scene tokens are voice-asset abbreviations
 
 Scene tokens (`ORC`, `PIL`, `UND`, `TMB`, `MOR`, ...) are not unit names: no
@@ -46,9 +74,9 @@ asset names (`RAZ`/`ELD`/`KAN`/`MCL` + scene + line number). A token therefore
 maps to the set of armed signals whose scripts request those voice ids; `ORC`
 spans `MOVIE1` sig0 and `MOVIE2`/`MOVIE3`/`MOVIE4`/`MOVIE5`/`MOVIE6` armed
 signals. The `UND` voice assets are not requested by any shipped cutscene
-script. The exact code that flips a signal to armed (`control < 0`, `current
-stream = 1`) is still UNKNOWN; the script itself decides the whole shot order
-through timers and voice waits.
+script. The script itself decides the whole shot order through timers and
+voice waits; how an armed signal gets started is in "How an armed signal
+starts" below.
 
 ## Voice id -> OGG
 
@@ -148,9 +176,10 @@ engine slice has to execute with the camera and voice pieces above.
 
 ## Unknown
 
-- The writer that sets the armed signal's `current stream` from 0 to 1 was
-  not found: an exhaustive scan shows only the event processor itself writes
-  that byte. The port therefore starts the unit's negative-control signal
-  explicitly (the stored `control < 0` marks the armed signal to run).
-- Exact start-frame scaling in G2 packed playback and the game attribute
-  `0x1B` value (`== 144`) in the companion condition of `MOVIE1` signal 1.
+- The producer and exact meaning of the game-state flags word read by
+  `game attr 0x1B` (value 144 in the `MOVIE1` monitor condition) and by the
+  `0x4A`/`0x86` attributes; `--cutscene <TOKEN>` starts the signal explicitly
+  instead of waiting for that gate.
+- Exact start-frame scaling in G2 packed playback.
+- Whether the remaster executable keeps the identical Event-attr arming code
+  (assumed; the original is the specification).
