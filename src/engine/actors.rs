@@ -1523,6 +1523,19 @@ impl ActorAnimations {
         }
     }
 
+    /// Force `clip` on every resolved actor whose placed name matches `name`
+    /// (case-insensitive). Returns true when at least one actor matched.
+    pub fn force_clip_by_name(&mut self, name: &str, tick: u64, clip: Option<StateClip>) -> bool {
+        let mut matched = false;
+        for actor in &mut self.resolved {
+            if actor.name().eq_ignore_ascii_case(name) {
+                matched = true;
+                actor.force_clip(tick, clip);
+            }
+        }
+        matched
+    }
+
     /// Pass the clip of the player's state on to the actor that draws him.
     pub fn follow_player(&mut self, player: Option<LiveId>, tick: u64, clip: Option<StateClip>) {
         let actor = self.resolved.iter_mut().find(|actor| Some(actor.id) == player);
@@ -2523,6 +2536,35 @@ mod tests {
         assert_eq!(actor.forced, None, "a clip outside the file is ignored");
         actor.poses(10, fps, loop_);
         assert_eq!(actor.playing.map(|(clip, _)| clip), Some(55), "back on the map");
+    }
+
+    #[test]
+    fn a_forced_clip_can_target_an_actor_by_placed_name() {
+        let actor = |name: &str, index: u32| {
+            ActorAnimation::new(
+                LiveId { index, generation: 0 },
+                name.to_string(),
+                format!("{}.SRA", name.to_ascii_uppercase()),
+                multi_clip_animation(&[(2, 100); 4]),
+                ClipLabels::NONE,
+            )
+        };
+        let mut actors = super::ActorAnimations {
+            resolved: vec![actor("undhost", 0), actor("other", 1)],
+            unresolved: Vec::new(),
+        };
+        let clip = super::StateClip {
+            clip: 2,
+            interp_frames: 0,
+            mode: crate::sra::PlaybackLoop::Once,
+            leave_frames: 0,
+            serial: 1,
+            torso: false,
+        };
+        assert!(actors.force_clip_by_name("UNDHOST", 5, Some(clip)));
+        assert_eq!(actors.resolved()[0].forced, Some((clip, 5)));
+        assert_eq!(actors.resolved()[1].forced, None);
+        assert!(!actors.force_clip_by_name("missing", 5, Some(clip)));
     }
 
     #[test]

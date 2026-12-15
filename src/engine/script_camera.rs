@@ -37,7 +37,7 @@ fn i16_at(data: &[u8], at: usize) -> Option<i16> {
 
 /// The instance id of a type-1 descriptor: table entry, type word must be 1,
 /// and the id is the `u32` at entry `+8`. Every access is bounds-checked.
-fn descriptor_instance_id(data: &[u8], signal: &EventSignal, desc_index: u16) -> Option<u32> {
+pub(crate) fn descriptor_instance_id(data: &[u8], signal: &EventSignal, desc_index: u16) -> Option<u32> {
     let table = signal.descriptor_table as usize;
     if table == 0 {
         return None;

@@ -62,6 +62,9 @@ pub mod render_backend;
 pub mod scene;
 #[allow(dead_code)]
 pub mod script_camera;
+/// The host animation cues of the unit's armed script.
+#[allow(dead_code)]
+pub mod script_anim;
 /// The unit's armed script voices behind the `--cutscene` timeline.
 #[allow(dead_code)]
 pub mod script_voice;

@@ -31,12 +31,13 @@ use crate::engine::region::Region;
 use crate::engine::actor::ActorProfile;
 use crate::engine::monster::MonsterSetup;
 use crate::monster_data::MonsterAttributes;
-use crate::engine::actors::{ActorSources, ActorAnimations, LabelStore};
+use crate::engine::actors::{ActorSources, ActorAnimations, LabelStore, StateClip};
 use crate::engine::assets::{AssetRequest, AssetStore, ImmediateSource};
 use crate::engine::backend_wgpu::WgpuBackend;
 use crate::engine::class::RenderClass;
 use crate::engine::clock::ObjectTick;
 use crate::engine::cutscene::{self, Cutscene};
+use crate::engine::script_anim::{AnimMode, ScriptAnim};
 use crate::engine::script_camera::ScriptCamera;
 use crate::engine::shot::ShotCamera;
 use crate::engine::voice::VoicePlayer;
@@ -1241,13 +1242,13 @@ pub fn run(options: &PlayOptions) -> Result<(), RunError> {
     };
     // The cutscene's dialogue is read from the install beside the archive; its
     // camera is exactly the `--cinematic` chain of the same loaded unit.
+    let root = options
+        .bigfile
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     let cutscene_timeline = match &options.cutscene {
         Some(token) => {
-            let root = options
-                .bigfile
-                .parent()
-                .filter(|parent| !parent.as_os_str().is_empty())
-                .unwrap_or_else(|| Path::new("."));
             let timeline = match crate::engine::script_voice::load(root, &world, &options.bigfile, token, &options.lang)
                 .map_err(|error| RunError::Cutscene(error.to_string()))?
             {
@@ -1260,6 +1261,12 @@ pub fn run(options: &PlayOptions) -> Result<(), RunError> {
     };
     let cutscene_camera = match &cutscene_timeline {
         Some(timeline) => Some(load_scene_camera(&world, &options.bigfile, &timeline.token)?),
+        None => None,
+    };
+    let script_anim = match &options.cutscene {
+        Some(token) => crate::engine::script_anim::load(root, &world, &options.bigfile, token, &options.lang)
+            .ok()
+            .flatten(),
         None => None,
     };
     let textures = if windowless {
@@ -1339,6 +1346,7 @@ pub fn run(options: &PlayOptions) -> Result<(), RunError> {
             cinematic.as_ref(),
             cutscene_timeline.as_ref(),
             cutscene_camera.as_ref(),
+            script_anim.as_ref(),
         );
     }
 
@@ -1353,6 +1361,7 @@ pub fn run(options: &PlayOptions) -> Result<(), RunError> {
         cinematic,
         cutscene_timeline,
         cutscene_camera,
+        script_anim,
     )
 }
 
@@ -2405,6 +2414,7 @@ fn run_headless(
     cinematic: Option<&CinematicCamera>,
     cutscene: Option<&Cutscene>,
     cutscene_camera: Option<&SceneCamera>,
+    script_anim: Option<&ScriptAnim>,
 ) -> Result<(), RunError> {
     let mut tracker = cutscene.map(CutsceneTracker::new);
     if let Some(tracker) = tracker.as_mut() {
@@ -2437,6 +2447,11 @@ fn run_headless(
     }
     if let Some(SceneCamera::Script(script)) = cutscene_camera {
         outln!("{}", script.line(frame.ticks()));
+    }
+    if let Some(anim) = script_anim {
+        for cue in &anim.cues {
+            outln!("{}", cue.line(&anim.host));
+        }
     }
     if let Some(mut tracker) = tracker {
         tracker.finish(report.ticks);
@@ -2717,6 +2732,7 @@ fn run_windowed(
     cinematic: Option<CinematicCamera>,
     cutscene_timeline: Option<Cutscene>,
     cutscene_camera: Option<SceneCamera>,
+    script_anim: Option<ScriptAnim>,
 ) -> Result<(), RunError> {
     boot_before_window(frame, &options.bigfile, |frame| {
         open_window(
@@ -2730,6 +2746,7 @@ fn run_windowed(
             cinematic,
             cutscene_timeline,
             cutscene_camera,
+            script_anim,
         )
     })
 }
@@ -2762,6 +2779,7 @@ fn open_window(
     cinematic: Option<CinematicCamera>,
     cutscene_timeline: Option<Cutscene>,
     cutscene_camera: Option<SceneCamera>,
+    script_anim: Option<ScriptAnim>,
 ) -> Result<(), RunError> {
     let mode = options.camera;
     let unit = options.unit.as_str();
@@ -2858,6 +2876,8 @@ fn open_window(
         cam_path: camera_path,
         cinematic,
         cutscene,
+        script_anim,
+        script_anim_cursor: 0,
     };
     event_loop
         .run_app(&mut app)
@@ -3571,6 +3591,10 @@ struct PlayApp {
     /// `--cutscene`: the dialogue clock, the same cinematic chain and the
     /// windowed voice channel.
     cutscene: Option<CutsceneApp>,
+    /// The armed script's host animation cues; presentation only.
+    script_anim: Option<ScriptAnim>,
+    /// The next cue of `script_anim` still to apply.
+    script_anim_cursor: usize,
 }
 
 impl PlayApp {
@@ -4281,6 +4305,30 @@ impl ApplicationHandler for PlayApp {
         if let Some(cutscene) = self.cutscene.as_mut() {
             let tick = self.frame.ticks();
             cutscene.update(tick);
+        }
+        if let Some(anim) = &self.script_anim {
+            let tick = self.frame.ticks();
+            while let Some(cue) = anim.cues.get(self.script_anim_cursor) {
+                if cue.tick > tick {
+                    break;
+                }
+                let clip = StateClip {
+                    clip: cue.clip,
+                    interp_frames: 0,
+                    mode: if cue.mode == AnimMode::Loop {
+                        PlaybackLoop::Loop
+                    } else {
+                        PlaybackLoop::Once
+                    },
+                    leave_frames: 0,
+                    serial: self.script_anim_cursor as u64 + 1,
+                    torso: false,
+                };
+                if !self.actors.force_clip_by_name(&anim.host, tick, Some(clip)) {
+                    break;
+                }
+                self.script_anim_cursor += 1;
+            }
         }
         print_interaction_lines(&mut self.frame);
         if let Some(door) = self.frame.take_crossing()
