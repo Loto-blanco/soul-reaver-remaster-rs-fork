@@ -268,6 +268,7 @@ mod tests {
             ),
             (&["level", "info", "LAIR1.PCM"], &["--level-info", "LAIR1.PCM"]),
             (&["level", "cine-census", "AREA"], &["--cine-census", "AREA"]),
+            (&["level", "event-census", "AREA"], &["--event-census", "AREA"]),
             (
                 &["level", "records", "LAIR1.PCM"],
                 &["--level-records", "LAIR1.PCM"],
