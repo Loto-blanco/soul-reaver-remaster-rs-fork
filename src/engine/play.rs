@@ -2913,7 +2913,14 @@ fn open_window(
         cutscene_animation,
         script_puppet_started: false,
         script_puppet_ended: false,
+        explicit_cutscene: options.cutscene.is_some(),
+        lang: options.lang.clone(),
+        mute: options.mute,
+        cutscene_start_tick: 0,
     };
+    if !app.explicit_cutscene {
+        app.reload_auto_cutscene();
+    }
     event_loop
         .run_app(&mut app)
         .map_err(|error| RunError::Window(format!("event loop: {error}")))?;
@@ -3652,6 +3659,14 @@ struct PlayApp {
     /// Whether the PuppetShow base clip started / ended.
     script_puppet_started: bool,
     script_puppet_ended: bool,
+    /// `--cutscene` was explicit: unit changes never replace its timeline.
+    explicit_cutscene: bool,
+    /// Language and mute state for auto-triggered cutscene audio.
+    lang: String,
+    mute: bool,
+    /// Global frame tick at which the current cutscene started; its script,
+    /// camera and voice clocks run on `frame.ticks() - cutscene_start_tick`.
+    cutscene_start_tick: u64,
 }
 
 impl PlayApp {
@@ -3660,6 +3675,87 @@ impl PlayApp {
             .as_ref()
             .map(|backend| backend.aspect())
             .unwrap_or(1.0)
+    }
+
+    /// The camera/control mode the window is actually in: a cutscene owns the
+    /// player camera even when `--camera` defaulted to Fly.
+    fn control_mode(&self) -> CameraMode {
+        if self.cutscene.is_some() {
+            CameraMode::Player
+        } else {
+            self.mode
+        }
+    }
+
+    /// The local tick of the current cutscene (0 at its start).
+    fn cutscene_tick(&self) -> u64 {
+        self.frame.ticks().saturating_sub(self.cutscene_start_tick)
+    }
+
+    /// Restart the cutscene window for the unit now loaded: a primary
+    /// `control == -1` mode-5 script starts automatically, otherwise any old
+    /// auto cutscene is cleared. Explicit `--cutscene` never enters here.
+    fn reload_auto_cutscene(&mut self) {
+        if self.explicit_cutscene {
+            return;
+        }
+        self.cutscene = None;
+        self.script_anim = None;
+        self.cutscene_animation = None;
+        self.script_anim_cursor = 0;
+        self.script_place_cursor = 0;
+        self.script_puppet_started = false;
+        self.script_puppet_ended = false;
+        self.cutscene_start_tick = self.frame.ticks();
+        let root = self
+            .bigfile
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let Some(auto) = crate::engine::cutscene_auto::for_world(
+            &root,
+            self.frame.world(),
+            &self.bigfile,
+            &self.lang,
+        ) else {
+            return;
+        };
+        let (voice, warning) = VoicePlayer::new(self.mute);
+        if let Some(reason) = warning {
+            outln!("cutscene audio unavailable: {reason}");
+        }
+        outln!(
+            "cutscene auto token={} lang={} lines={}",
+            auto.token,
+            self.lang,
+            auto.timeline.line_count()
+        );
+        self.cutscene = Some(CutsceneApp::new(auto.timeline, SceneCamera::Script(auto.camera), voice));
+        self.script_anim = auto.script_anim;
+        let Some(host) = self.script_anim.as_ref().map(|anim| anim.host.clone()) else {
+            return;
+        };
+        let Some(directory) = clips_beside(&self.bigfile) else {
+            return;
+        };
+        let Some(slots) = self.assets.bone_count(PLAYER_NAME) else {
+            return;
+        };
+        let path = directory.join(format!("{}.SRA", host.to_ascii_uppercase()));
+        if let Ok(bytes) = std::fs::read(&path)
+            && let Ok(animation) = crate::sra::SraAnimation::load_beside(&path, bytes, slots)
+        {
+            self.cutscene_animation = Some(std::sync::Arc::new(animation));
+        }
+    }
+
+    /// Whether the armed script camera is currently in charge (suppresses
+    /// movement input until its restore tick).
+    fn script_camera_active(&self) -> bool {
+        self.cutscene.as_ref().is_some_and(|cutscene| {
+            matches!(&cutscene.camera, SceneCamera::Script(script) if script.active(self.cutscene_tick()))
+        })
     }
 
     /// Swap the window into `target` through the shared [`swap_unit`] seam and
@@ -3678,6 +3774,7 @@ impl PlayApp {
         self.actors = ActorAnimations::default();
         self.reload_actors();
         self.unit_changed();
+        self.reload_auto_cutscene();
         if let Some(spawn) = self.assets.render_spawn() {
             let camera = FlyCamera::looking_at_with_up(spawn, [0.0; 3], true);
             self.fly = camera;
@@ -3701,6 +3798,7 @@ impl PlayApp {
             self.actors.move_player(player, &mut actors, self.frame.player());
             self.actors = actors;
             self.unit_changed();
+            self.reload_auto_cutscene();
         }
         Ok(())
     }
@@ -3832,7 +3930,7 @@ impl PlayApp {
     /// Apply the cutscene's PuppetShow base clip, its host animation cues and
     /// the animation-source swap on the player's actor (`script_anim`).
     fn apply_script_anim(&mut self) {
-        let tick = self.frame.ticks();
+        let tick = self.cutscene_tick();
         let Some(player) = self.frame.player() else { return; };
         let (host, puppet) = {
             let Some(anim) = self.script_anim.as_ref() else { return; };
@@ -3853,6 +3951,7 @@ impl PlayApp {
                 }
             }
         }
+
         if let Some(puppet) = puppet {
             if !self.script_puppet_started && tick >= puppet.start_tick {
                 if let Some(actor) = self.actors.actor_mut(player) {
@@ -4045,7 +4144,7 @@ impl PlayApp {
 
     fn camera_view(&mut self, aspect: f32) -> CameraView {
         if let Some(cutscene) = &self.cutscene {
-            let real_tick = self.frame.ticks();
+            let real_tick = self.cutscene_tick();
             // The script camera runs on the real clock past the dialogue end
             // and hands the view back to the player camera at its restore tick;
             // the measured/chain cameras hold the dialogue-end tick.
@@ -4193,7 +4292,9 @@ impl PlayApp {
                     }
                 }
                 Key::Character(text)
-                    if text.eq_ignore_ascii_case("e") && self.mode == CameraMode::Player =>
+                    if text.eq_ignore_ascii_case("e")
+                        && self.control_mode() == CameraMode::Player
+                        && !self.script_camera_active() =>
                 {
                     // The activation is logged; `about_to_wait` drains and prints
                     // it once, so the line is never duplicated here.
@@ -4207,7 +4308,10 @@ impl PlayApp {
                 _ => {}
             }
         }
-        if self.mode == CameraMode::Player && !event.repeat {
+        if self.control_mode() == CameraMode::Player
+            && !self.script_camera_active()
+            && !event.repeat
+        {
             if let Some(button) = player_button(&event.logical_key) {
                 let input = if event.state == ElementState::Pressed {
                     InputEvent::press(button)
@@ -4277,9 +4381,10 @@ impl PlayApp {
     /// Mouse orbit/pan/zoom in orbit mode, look in fly mode, and orbit the
     /// third-person boom in player mode.
     fn handle_mouse(&mut self, event: &WindowEvent) -> bool {
+        let mode = self.control_mode();
         match event {
             WindowEvent::MouseInput { state, button, .. } => {
-                if matches!(self.mode, CameraMode::Orbit | CameraMode::Player) {
+                if matches!(mode, CameraMode::Orbit | CameraMode::Player) {
                     if *state == ElementState::Pressed {
                         self.drag = Some(*button);
                     } else if self.drag == Some(*button) {
@@ -4290,9 +4395,8 @@ impl PlayApp {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 if let Some(previous) = self.mouse_last {
-                    let dx = (position.x - previous.x) as f32;
-                    let dy = (position.y - previous.y) as f32;
-                    match self.mode {
+                    let (dx, dy) = ((position.x - previous.x) as f32, (position.y - previous.y) as f32);
+                    match mode {
                         CameraMode::Fly => self.fly.look(dx, dy),
                         CameraMode::Orbit => match self.drag {
                             Some(MouseButton::Left) => self.orbit.apply_orbit(dx, dy),
@@ -4318,7 +4422,7 @@ impl PlayApp {
                 true
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                if self.mode == CameraMode::Orbit {
+                if mode == CameraMode::Orbit {
                     let notches = match delta {
                         MouseScrollDelta::LineDelta(_, y) => *y,
                         MouseScrollDelta::PixelDelta(pixel) => (pixel.y / 50.0) as f32,
@@ -4354,7 +4458,7 @@ impl ApplicationHandler for PlayApp {
         };
         match WgpuBackend::new(window.clone(), bank) {
             Ok(backend) => {
-                render::set_fly_cursor(&window, self.mode == CameraMode::Fly);
+                render::set_fly_cursor(&window, self.control_mode() == CameraMode::Fly);
                 self.backend = Some(backend);
                 self.window = Some(window);
             }
@@ -4442,9 +4546,9 @@ impl ApplicationHandler for PlayApp {
             event_loop.exit();
             return;
         }
+        let cutscene_tick = self.cutscene_tick();
         if let Some(cutscene) = self.cutscene.as_mut() {
-            let tick = self.frame.ticks();
-            cutscene.update(tick);
+            cutscene.update(cutscene_tick);
         }
         self.apply_script_anim();
         print_interaction_lines(&mut self.frame);
