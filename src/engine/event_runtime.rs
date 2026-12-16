@@ -74,6 +74,14 @@ pub struct EventRuntime {
     camera_distance: i32,
 }
 
+fn instance_key(id: Id) -> Option<u16> {
+    match id {
+        Id::Player => Some(u16::MAX),
+        Id::Desc(desc) => Some(desc),
+        _ => None,
+    }
+}
+
 fn read_u32(data: &[u8], at: usize) -> Option<u32> {
     data.get(at..at.checked_add(4)?).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
@@ -312,9 +320,9 @@ impl EventRuntime {
                     }
                     (Kind::Instance, 5, Id::Player) => Some(Val::Vec3(player_pos)),
                     (Kind::Instance, 5, Id::Desc(desc)) => self.instance_position(signal_index, desc).map(Val::Vec3),
-                    (Kind::Instance, attr, Id::Desc(desc)) => {
-                        let key = (desc, attr, inline.clone());
-                        self.instance_values.get(&key).map(|value| Val::Num(*value))
+                    (Kind::Instance, attr, id) => {
+                        let key = instance_key(id)?;
+                        self.instance_values.get(&(key, attr, inline.clone())).map(|value| Val::Num(*value))
                     }
                     (Kind::Event, 3, Id::Desc(desc)) => {
                         let index = usize::try_from(*inline.first()?).ok()?;
@@ -446,9 +454,11 @@ impl EventRuntime {
                         self.game_values.insert((*attr, inline.clone()), value);
                     }
                 }
-                Val::Obj(Kind::Instance, Id::Desc(desc)) => {
-                    if let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos) {
-                        self.instance_values.insert((*desc, *attr, inline.clone()), value);
+                Val::Obj(Kind::Instance, id) => {
+                    if let Some(key) = instance_key(*id)
+                        && let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos)
+                    {
+                        self.instance_values.insert((key, *attr, inline.clone()), value);
                     }
                 }
                 Val::Obj(Kind::Spline, Id::Desc(desc)) => {
@@ -565,6 +575,14 @@ impl EventRuntime {
                                     self.spline_values.insert((desc, 0x0F, Vec::new()), 0);
                                 }
                                 self.spline_values.insert((desc, 0x0D, Vec::new()), playing);
+                            }
+                        }
+                        Val::Attr { target, attr, inline } => {
+                            if let Val::Obj(Kind::Instance, id) = *target
+                                && let Some(key) = instance_key(id)
+                            {
+                                let value = if attr == 0x4F { 0 } else { 1 };
+                                self.instance_values.insert((key, attr, inline), value);
                             }
                         }
                         _ => {}
@@ -718,6 +736,33 @@ mod tests {
             Step { word: 5, op: StepOp::Apply },
         ];
         assert!(rt.eval_condition(&read, 0, 0, [0; 3]));
+    }
+
+    #[test]
+    fn instance_apply_flags_toggle_on_player_and_are_readable() {
+        let mut rt = runtime();
+        let enter = vec![
+            Step { word: 0, op: StepOp::PushPlayer },
+            Step { word: 1, op: StepOp::Attr { target: Kind::Instance, attr: 0x4E, inline: Vec::new() } },
+            Step { word: 2, op: StepOp::Apply },
+        ];
+        let leave = vec![
+            Step { word: 0, op: StepOp::PushPlayer },
+            Step { word: 1, op: StepOp::Attr { target: Kind::Instance, attr: 0x4F, inline: Vec::new() } },
+            Step { word: 2, op: StepOp::Apply },
+        ];
+        let read = |attr| vec![
+            Step { word: 0, op: StepOp::PushPlayer },
+            Step { word: 1, op: StepOp::Attr { target: Kind::Instance, attr, inline: Vec::new() } },
+            Step { word: 2, op: StepOp::PushConst(1) },
+            Step { word: 3, op: StepOp::Compare("==") },
+            Step { word: 4, op: StepOp::Apply },
+        ];
+        let mut armed = Vec::new();
+        assert_eq!(rt.exec_action(&enter, 0, 0, 0, [0; 3], &mut armed), None);
+        assert!(rt.eval_condition(&read(0x4E), 0, 0, [0; 3]));
+        assert_eq!(rt.exec_action(&leave, 0, 0, 0, [0; 3], &mut armed), None);
+        assert!(!rt.eval_condition(&read(0x4F), 0, 0, [0; 3]));
     }
 
     #[test]
