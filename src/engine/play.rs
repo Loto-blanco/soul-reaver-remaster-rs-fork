@@ -2923,6 +2923,7 @@ fn open_window(
         script_place_cursor: 0,
         script_vmo_cursor: 0,
         script_sound_cursor: 0,
+        vmo_active: BTreeMap::new(),
         cutscene_animation,
         script_puppet_started: false,
         script_puppet_ended: false,
@@ -3697,6 +3698,8 @@ struct PlayApp {
     script_vmo_cursor: usize,
     /// The next Sound cue (`0x0D/0x0E/0x7F/0x80`) still to apply.
     script_sound_cursor: usize,
+    /// Active VMO objects applied from `VmObject 0xD/0xE` cues (renderer hook).
+    vmo_active: BTreeMap<String, bool>,
     /// The host animation set loaded on the player's skeleton for a cutscene.
     cutscene_animation: Option<std::sync::Arc<crate::sra::SraAnimation>>,
     /// Whether the PuppetShow base clip started / ended.
@@ -3767,6 +3770,7 @@ impl PlayApp {
         self.script_place_cursor = 0;
         self.script_vmo_cursor = 0;
         self.script_sound_cursor = 0;
+        self.vmo_active.clear();
         self.script_puppet_started = false;
         self.script_puppet_ended = false;
         self.runtime_media_end = None;
@@ -4111,6 +4115,7 @@ impl PlayApp {
         });
         for _ in 0..due_vmo {
             if let Some(cue) = self.script_anim.as_ref().and_then(|anim| anim.vmo.get(self.script_vmo_cursor)) {
+                self.vmo_active.insert(cue.object.clone(), cue.enabled);
                 outln!("script-vmo applied object={} tick={} enabled={}", cue.object, cue.tick, cue.enabled);
             }
             self.script_vmo_cursor += 1;
