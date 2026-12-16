@@ -60,6 +60,9 @@ pub struct ModelAsset {
     pub moves: Option<crate::player_moves::PlayerMoves>,
     /// What makes it a door or a switch.
     pub switch: Option<std::sync::Arc<crate::switch_data::SwitchModel>>,
+    /// The flags of its header, and what it is solid with.
+    pub header: u32,
+    pub shape: crate::engine::movers::Shape,
     /// What walls stop, from the model's collision spheres.
     pub body: Option<crate::engine::collision::Body>,
 }
@@ -195,6 +198,8 @@ impl AssetSource for ImmediateSource {
                     monster,
                     moves,
                     switch,
+                    header: object::header_flags(&bytes),
+                    shape: object::solid_triangles(&bytes).into(),
                     body: crate::engine::collision::Body::of(&object::body_spheres(&bytes)),
                 },
             ));

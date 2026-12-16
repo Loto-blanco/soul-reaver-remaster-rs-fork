@@ -269,7 +269,7 @@ pub fn slot_pose_matrix(pose: &SlotPose) -> Result<PoseMatrix, String> {
 }
 
 /// `3x3` product `a * b`, row-major.
-fn mat3_mul(a: Mat3, b: Mat3) -> Mat3 {
+pub fn mat3_mul(a: Mat3, b: Mat3) -> Mat3 {
     let mut out = [[0.0f32; 3]; 3];
     for (row, out_row) in out.iter_mut().enumerate() {
         for col in 0..3 {
@@ -314,6 +314,18 @@ pub fn rotation_from_binary_angles(a: f32, b: f32, c: f32) -> Mat3 {
     let ry = [[cb, 0.0, sb], [0.0, 1.0, 0.0], [-sb, 0.0, cb]];
     let rz = [[cc, -sc, 0.0], [sc, cc, 0.0], [0.0, 0.0, 1.0]];
     mat3_mul(mat3_mul(rz, ry), rx)
+}
+
+/// The angles [`rotation_from_binary_angles`] makes `turn` of.
+pub fn binary_angles_of(turn: Mat3) -> [i16; 3] {
+    let flat = turn[0][0].hypot(turn[1][0]);
+    let (x, z) = if flat > EPS {
+        (turn[2][1].atan2(turn[2][2]), turn[1][0].atan2(turn[0][0]))
+    } else {
+        // Straight up or down, x and z turn about the same axis.
+        ((-turn[1][2]).atan2(turn[1][1]), 0.0)
+    };
+    [x, (-turn[2][0]).atan2(flat), z].map(|angle| ((angle / std::f32::consts::TAU * 4096.0).round() as i32 & 0xfff) as i16)
 }
 
 /// Turn model points as a placed record says (`docs/notes/object-rotation-field.md`).

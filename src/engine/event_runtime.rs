@@ -15,6 +15,7 @@ use std::path::Path;
 use crate::engine::frame::FrameState;
 use crate::engine::input::InputButton;
 use crate::engine::realm::Plane;
+use crate::engine::movers::{Mover, PathOrder, Round};
 use crate::engine::switches::Order;
 use crate::switch_data::{ENABLED, ON, TURNING_OFF, TURNING_ON};
 use crate::engine::world::World;
@@ -102,6 +103,59 @@ fn switch_reads(state: u16, attr: u16) -> Option<i32> {
     Some(i32::from(holds))
 }
 
+/// What a script reads of an object's path: whether it moves (`0x0D`, `0x29`) or
+/// not (`0x0E`), its frame, how it repeats, which way it goes and its length.
+fn path_reads(mover: &Mover, attr: u16) -> Option<i32> {
+    Some(match attr {
+        0x0D | 0x29 => i32::from(mover.playing()),
+        0x0E => i32::from(!mover.playing()),
+        0x0F | 0x28 => mover.frame() as i32,
+        0x10 => mover.repeats(),
+        0x11 => if mover.backwards() { -1 } else { 1 },
+        0x16 => mover.frames() as i32,
+        _ => return None,
+    })
+}
+
+/// The object a chain of path attributes starts from, and the chain.
+fn spline_of(target: &Val) -> Option<(u16, Vec<(u16, &[i16])>)> {
+    let Val::Attr { target, attr, inline } = target else { return None };
+    let (desc, mut attrs) = match &**target {
+        Val::Obj(Kind::Spline, Id::Desc(desc)) => (*desc, Vec::new()),
+        chain => spline_of(chain)?,
+    };
+    attrs.push((*attr, inline.as_slice()));
+    Some((desc, attrs))
+}
+
+/// What a chain of path attributes asks for. The last one names the deed; a range
+/// (`0x1F`) before it counts by itself, and `0x22` and `0x23` say which way round.
+fn path_orders(attrs: &[(u16, &[i16])], value: Option<i32>) -> Vec<PathOrder> {
+    let mut orders = Vec::new();
+    let mut round = Round::No;
+    let mut deed = None;
+    for (attr, inline) in attrs {
+        match (attr, *inline) {
+            (0x1F, [-1, -1]) => orders.push(PathOrder::Between(None)),
+            (0x1F, [first, last]) => orders.push(PathOrder::Between(Some([i64::from(*first), i64::from(*last)]))),
+            (0x22, _) => round = Round::Forwards,
+            (0x23, _) => round = Round::Backwards,
+            _ => deed = Some(*attr),
+        }
+    }
+    let on = value != Some(0);
+    orders.extend(match (deed, value.map(i64::from)) {
+        (Some(0x0D | 0x29), _) => Some(PathOrder::Play(on)),
+        (Some(0x0E), _) => Some(PathOrder::Play(!on)),
+        (Some(0x0F | 0x28), Some(frame)) => Some(PathOrder::Frame(frame)),
+        (Some(0x1C), Some(frame)) => Some(PathOrder::GoTo(frame, round)),
+        (Some(0x10), _) => Some(PathOrder::Repeat(value.unwrap_or(0))),
+        (Some(0x11), _) => Some(PathOrder::Backwards(value.is_none_or(|way| way < 1))),
+        _ => None,
+    });
+    orders
+}
+
 /// Where the player is for a unit he is not in: near nothing.
 const NOWHERE: [i32; 3] = [i32::MIN / 2; 3];
 
@@ -134,8 +188,10 @@ pub struct EventRuntime {
     /// Per-instance numeric attributes written by script actions and later
     /// readable by conditions (`Instance.attr` other than position).
     instance_values: HashMap<(u32, u16, Vec<i16>), i32>,
-    /// Per-instance spline state written/read through `Spline.attr`.
-    spline_values: HashMap<(u32, u16, Vec<i16>), i32>,
+    /// The objects that move along a path, as this poll has them, and what the
+    /// scripts ask of them.
+    movers: HashMap<u32, Mover>,
+    path_orders: Vec<([i32; 3], PathOrder)>,
     /// Per-descriptor Signal attribute state (e.g. attr 0x32 once written).
     signal_values: HashMap<(usize, u16, u16, Vec<i16>), i32>,
     /// Room signal command block flags (`id -> block[+6] & 1`).
@@ -294,7 +350,7 @@ impl EventRuntime {
         let room = read_u32(&data, 0).filter(|room| *room != 0).map(|room| room as usize).unwrap_or(0);
         let signal_table = if room == 0 { 0 } else { read_u32(&data, room + 0x50).unwrap_or(0) as usize };
         let trigger_faces = level::trigger_faces(&data).unwrap_or_default();
-        let mut runtime = Self { data, script, states, positions, pending, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), spline_values: HashMap::new(), signal_values: HashMap::new(), signal_blocks, fired: Vec::new(), terrain: world.room.groups.clone(), switches: HashMap::new(), worked: HashMap::new(), orders: Vec::new(), actions: 0, plane: None, trigger_faces, signal_table, previous_player: None, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, camera_tilt: 0, camera_roll: 0, camera_distance: 0, camera_focus: [None; 2] };
+        let mut runtime = Self { data, script, states, positions, pending, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), movers: HashMap::new(), path_orders: Vec::new(), signal_values: HashMap::new(), signal_blocks, fired: Vec::new(), terrain: world.room.groups.clone(), switches: HashMap::new(), worked: HashMap::new(), orders: Vec::new(), actions: 0, plane: None, trigger_faces, signal_table, previous_player: None, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, camera_tilt: 0, camera_roll: 0, camera_distance: 0, camera_focus: [None; 2] };
         runtime.signal(UNIT_LOADED);
         Some(runtime)
     }
@@ -316,7 +372,6 @@ impl EventRuntime {
     /// armed this tick (in slot order).
     pub fn poll(&mut self, frame: &FrameState) -> Vec<usize> {
         self.ticks = self.ticks.saturating_add(1);
-        self.advance_splines();
         let word = controller_word(frame);
         let pos = frame.player_position().unwrap_or(NOWHERE);
         self.update_trigger_faces(pos);
@@ -324,6 +379,11 @@ impl EventRuntime {
             if let Some(switch) = frame.switches().values().find(|switch| switch.home == *home) {
                 self.switches.insert(*id, switch.state());
                 self.worked.entry(*id).or_default().0 = switch.worked();
+            }
+        }
+        for mover in frame.movers().values() {
+            if let Some((id, _)) = self.positions.iter().find(|(_, home)| *home == mover.home) {
+                self.movers.insert(*id, mover.clone());
             }
         }
         let plane = frame.realm().settled();
@@ -412,26 +472,6 @@ impl EventRuntime {
         }
         for id in hit {
             self.fire(id);
-        }
-    }
-
-    /// Advance the key time of every spline marked playing (one key unit per
-    /// poll; script writes to `0x0F/0x28` and play/stop actions `0x10/0x2A`,
-    /// `0x0D/0x29`, `0x0E` are honoured).
-    fn advance_splines(&mut self) {
-        let mut playing: Vec<u32> = self
-            .spline_values
-            .iter()
-            .filter(|((_, attr, inline), value)| {
-                inline.is_empty() && (*attr == 0x0D || *attr == 0x29) && **value != 0
-            })
-            .map(|((desc, _, _), _)| *desc)
-            .collect();
-        playing.sort_unstable();
-        playing.dedup();
-        for desc in playing {
-            let key = self.spline_values.get(&(desc, 0x0F, Vec::new())).copied().unwrap_or(0);
-            self.spline_values.insert((desc, 0x0F, Vec::new()), key.wrapping_add(1));
         }
     }
 
@@ -561,6 +601,23 @@ impl EventRuntime {
         std::mem::take(&mut self.orders)
     }
 
+    /// Tell the object whose path `target` names what to do. It does so at once
+    /// for what the script reads next.
+    fn order_path(&mut self, target: &Val, value: Option<i32>, signal_index: usize) {
+        let Some((desc, attrs)) = spline_of(target) else { return };
+        let mover = self.instance_id(signal_index, desc).and_then(|id| self.movers.get_mut(&id));
+        let Some(mover) = mover else { return };
+        for order in path_orders(&attrs, value) {
+            mover.obey(order);
+            self.path_orders.push((mover.home, order));
+        }
+    }
+
+    /// What the scripts asked of the objects on paths since the last call.
+    pub fn take_path_orders(&mut self) -> Vec<([i32; 3], PathOrder)> {
+        std::mem::take(&mut self.path_orders)
+    }
+
     /// The numbers behind `==`: bits hold a number, everything else equals it.
     fn equal(a: &Val, b: &Val) -> Option<bool> {
         match (a, b) {
@@ -574,6 +631,9 @@ impl EventRuntime {
 
     fn instance_position(&self, signal_index: usize, desc: u16) -> Option<[i32; 3]> {
         let instance = self.instance_id(signal_index, desc)?;
+        if let Some(mover) = self.movers.get(&instance).filter(|mover| mover.frame() > 0) {
+            return Some(mover.place().0);
+        }
         self.positions.iter().find(|(id, _)| *id == instance).map(|(_, position)| *position)
     }
 
@@ -623,8 +683,7 @@ impl EventRuntime {
                         Some(Val::Num(i32::from(self.states[target].vars[index])))
                     }
                     (Kind::Spline, attr, Id::Desc(desc)) => {
-                        let key = (self.instance_key(signal_index, Id::Desc(desc))?, if attr == 0x28 { 0x0F } else { attr }, inline.clone());
-                        self.spline_values.get(&key).map(|value| Val::Num(*value))
+                        path_reads(self.movers.get(&self.instance_id(signal_index, desc)?)?, attr).map(Val::Num)
                     }
                     (Kind::Signal, 0x32, Id::Desc(desc)) => {
                         let key = (signal_index, desc, 0x32, inline.clone());
@@ -750,6 +809,12 @@ impl EventRuntime {
     /// Assign a resolved value to an attribute target (Event vars, Game /
     /// Instance / Spline state, camera state).
     fn assign_target(&mut self, target: &Val, value: Val, signal_index: usize, word: i32, player_pos: [i32; 3]) {
+        if spline_of(target).is_some() {
+            if let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos) {
+                self.order_path(target, Some(value), signal_index);
+            }
+            return;
+        }
         if let Val::Attr { target, attr, inline } = target {
             match &**target {
                 Val::Obj(Kind::Event, Id::Desc(desc)) if *attr == 3 => {
@@ -772,14 +837,6 @@ impl EventRuntime {
                     {
                         self.order(key, *attr, value != 0);
                         self.instance_values.insert((key, *attr, inline.clone()), value);
-                    }
-                }
-                Val::Obj(Kind::Spline, Id::Desc(desc)) => {
-                    if let Some(key) = self.instance_key(signal_index, Id::Desc(*desc))
-                        && let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos)
-                    {
-                        let attr = if *attr == 0x28 { 0x0F } else { *attr };
-                        self.spline_values.insert((key, attr, inline.clone()), value);
                     }
                 }
                 Val::Obj(Kind::TGroup, Id::Desc(desc)) => {
@@ -887,23 +944,7 @@ impl EventRuntime {
                                 self.camera_mode = self.camera_saved.pop().unwrap_or(13);
                             }
                         }
-                        Val::Attr { target, attr, .. } if matches!(attr, 0x0D | 0x29 | 0x10 | 0x2A | 0x0E) => {
-                            if let Val::Obj(Kind::Spline, id @ Id::Desc(_)) = *target
-                                && let Some(desc) = self.instance_key(signal_index, id)
-                            {
-                                let playing = match attr {
-                                    0x0E => {
-                                        let current = self.spline_values.get(&(desc, 0x0D, Vec::new())).copied().unwrap_or(0);
-                                        i32::from(current == 0)
-                                    }
-                                    _ => 1,
-                                };
-                                if matches!(attr, 0x10 | 0x2A) && !self.spline_values.contains_key(&(desc, 0x0F, Vec::new())) {
-                                    self.spline_values.insert((desc, 0x0F, Vec::new()), 0);
-                                }
-                                self.spline_values.insert((desc, 0x0D, Vec::new()), playing);
-                            }
-                        }
+                        path @ Val::Attr { .. } if spline_of(&path).is_some() => self.order_path(&path, None, signal_index),
                         Val::Attr { target, attr, .. } if matches!(*target, Val::Obj(Kind::TGroup, _)) => {
                             if let Val::Obj(_, Id::Desc(desc)) = *target {
                                 self.set_terrain(signal_index, desc, attr, true);
@@ -967,7 +1008,8 @@ mod tests {
             ticks: 0,
             game_values: HashMap::new(),
             instance_values: HashMap::new(),
-            spline_values: HashMap::new(),
+            movers: HashMap::new(),
+            path_orders: Vec::new(),
             signal_values: HashMap::new(),
             signal_blocks: HashMap::new(),
             fired: Vec::new(),
@@ -1338,27 +1380,36 @@ mod tests {
     }
 
     #[test]
-    fn spline_state_fails_closed_then_round_trips_key_values() {
+    fn a_script_moves_an_object_along_its_path_and_reads_where_it_is() {
         let mut rt = runtime();
-        let read = vec![
-            Step { word: 0, op: StepOp::PushObj { index: 1, kind: Kind::Instance } },
-            Step { word: 1, op: StepOp::Attr { target: Kind::Instance, attr: 0x0C, inline: Vec::new() } },
-            Step { word: 2, op: StepOp::Attr { target: Kind::Spline, attr: 0x0F, inline: Vec::new() } },
-            Step { word: 3, op: StepOp::PushConst(200) },
-            Step { word: 4, op: StepOp::Compare("<") },
-            Step { word: 5, op: StepOp::Apply },
+        // Object 2 of signal 0 is the instance with id 5.
+        rt.data[0x28..0x2C].copy_from_slice(&0x60u32.to_le_bytes());
+        rt.data[0x60] = 1;
+        rt.data[0x68] = 5;
+        let chain = |attrs: &[(u16, &[i16])]| {
+            attrs.iter().fold(Val::Obj(Kind::Spline, Id::Desc(2)), |target, (attr, inline)| Val::Attr {
+                target: Box::new(target),
+                attr: *attr,
+                inline: inline.to_vec(),
+            })
+        };
+        assert_eq!(rt.resolve(&chain(&[(0x28, &[])]), 0, 0, [0; 3]), None, "what has no path cannot be read");
+        rt.movers.insert(5, crate::engine::movers::tests::mover(0x0100_0000, 1, &[]));
+        rt.assign_target(&chain(&[(0x1C, &[])]), Val::Num(7), 0, 0, [0; 3]);
+        assert_eq!(rt.resolve(&chain(&[(0x29, &[])]), 0, 0, [0; 3]), Some(Val::Num(1)));
+        rt.assign_target(&chain(&[(0x28, &[])]), Val::Num(4), 0, 0, [0; 3]);
+        assert_eq!(rt.resolve(&chain(&[(0x0F, &[])]), 0, 0, [0; 3]), Some(Val::Num(4)));
+        rt.order_path(&chain(&[(0x1F, &[2, 8]), (0x0D, &[])]), None, 0);
+        rt.assign_target(&chain(&[(0x1C, &[]), (0x22, &[])]), Val::Num(3), 0, 0, [0; 3]);
+        let orders: Vec<PathOrder> = rt.take_path_orders().into_iter().map(|(_, order)| order).collect();
+        let expected = [
+            PathOrder::GoTo(7, Round::No),
+            PathOrder::Frame(4),
+            PathOrder::Between(Some([2, 8])),
+            PathOrder::Play(true),
+            PathOrder::GoTo(3, Round::Forwards),
         ];
-        assert!(!rt.eval_condition(&read, 0, 0, [0; 3]));
-        let write = vec![
-            Step { word: 0, op: StepOp::PushObj { index: 1, kind: Kind::Instance } },
-            Step { word: 1, op: StepOp::Attr { target: Kind::Instance, attr: 0x0C, inline: Vec::new() } },
-            Step { word: 2, op: StepOp::Attr { target: Kind::Spline, attr: 0x0F, inline: Vec::new() } },
-            Step { word: 3, op: StepOp::PushConst(150) },
-            Step { word: 4, op: StepOp::Assign },
-        ];
-        let mut armed = Vec::new();
-        assert_eq!(rt.exec_action(&write, 0, 0, 0, [0; 3], &mut armed), None);
-        assert!(rt.eval_condition(&read, 0, 0, [0; 3]));
+        assert_eq!(orders, expected);
     }
 
     #[test]
@@ -1378,19 +1429,6 @@ mod tests {
         assert_eq!(rt.states[1].vars[0], 6);
         assert_eq!(rt.exec_action(&dec, 0, 0, 0, [0; 3], &mut armed), None);
         assert_eq!(rt.states[1].vars[0], 5);
-    }
-
-    #[test]
-    fn playing_spline_advances_its_key_per_poll() {
-        let mut rt = runtime();
-        rt.spline_values.insert((1, 0x0F, Vec::new()), 10);
-        rt.spline_values.insert((1, 0x0D, Vec::new()), 1);
-        rt.advance_splines();
-        rt.advance_splines();
-        assert_eq!(rt.spline_values.get(&(1, 0x0F, Vec::new())), Some(&12));
-        rt.spline_values.insert((1, 0x0D, Vec::new()), 0);
-        rt.advance_splines();
-        assert_eq!(rt.spline_values.get(&(1, 0x0F, Vec::new())), Some(&12));
     }
 
     #[test]

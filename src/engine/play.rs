@@ -44,6 +44,7 @@ use crate::engine::voice::VoicePlayer;
 use crate::engine::frame::{FrameError, FrameState, PLAYER_NAME};
 use crate::engine::input::{InputButton, InputEvent};
 use crate::engine::event_runtime::EventRuntime;
+use crate::engine::movers::{Mover, Shape};
 use crate::engine::switches::Switch;
 use crate::switch_data::{RAZIEL_SLOTS, SwitchModel};
 use crate::engine::interaction::{InteractAt, InteractTrigger};
@@ -1930,14 +1931,15 @@ pub(super) fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedC
     let mut player_moves = None;
     let mut player_facing = None;
     let mut counts = SeedCounts::default();
-    type Resolved = (bool, Option<ActorProfile>, RenderClass, Option<MonsterAttributes>, Option<Arc<SwitchModel>>);
+    type Resolved = (bool, Option<ActorProfile>, RenderClass, Option<MonsterAttributes>, Option<Arc<SwitchModel>>, Option<(u32, Shape)>);
     let mut resolved: BTreeMap<String, Resolved> = BTreeMap::new();
-    let mut spawns: Vec<(String, RenderClass, [i16; 3], [i16; 3], [i16; 3], Option<ActorProfile>, Option<MonsterSetup>, Option<Arc<SwitchModel>>)> =
+    let mut spawns: Vec<(String, RenderClass, [i16; 3], [i16; 3], [i16; 3], Option<ActorProfile>, Option<MonsterSetup>, Option<Switch>, Option<Mover>)> =
         Vec::new();
 
     let records = frame.world().placed.records_for_boot();
     counts.placed = records.len();
-    for record in records {
+    let paths = &frame.world().paths;
+    for (slot, record) in records.iter().enumerate() {
         match table.admit(record) {
             Admission::MarkerOnly => {
                 counts.skipped_markers += 1;
@@ -1976,7 +1978,7 @@ pub(super) fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedC
             continue;
         }
 
-        let (loaded, actor, class, monster, switch) = match resolved.get(name) {
+        let (loaded, actor, class, monster, switch, moves) = match resolved.get(name) {
             Some(known) => known.clone(),
             None => {
                 let completion = assets
@@ -1994,7 +1996,8 @@ pub(super) fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedC
                     counts.unresolved += 1;
                 }
                 let switch = asset.and_then(|asset| asset.switch.clone());
-                let known = (loaded, actor, class, monster, switch);
+                let moves = asset.map(|asset| (asset.header, asset.shape.clone()));
+                let known = (loaded, actor, class, monster, switch, moves);
                 resolved.insert(name.clone(), known.clone());
                 known
             }
@@ -2005,6 +2008,11 @@ pub(super) fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedC
             .and_then(|attributes| MonsterSetup::new(&attributes, &record.params))
             .map(|setup| MonsterSetup { facing: i64::from(record.rotation[2]), ..setup });
         if loaded {
+            let home = record.position.map(i32::from);
+            let mover = paths
+                .get(&slot)
+                .zip(moves)
+                .map(|(path, (header, shape))| Mover::new(path.clone(), header, shape, home, record.rotation));
             spawns.push((
                 name.clone(),
                 class,
@@ -2013,14 +2021,15 @@ pub(super) fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedC
                 record.spectral_offset,
                 actor,
                 monster,
-                switch,
+                switch.map(|model| Switch::new(model, home)),
+                mover,
             ));
         }
     }
 
-    for (name, class, position, rotation, offset, actor, monster, switch) in spawns {
+    for (name, class, position, rotation, offset, actor, monster, switch, mover) in spawns {
         frame.queue_spawn_monster(name, Some(class), position, offset, actor, monster);
-        frame.furnish_spawn(rotation, switch.map(|model| Switch::new(model, position.map(i32::from))));
+        frame.furnish_spawn(rotation, switch, mover);
     }
     if let (Some(player), Some(profile)) = (player, player_profile) {
         let _ = frame.attach_actor(player, profile);
