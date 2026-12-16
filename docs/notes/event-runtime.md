@@ -33,7 +33,7 @@ like the primary scene.
 
 ## Limits
 - This is the monitor/arm subset, not the full event VM: `block` ends the record, but branch/dupeq steps,
-  numeric stack math, attribute kind transforms (`Game 0x42` ? Camera, `Instance 0x0C/0x1D/0x7E` ? Spline/Animate/Sound), a camera state record (`mode/smooth/tilt/roll/distance`, saved-mode stack on mode assign and `0x48` restore) and per-unit numeric Game/Instance attribute maps (`assign`/read, e.g. flags `0x4A`/`0xA8` and instance attrs `0x24`/`0x25`/`0x39`/`0x3B` once written by script; never-written instance attrs fail closed) are supported, but player/scene actions and monitor
+  numeric stack math, attribute kind transforms (`Game 0x42` ? Camera, `Instance 0x0C/0x1D/0x7E` ? Spline/Animate/Sound), a camera state record (`mode/smooth/tilt/roll/distance`, saved-mode stack on mode assign and `0x48` restore) and per-unit numeric Game/Instance/Spline attribute maps (`Spline` keys/flags round-trip through `0x0F/0x0D/0x10`, fail closed until written) (`assign`/read, e.g. flags `0x4A`/`0xA8` and instance attrs `0x24`/`0x25`/`0x39`/`0x3B` once written by script; never-written instance attrs fail closed) are supported, but player/scene actions and monitor
   conditions on unsupported instance/group attributes are not executed yet.
   Those monitors fail closed and do not arm.
 - Runtime-armed signals without a mode-5 camera (gameplay hints/popups)
