@@ -39,6 +39,15 @@ struct SignalState {
     vars: [i16; 5],
 }
 
+/// A monitor slot suspended by a timer action: resume at `pc` when `wake_tick`
+/// is reached.
+#[derive(Debug, Clone)]
+struct Pending {
+    steps: Vec<Step>,
+    pc: usize,
+    wake_tick: u64,
+}
+
 /// Per-unit event monitor/arm state.
 pub struct EventRuntime {
     data: Vec<u8>,
@@ -46,6 +55,8 @@ pub struct EventRuntime {
     states: Vec<SignalState>,
     /// Authored instance id -> placed record position.
     positions: Vec<(u32, [i32; 3])>,
+    pending: Vec<Vec<Option<Pending>>>,
+    ticks: u64,
 }
 
 fn read_u32(data: &[u8], at: usize) -> Option<u32> {
@@ -114,12 +125,18 @@ impl EventRuntime {
                 SignalState { current_stream: signal.current_stream, vars }
             })
             .collect();
-        Some(Self { data, script, states, positions })
+        let pending = script
+            .signals
+            .iter()
+            .map(|signal| vec![None; signal.slot_count()])
+            .collect();
+        Some(Self { data, script, states, positions, pending, ticks: 0 })
     }
 
     /// Evaluate every positive-control monitor and return the signals newly
     /// armed this tick (in slot order).
     pub fn poll(&mut self, frame: &FrameState) -> Vec<usize> {
+        self.ticks = self.ticks.saturating_add(1);
         let word = controller_word(frame);
         let pos = frame.player_position().unwrap_or([0; 3]);
         let monitors: Vec<usize> = self
@@ -134,6 +151,23 @@ impl EventRuntime {
         for signal_index in monitors {
             let slots = self.script.signals[signal_index].slot_count();
             for slot in 0..slots {
+                if let Some(pending) = self.pending[signal_index][slot].take() {
+                    if pending.wake_tick > self.ticks {
+                        self.pending[signal_index][slot] = Some(pending);
+                        continue;
+                    }
+                    if let Some((delay, next_pc)) = self.exec_action(
+                        &pending.steps,
+                        pending.pc,
+                        signal_index,
+                        word,
+                        pos,
+                        &mut armed,
+                    ) {
+                        self.schedule(signal_index, slot, pending.steps, next_pc, delay);
+                    }
+                    continue;
+                }
                 let condition = self.script.signals[signal_index].conditions.get(slot).and_then(|r| r.as_ref()).cloned();
                 let passes = match condition {
                     None => true,
@@ -152,11 +186,23 @@ impl EventRuntime {
                 let Some(record) = action else { continue; };
                 let signal = self.script.signals[signal_index].clone();
                 if let Ok(steps) = event_decode::decode(&self.data, &signal, &record) {
-                    self.exec_action(&steps, signal_index, word, pos, &mut armed);
+                    if let Some((delay, next_pc)) =
+                        self.exec_action(&steps, 0, signal_index, word, pos, &mut armed)
+                    {
+                        self.schedule(signal_index, slot, steps, next_pc, delay);
+                    }
                 }
             }
         }
         armed
+    }
+
+    fn schedule(&mut self, signal_index: usize, slot: usize, steps: Vec<Step>, pc: usize, delay: u64) {
+        self.pending[signal_index][slot] = Some(Pending {
+            steps,
+            pc,
+            wake_tick: self.ticks.saturating_add(delay),
+        });
     }
 
     /// A runtime-armed signal's cutscene ended (or could not start): clear its
@@ -275,18 +321,20 @@ impl EventRuntime {
         result
     }
 
-    /// Run one monitor action record: arm Event targets, write/read Event
-    /// variables. Other gameplay side effects are ignored for this slice.
+    /// Run one monitor action record from `start`; when a Game timer
+    /// (`attr 0x31`, inline delay `n`) is applied, stop and return
+    /// `(2 * n ticks, next step index)` so the slot resumes after the delay.
     fn exec_action(
         &mut self,
         steps: &[Step],
+        start: usize,
         signal_index: usize,
         word: i32,
         player_pos: [i32; 3],
         armed: &mut Vec<usize>,
-    ) {
+    ) -> Option<(u64, usize)> {
         let mut stack: Vec<Val> = Vec::new();
-        for step in steps {
+        for (pc, step) in steps.iter().enumerate().skip(start) {
             match &step.op {
                 StepOp::PushObj { index, kind } => stack.push(Val::Obj(*kind, Id::Desc(*index))),
                 StepOp::PushGame => stack.push(Val::Obj(Kind::Game, Id::Game)),
@@ -311,13 +359,25 @@ impl EventRuntime {
                 }
                 StepOp::Apply => {
                     let Some(top) = stack.pop() else { continue; };
-                    if let Val::Attr { target, attr: 0x1A, .. } = top
-                        && let Val::Obj(Kind::Event, Id::Desc(desc)) = *target
-                        && let Some(target_signal) = self.event_target(signal_index, desc)
-                        && self.states[target_signal].current_stream == 0
-                    {
-                        self.states[target_signal].current_stream = 1;
-                        armed.push(target_signal);
+                    match top {
+                        Val::Attr { target, attr: 0x1A, .. } => {
+                            if let Val::Obj(Kind::Event, Id::Desc(desc)) = *target
+                                && let Some(target_signal) = self.event_target(signal_index, desc)
+                                && self.states[target_signal].current_stream == 0
+                            {
+                                self.states[target_signal].current_stream = 1;
+                                armed.push(target_signal);
+                            }
+                        }
+                        Val::Attr { target, attr: 0x31, inline } => {
+                            if let Val::Obj(Kind::Game, Id::Game) = *target
+                                && let Some(&delay) = inline.first()
+                                && delay >= 0
+                            {
+                                return Some((2 * delay as u64, pc + 1));
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 StepOp::End => break,
@@ -325,6 +385,7 @@ impl EventRuntime {
                 _ => break,
             }
         }
+        None
     }
 }
 
@@ -357,6 +418,8 @@ mod tests {
                 SignalState { current_stream: 0, vars: [7, 0, 0, 0, 0] },
             ],
             positions: Vec::new(),
+            pending: vec![vec![None; 1], vec![None; 1]],
+            ticks: 0,
         }
     }
 
@@ -381,10 +444,30 @@ mod tests {
             Step { word: 6, op: StepOp::Assign },
         ];
         let mut armed = Vec::new();
-        rt.exec_action(&action, 0, 0, [0; 3], &mut armed);
+        assert_eq!(rt.exec_action(&action, 0, 0, 0, [0; 3], &mut armed), None);
         assert_eq!(armed, vec![1]);
         assert_eq!(rt.states[1].current_stream, 1);
         assert_eq!(rt.states[1].vars[0], 9);
+    }
+
+    #[test]
+    fn monitor_timer_suspends_and_resumes_the_action() {
+        let mut rt = runtime();
+        let action = vec![
+            Step { word: 0, op: StepOp::PushGame },
+            Step { word: 1, op: StepOp::Attr { target: Kind::Game, attr: 0x31, inline: vec![10] } },
+            Step { word: 2, op: StepOp::Apply },
+            Step { word: 3, op: StepOp::PushObj { index: 0, kind: Kind::Event } },
+            Step { word: 4, op: StepOp::Attr { target: Kind::Event, attr: 0x1A, inline: Vec::new() } },
+            Step { word: 5, op: StepOp::Apply },
+        ];
+        let mut armed = Vec::new();
+        let paused = rt.exec_action(&action, 0, 0, 0, [0; 3], &mut armed).expect("timer");
+        assert_eq!(paused, (20, 3));
+        assert!(armed.is_empty());
+        let resumed = rt.exec_action(&action, paused.1, 0, 0, [0; 3], &mut armed);
+        assert_eq!(resumed, None);
+        assert_eq!(armed, vec![1]);
     }
 }
 

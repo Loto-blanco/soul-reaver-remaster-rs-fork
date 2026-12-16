@@ -17,7 +17,9 @@ windowed play. It covers the gameplay trigger subset without a full VM.
 - Action `Event.attr 0x1A` on a type-3 Event descriptor arms the target signal
   (`current_stream 0 -> 1`). Targets resolve by the descriptor's control word
   against the unit's signals; held probe vars are read/written at signal
-  `+6 .. +0xF`. Monitor timers (`Game 0x31`) are parsed but not counted yet.
+  `+6 .. +0xF`. Monitor   supports timer suspension: a monitor action applying `Game.attr 0x31 <n>`
+  pauses that slot for `2 * n` polls and then resumes the remaining bytecode
+  (a second timer pauses again).
 - Newly armed signals are returned by `poll`; `PlayApp` queues them and starts
   the cutscene of the first one whose per-signal loaders produce a mode-5
   camera. On restore the signal is finished (`current_stream = 0`).
@@ -31,8 +33,8 @@ like the primary scene.
 
 ## Limits
 - This is the monitor/arm subset, not the full event VM: branch/block steps,
-  math, timers inside monitors, game flags (`0x4A/0x42/0xA8`), player/scene
-  actions and monitor conditions on unsupported instance/group attributes are
-  not executed yet. Those monitors fail closed and do not arm.
+  math, game flags (`0x4A/0x42/0xA8`), player/scene actions and monitor
+  conditions on unsupported instance/group attributes are not executed yet.
+  Those monitors fail closed and do not arm.
 - Armed non-cutscene scripts (hints without a mode-5 camera) are finished
   immediately; only scenes with a mode-5 camera open the cutscene window.
