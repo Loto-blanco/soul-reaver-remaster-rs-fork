@@ -1,9 +1,10 @@
 //! Cutscene host animation cues driven by the unit's armed event script.
 //!
 //! The script sets an animate host (a type-1 placed descriptor), clip index,
-//! end frame and play mode; the host is a placed object whose `.SRA` the
-//! windowed engine drives through `ActorAnimations::force_clip_by_name`. See
-//! `docs/notes/cutscene-script-animation.md`.
+//! end frame and play mode. In the original the host is the animation
+//! **source**: its keylist plays on the player's (Raziel's) skeleton through
+//! PuppetShow, and the player is placed at the marker (`docs/notes/event-binding.md`).
+//! See `docs/notes/cutscene-script-animation.md`.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -33,11 +34,19 @@ impl AnimCue {
     }
 }
 
-/// The armed script's animate schedule on its placed host object.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ScriptAnim { pub host: String, pub cues: Vec<AnimCue> }
+/// The player's PuppetShow window: the base clip, its blend and the leave tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PuppetShow { pub start_tick: u64, pub end_tick: Option<u64>, pub clip: usize, pub blend_frames: u8 }
 
-struct Schedule { host_desc: Option<u16>, cues: Vec<AnimCue>, voices: Vec<i32> }
+/// Where the script places the player (`P 0x4C/0x4D` from a marker record).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlayerPlace { pub position: [i16; 3], pub yaw: i16 }
+
+/// The armed script's animate schedule, PuppetShow window and player placement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptAnim { pub host: String, pub cues: Vec<AnimCue>, pub puppet: Option<PuppetShow>, pub place: Option<PlayerPlace> }
+
+struct Schedule { host_desc: Option<u16>, cues: Vec<AnimCue>, voices: Vec<i32>, puppet: Option<PuppetShow>, place_pos: Option<u16>, place_rot: Option<u16> }
 
 /// Walk the VM actions on the shared 60 Hz clock (`script_clock`): timers add
 /// `2 * n`, a voice reserves one tick and waits for a previous voice, and
@@ -46,6 +55,8 @@ fn schedule(actions: &[EventAction], blocking: impl FnMut(i32) -> Option<u64>) -
     let scheduled = crate::engine::script_clock::schedule(actions, blocking)?;
     let (mut host_desc, mut clip, mut end_frame) = (None, None, 0i32);
     let (mut cues, mut voices) = (Vec::new(), Vec::new());
+    let (mut puppet_start, mut puppet_end, mut puppet_blend) = (None, None, 0u8);
+    let (mut place_pos, mut place_rot) = (None, None);
     for item in &scheduled {
         let action = item.action;
         match action.target.kind {
@@ -65,10 +76,27 @@ fn schedule(actions: &[EventAction], blocking: impl FnMut(i32) -> Option<u64>) -
                 },
                 _ => {}
             },
+            // Player instance actions: PuppetShow and marker placement.
+            Kind::Instance if action.target.id == ObjId::Player => match (action.attr, &action.value) {
+                (0x4E, _) => { puppet_start.get_or_insert(item.tick); }
+                (0x4F, _) => { puppet_end = Some(item.tick); }
+                (0x20, Some(Value::Number(value))) => {
+                    puppet_blend = u8::try_from(*value).unwrap_or(0);
+                    puppet_start.get_or_insert(item.tick);
+                }
+                (0x4C, Some(Value::AttrRef { target, .. })) => {
+                    if let ObjId::Desc(index) = target.id { place_pos = Some(index); }
+                }
+                (0x4D, Some(Value::AttrRef { target, .. })) => {
+                    if let ObjId::Desc(index) = target.id { place_rot = Some(index); }
+                }
+                _ => {}
+            },
             _ => {}
         }
     }
-    Some(Schedule { host_desc, cues, voices })
+    let puppet = puppet_start.map(|start_tick| PuppetShow { start_tick, end_tick: puppet_end, clip: 0, blend_frames: puppet_blend });
+    Some(Schedule { host_desc, cues, voices, puppet, place_pos, place_rot })
 }
 
 /// The placed name of the descriptor's instance id, when one matches.
@@ -117,7 +145,17 @@ pub fn load(root: &Path, world: &World, bigfile: &Path, token: &str, lang: &str)
     let Some(host_desc) = schedule.host_desc else { return Ok(None); };
     let Ok((_, report, _, _, _)) = level::unit_world(&bytes) else { return Ok(None); };
     let Some(host) = host_name(data, signal, &report, host_desc) else { return Ok(None); };
-    Ok(Some(ScriptAnim { host, cues: schedule.cues }))
+    let descriptor_slot = |desc: u16| -> Option<usize> {
+        let instance = descriptor_instance_id(data, signal, desc)?;
+        (0..report.objects.len()).find(|&slot| level::authored_instance_id(data, &report, slot) == Some(instance))
+    };
+    let place = schedule.place_pos.and_then(descriptor_slot).and_then(|pos_slot| {
+        let rot_slot = schedule.place_rot.and_then(descriptor_slot).unwrap_or(pos_slot);
+        let pos = report.objects.get(pos_slot)?;
+        let rot = report.objects.get(rot_slot)?;
+        Some(PlayerPlace { position: pos.position, yaw: rot.rotation[2] })
+    });
+    Ok(Some(ScriptAnim { host, cues: schedule.cues, puppet: schedule.puppet, place }))
 }
 
 #[cfg(test)]

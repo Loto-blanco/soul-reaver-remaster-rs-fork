@@ -360,6 +360,9 @@ pub struct ActorPose {
     /// Animation events the actor's clip crossed this frame (sound cues and
     /// other keyed effects; nothing consumes them yet).
     pub events: Vec<crate::sra::AnimEvent>,
+    /// Presentation-only world position override (cutscene placement); `None`
+    /// draws the actor at its live object's position.
+    pub position: Option<[i32; 3]>,
 }
 
 /// A unit seen through a doorway: where it lies, the part of the screen it
@@ -604,6 +607,7 @@ impl SceneAssets {
                 yaw_binary: facing.yaw_binary,
                 animation: facing.animation,
                 events: Vec::new(),
+                position: None,
             })
             .into_iter()
             .collect();
@@ -672,6 +676,7 @@ impl SceneAssets {
                 let posed = posed_by_id.get(&id).and_then(|pose| {
                     self.posed_mesh(&object.name, pose.yaw_binary, pose.animation.as_deref())
                 });
+                let placed = posed_by_id.get(&id).and_then(|pose| pose.position).unwrap_or(object.position);
                 let known = if posed.is_none() { handles.get(&object.name).copied() } else { None };
                 let handle = known.unwrap_or_else(|| {
                     let handle = MeshHandle(meshes.len() as u32);
@@ -689,7 +694,7 @@ impl SceneAssets {
                 });
                 items.push(DrawItem {
                     mesh: handle,
-                    world: [0, 1, 2].map(|axis| object.position[axis] + shift[axis]),
+                    world: [0, 1, 2].map(|axis| placed[axis] + shift[axis]),
                     visible: object.visible,
                     class: object.class.code(),
                     part,
@@ -1178,6 +1183,7 @@ mod tests {
                 yaw_binary: 1024.0,
                 animation: None,
                 events: Vec::new(),
+                position: None,
             }],
         );
         assert_eq!(posed, rest, "no resolver means the rest mesh");

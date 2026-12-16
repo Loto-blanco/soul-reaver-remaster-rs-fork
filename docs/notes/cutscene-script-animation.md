@@ -1,7 +1,8 @@
 # cutscene-script-animation - host animation cues from an armed event script
 
 `--cutscene` also reads the unit's armed event script for animate actions
-(`docs/notes/event-binding.md`) and schedules them on the placed host actor.
+(`docs/notes/event-binding.md`) and schedules them on the player's actor, using
+the script's host as the animation source (`UNDHOST.SRA` on Raziel's skeleton).
 
 ## Timeline rules
 - Walk the VM actions on the shared 60 Hz script clock (`script_clock.rs`):
@@ -30,15 +31,31 @@ Headless `--unit movie1 --cutscene ORC --ticks 4000` prints:
 - `tick=981 clip=1 mode=once end_frame=12`
 - `tick=1102 clip=12 mode=loop end_frame=3`
 
+## Who plays: the player's skeleton
+The script's host is the animation **source**; the cues play on **Raziel**:
+- the host `.SRA` (`UNDHOST.SRA`) is loaded on the player's bone count (66):
+  it decodes 13 clips there (0 = 101 frames / divisor 150; 1 = 49/150;
+  2 = 151/150; 3 = 61/300; 12 = 49/150). With the placed `undhost` model's
+  1-bone count the same file is flat garbage.
+- `P 0x4E` / `P 0x20 = 3` start PuppetShow: RAZIEL clip 0 loop with a 3-frame
+  blend. Each cue swaps the player actor to the host animation and forces its
+  clip; `P 0x4F` restores the player's own animation and the normal idle
+  (clip 55).
+- `P 0x4C = desc0.pos` / `P 0x4D = desc0.rot` place Raziel at the marker
+  `(36, 42, -6)` with facing `1026`: a render-only pose override for the
+  PuppetShow window (`ActorPose.position`, `packages/engine/scene` draw
+  world), so the simulation digest does not change.
+
 ## Applying cues
 - Headless prints `script-anim host=<host> tick=<tick> clip=<clip> mode=<once|loop> end_frame=<end_frame>`
   per cue before the tracker lines; the digest is unchanged (presentation only).
-- Windowed (`about_to_wait`, after `cutscene.update`): a due cue
-  (`tick <= current tick`) builds a `StateClip` (`interp_frames = end_frame`,
-  the crossfade duration, `leave_frames: 0`, `serial: cue index + 1`,
-  `torso: false`) and calls `ActorAnimations::force_clip_by_name(host, tick,
-  clip)`. A miss leaves it pending (retried next tick); an applied cue advances
-  the cursor.
+- Windowed (`PlayApp::apply_script_anim`, after `cutscene.update`): at
+  `puppet.start_tick` the player actor gets RAZIEL clip 0 loop (blend = the
+  `0x20` value); each due cue swaps the player actor to the host `.SRA` loaded
+  on Raziel's slot count and forces the clip (`interp_frames = end_frame`, the
+  G2 crossfade, `leave_frames: 0`, `torso: false`); at `puppet.end_tick` the
+  player's own animation is restored. The placed `undhost` actor is no longer
+  forced.
 
 ## Playback semantics (confirmed against the original's G2 path)
 - Section time: 3000 units/s (100 per authored 1/30 s frame), so the 60 Hz
@@ -59,13 +76,11 @@ Headless `--unit movie1 --cutscene ORC --ticks 4000` prints:
   2 = 151/150; 3 = 61/300; 12 = 49/150.
 
 ## Limits
-- **Known deviation (close-out finding):** in the original these host clips
-  play on the **player's (Raziel's) skeleton** through the PuppetShow state
-  (`docs/notes/event-binding.md`); the port still forces them on the placed
-  host actor (`undhost`). Raziel is also placed at the marker position in the
-  original; the port does not move him.
-- Only the placed host actor animates; camera/voices are unchanged; the
-  section count/range machinery (`host+0x194`/`+0x1B8`) is not ported; a
-  nonzero script `start` (none in the cutscene scripts) is not applied.
-- Windowed diagnostics print `script-anim applied host=<h> tick=<t> clip=<c>`
-  when a cue is forced (the first MOVIE1 cue is at tick 380, about 6.3 s in).
+- The player is placed by a render-only override (simulation position and
+  digest unchanged); the section count/range machinery (`host+0x194`/+0x1B8)
+  is not ported; a nonzero script `start` (none in the cutscene scripts) is
+  not applied.
+- Camera/voices are unchanged; `undhost` itself is no longer animated by the
+  script; windowed diagnostics print `script-anim applied actor=raziel
+  host=<h> tick=<t> clip=<c>` when a cue is forced (first MOVIE1 cue at tick
+  380, about 6.3 s in).

@@ -151,17 +151,21 @@ animation **source**: the original plays its keylist on the **player's
 the player's PuppetShow state, which calls
 `G2EmulationInstanceToInstanceSwitchAnimationCharacter(player, host, animIdx,
 start, end, mode)`. So the MOVIE1 cues animate Raziel with `UNDHOST.SRA`
-clips. The port currently forces the same clips on the placed `undhost` actor
-(`docs/notes/cutscene-script-animation.md`, Limits) - a known deviation.
+clips. The port does the same: the host `.SRA` is loaded on the player's
+skeleton slot count (66), the player actor is swapped to that source for the
+cues and restored afterwards (`docs/notes/cutscene-script-animation.md`).
 
 The rest of the player's cutscene setup, from the same script:
 
 - `P 0x4C = desc0.pos` / `P 0x4D = desc0.rot`: the marker's (36, 42, -6) and
-  rotation `(0, 0, 1026)` are written to the player; the port does not move
-  the player yet.
+  rotation `(0, 0, 1026)` are written to the player; the port applies that
+  position and facing to Raziel's pose for the PuppetShow window (render-only,
+  the simulation digest is unchanged).
 - `P 0x4E` / `P 0x4F` (APPLY): enter/leave PuppetShow (`0x4000E true/false`);
   while in it the player's sections loop player clip 0 with a 3-frame blend
-  (`0x40014`, `P 0x20 = 3`), then return to the normal idle (clip 55).
+  (`0x40014`, `P 0x20 = 3`), then return to the normal idle (clip 55). The port
+  forces RAZIEL clip 0 loop with that blend and restores the player's own
+  animation at `P 0x4F`.
 - `P 0x67 = 0/1` sets/clears instance flag `0x400000`; `P 0x5B = 0` writes
   instance `+0x62`; `P 0x54 = 1` cleans flags; `game 0x4A [0xB, 1..15]` sets
   the game's cutscene state word (`0xB` in one word, value and magnitude in
