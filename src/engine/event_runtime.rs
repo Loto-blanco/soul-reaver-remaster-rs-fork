@@ -390,6 +390,55 @@ impl EventRuntime {
         result
     }
 
+    /// Assign a resolved value to an attribute target (Event vars, Game /
+    /// Instance / Spline state, camera state).
+    fn assign_target(&mut self, target: &Val, value: Val, signal_index: usize, word: i32, player_pos: [i32; 3]) {
+        if let Val::Attr { target, attr, inline } = target {
+            match &**target {
+                Val::Obj(Kind::Event, Id::Desc(desc)) if *attr == 3 => {
+                    if let Some(index) = inline.first().and_then(|index| usize::try_from(*index).ok())
+                        && index < 5
+                        && let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos)
+                        && let Some(target_signal) = self.event_target(signal_index, *desc)
+                    {
+                        self.states[target_signal].vars[index] = value as i16;
+                    }
+                }
+                Val::Obj(Kind::Game, Id::Game) => {
+                    if let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos) {
+                        self.game_values.insert((*attr, inline.clone()), value);
+                    }
+                }
+                Val::Obj(Kind::Instance, Id::Desc(desc)) => {
+                    if let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos) {
+                        self.instance_values.insert((*desc, *attr, inline.clone()), value);
+                    }
+                }
+                Val::Obj(Kind::Spline, Id::Desc(desc)) => {
+                    if let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos) {
+                        self.spline_values.insert((*desc, *attr, inline.clone()), value);
+                    }
+                }
+                Val::Obj(Kind::Camera, _) => {
+                    if let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos) {
+                        match *attr {
+                            0x10 => {
+                                self.camera_saved.push(self.camera_mode);
+                                self.camera_mode = value;
+                            }
+                            0x43 => self.camera_smooth = value,
+                            0x09 | 0x46 => self.camera_tilt = value,
+                            0x68 | 0x69 => self.camera_roll = value,
+                            0x47 => self.camera_distance = value,
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Run one monitor action record from `start`; when a Game timer
     /// (`attr 0x31`, inline delay `n`) is applied, stop and return
     /// `(2 * n ticks, next step index)` so the slot resumes after the delay.
@@ -422,53 +471,13 @@ impl EventRuntime {
                 }
                 StepOp::Assign => {
                     let (Some(value), Some(target)) = (stack.pop(), stack.pop()) else { break; };
-                    match target {
-                        Val::Attr { target, attr: 3, inline } if matches!(*target, Val::Obj(Kind::Event, Id::Desc(_))) => {
-                            if let Val::Obj(Kind::Event, Id::Desc(desc)) = *target
-                                && let Some(index) = inline.first().and_then(|index| usize::try_from(*index).ok())
-                                && index < 5
-                                && let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos)
-                                && let Some(target_signal) = self.event_target(signal_index, desc)
-                            {
-                                self.states[target_signal].vars[index] = value as i16;
-                            }
-                        }
-                        Val::Attr { target, attr, inline } if matches!(*target, Val::Obj(Kind::Game, Id::Game)) => {
-                            if let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos) {
-                                self.game_values.insert((attr, inline), value);
-                            }
-                        }
-                        Val::Attr { target, attr, inline } if matches!(*target, Val::Obj(Kind::Instance, Id::Desc(_))) => {
-                            if let Val::Obj(Kind::Instance, Id::Desc(desc)) = *target
-                                && let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos)
-                            {
-                                self.instance_values.insert((desc, attr, inline), value);
-                            }
-                        }
-                        Val::Attr { target, attr, inline } if matches!(*target, Val::Obj(Kind::Spline, Id::Desc(_))) => {
-                            if let Val::Obj(Kind::Spline, Id::Desc(desc)) = *target
-                                && let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos)
-                            {
-                                self.spline_values.insert((desc, attr, inline), value);
-                            }
-                        }
-                        Val::Attr { target, attr, inline } if matches!(*target, Val::Obj(Kind::Camera, _)) => {
-                            if let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos) {
-                                match attr {
-                                    0x10 => {
-                                        self.camera_saved.push(self.camera_mode);
-                                        self.camera_mode = value;
-                                    }
-                                    0x43 => self.camera_smooth = value,
-                                    0x09 | 0x46 => self.camera_tilt = value,
-                                    0x68 | 0x69 => self.camera_roll = value,
-                                    0x47 => self.camera_distance = value,
-                                    _ => {}
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
+                    self.assign_target(&target, value, signal_index, word, player_pos);
+                }
+                StepOp::DupEq(opcode) => {
+                    let Some(target) = stack.pop() else { break; };
+                    let Some(Val::Num(current)) = self.resolve(&target, signal_index, word, player_pos) else { break; };
+                    let value = if *opcode == 0x11 { current.wrapping_add(1) } else { current.wrapping_sub(1) };
+                    self.assign_target(&target, Val::Num(value), signal_index, word, player_pos);
                 }
                 StepOp::Math { op } => {
                     let (Some(b), Some(a)) = (stack.pop(), stack.pop()) else { break; };
@@ -711,6 +720,25 @@ mod tests {
         let mut armed = Vec::new();
         assert_eq!(rt.exec_action(&write, 0, 0, 0, [0; 3], &mut armed), None);
         assert!(rt.eval_condition(&read, 0, 0, [0; 3]));
+    }
+
+    #[test]
+    fn dupeq_increments_and_decrements_the_top_attribute() {
+        let mut rt = runtime();
+        rt.states[1].vars[0] = 5;
+        let target = vec![
+            Step { word: 0, op: StepOp::PushObj { index: 0, kind: Kind::Event } },
+            Step { word: 1, op: StepOp::Attr { target: Kind::Event, attr: 3, inline: vec![0] } },
+        ];
+        let mut inc = target.clone();
+        inc.push(Step { word: 2, op: StepOp::DupEq(0x11) });
+        let mut dec = target;
+        dec.push(Step { word: 2, op: StepOp::DupEq(0x12) });
+        let mut armed = Vec::new();
+        assert_eq!(rt.exec_action(&inc, 0, 0, 0, [0; 3], &mut armed), None);
+        assert_eq!(rt.states[1].vars[0], 6);
+        assert_eq!(rt.exec_action(&dec, 0, 0, 0, [0; 3], &mut armed), None);
+        assert_eq!(rt.states[1].vars[0], 5);
     }
 
     #[test]
