@@ -2926,6 +2926,7 @@ fn open_window(
         script_vmo_cursor: 0,
         script_sound_cursor: 0,
         vmo_active: BTreeMap::new(),
+        vmo_table: crate::vmo::VmoTable::default(),
         sound_state: BTreeMap::new(),
         cutscene_animation,
         script_puppet_started: false,
@@ -2939,6 +2940,7 @@ fn open_window(
         mute: options.mute,
         cutscene_start_tick: 0,
     };
+    app.reload_vmo_table();
     if !app.explicit_cutscene {
         app.reload_auto_cutscene();
     }
@@ -3707,6 +3709,8 @@ struct PlayApp {
     script_sound_cursor: usize,
     /// Active VMO objects applied from `VmObject 0xD/0xE` cues (renderer hook).
     vmo_active: BTreeMap<String, bool>,
+    /// Parsed room VMO table of the loaded unit (names/kinds/blob pointers).
+    vmo_table: crate::vmo::VmoTable,
     /// Applied SFX state per sound descriptor: (playing, volume, pitch).
     sound_state: BTreeMap<u16, (bool, i32, i32)>,
     /// The host animation set loaded on the player's skeleton for a cutscene.
@@ -3869,7 +3873,30 @@ impl PlayApp {
     /// Restart the cutscene window for the unit now loaded: a primary
     /// `control == -1` mode-5 script starts automatically, otherwise any old
     /// auto cutscene is cleared. Explicit `--cutscene` never enters here.
+    fn reload_vmo_table(&mut self) {
+        let Ok(bytes) = self.frame.world().level.source.bytes(&self.bigfile) else {
+            self.vmo_table = crate::vmo::VmoTable::default();
+            return;
+        };
+        let Ok(unit) = crate::level::parse_pcm_bytes(&bytes) else {
+            self.vmo_table = crate::vmo::VmoTable::default();
+            return;
+        };
+        self.vmo_table = crate::vmo::parse(&bytes[unit.structure.data_base..]).unwrap_or_default();
+    }
+
+    /// Active VMO entries (table entry + enabled) for the renderer hook.
+    #[allow(dead_code)]
+    fn active_vmo_entries(&self) -> Vec<(&crate::vmo::VmoEntry, bool)> {
+        self.vmo_table
+            .entries
+            .iter()
+            .filter_map(|entry| self.vmo_active.get(&entry.name).map(|enabled| (entry, *enabled)))
+            .collect()
+    }
+
     fn reload_auto_cutscene(&mut self) {
+        self.reload_vmo_table();
         if self.explicit_cutscene {
             return;
         }
@@ -4130,6 +4157,12 @@ impl PlayApp {
         for _ in 0..due_vmo {
             if let Some(cue) = self.script_anim.as_ref().and_then(|anim| anim.vmo.get(self.script_vmo_cursor)) {
                 self.vmo_active.insert(cue.object.clone(), cue.enabled);
+                if let Some(entry) = self.vmo_table.entries.iter().find(|entry| entry.name == cue.object) {
+                    outln!(
+                        "script-vmo entry object={} kind={} parameter={} blob=0x{:X}",
+                        entry.name, entry.kind, entry.parameter, entry.blob_offset
+                    );
+                }
                 outln!("script-vmo applied object={} tick={} enabled={}", cue.object, cue.tick, cue.enabled);
             }
             self.script_vmo_cursor += 1;
