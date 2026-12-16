@@ -7,7 +7,8 @@ path, the character animation, and the voice lines, all on the same clock.
 > In-game cutscenes are armed event signals in area units, the camera is camera
 > mode 5 over two focus splines, and voices follow the script's voice ids. See
 > `event-binding.md`, `event-script.md`, `event-decode.md` and `event-vm.md`.
-> The slices below stay the delivery order; the playback wiring is still pending.
+> The slices below stay the delivery order; the scenes of
+> the levels now run live (`live-scenes.md`, with what is still missing).
 
 ## Verdict
 

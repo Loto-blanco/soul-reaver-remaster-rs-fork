@@ -1,0 +1,309 @@
+//! What the scripts of a scene ask of the player, the camera and the voices
+//! (`docs/notes/live-scenes.md`).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use crate::campath::Campath;
+use crate::engine::cutscene;
+use crate::engine::player_physics::{approach, step_along};
+use crate::engine::script_voice;
+use crate::pose;
+use crate::voice_table::VoiceTable;
+
+/// What a script asks of Raziel.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PlayerOrder {
+    /// Take him from the buttons, and give him back.
+    Take,
+    Release,
+    /// Put him there, or turn him, at once.
+    Place([i32; 3]),
+    Face(i64),
+    /// Turn him a step each frame.
+    Turn(i64),
+    TurnTo([i32; 3]),
+    /// Walk to a place, or go there as he already moves.
+    Walk([i32; 3]),
+    Go([i32; 3]),
+    Stand,
+    Clip(SceneClip),
+    /// Stop every monster, or let them go on.
+    Freeze(bool),
+    Voice(PathBuf),
+}
+
+/// A clip for the player. With a host it is one of that object's clips.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SceneClip {
+    pub host: Option<String>,
+    pub clip: usize,
+    /// Frames into it.
+    pub blend: u8,
+    pub looping: bool,
+}
+
+/// What the window shows and plays for a scene.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SceneCue {
+    Clip(SceneClip),
+    /// The player has his own clips back.
+    Release,
+    Voice(PathBuf),
+}
+
+/// How far he goes in a frame with each of his own clips.
+const PACES: [(usize, i64); 3] = [(2, 60), (124, 35), (WALK, 16)];
+const WALK: usize = 123;
+const WALK_CLIP: SceneClip = SceneClip { host: None, clip: WALK, blend: 4, looping: true };
+const STAND_CLIP: SceneClip = SceneClip { host: None, clip: 0, blend: 3, looping: true };
+/// How far over the feet a camera looks at the player and at other objects.
+const PLAYER_MIDDLE: i32 = 352;
+const OBJECT_MIDDLE: i32 = 512;
+/// How far he turns in a tick, 4096 units per turn.
+const TURN: i64 = 0x80;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Turning {
+    To(i64),
+    Toward([i32; 3]),
+}
+
+/// Raziel while a script holds him.
+#[derive(Debug, Clone, Default)]
+pub struct Puppet {
+    goal: Option<[i32; 3]>,
+    turning: Option<Turning>,
+    pace: i64,
+}
+
+fn toward(from: [i32; 3], to: [i32; 3]) -> Option<i64> {
+    let [x, y] = [0, 1].map(|axis| (to[axis] - from[axis]) as f32);
+    pose::binary_yaw_from_direction(x, y).map(|yaw| yaw.round() as i64 & 0xfff)
+}
+
+impl Puppet {
+    /// Take an order. Returns the clip it starts.
+    pub fn obey(&mut self, order: &PlayerOrder) -> Option<SceneClip> {
+        match order {
+            PlayerOrder::Turn(yaw) => self.turning = Some(Turning::To(*yaw)),
+            PlayerOrder::TurnTo(place) => self.turning = Some(Turning::Toward(*place)),
+            PlayerOrder::Go(place) => self.goal = Some(*place),
+            PlayerOrder::Walk(place) => {
+                self.goal = Some(*place);
+                return Some(self.play(WALK_CLIP));
+            }
+            PlayerOrder::Stand => {
+                self.goal = None;
+                return Some(self.play(STAND_CLIP));
+            }
+            PlayerOrder::Clip(clip) => return Some(self.play(clip.clone())),
+            _ => {}
+        }
+        None
+    }
+
+    fn play(&mut self, clip: SceneClip) -> SceneClip {
+        let pace = PACES.iter().find(|(own, _)| clip.host.is_none() && *own == clip.clip);
+        self.pace = pace.map_or(0, |(_, pace)| *pace);
+        clip
+    }
+
+    /// One tick: the step he takes, where he looks, and the clip that starts
+    /// when he arrives.
+    pub fn tick(&mut self, at: [i32; 3], mut facing: i64) -> ([i32; 2], i64, Option<SceneClip>) {
+        if let Some(turning) = self.turning {
+            let to = match turning {
+                Turning::To(yaw) => yaw,
+                Turning::Toward(place) => toward(at, place).unwrap_or(facing),
+            };
+            facing = approach(facing, to, TURN);
+            if facing == to & 0xfff {
+                self.turning = None;
+            }
+        }
+        let Some(goal) = self.goal else { return ([0; 2], facing, None) };
+        let away = [0, 1].map(|axis| i64::from(goal[axis] - at[axis]));
+        // He is there within two frames of it.
+        if away[0] * away[0] + away[1] * away[1] < (2 * self.pace) * (2 * self.pace) {
+            return ([0; 2], facing, self.obey(&PlayerOrder::Stand));
+        }
+        let facing = toward(at, goal).unwrap_or(facing);
+        (step_along(self.pace, facing), facing, None)
+    }
+}
+
+/// A place a camera stands at or looks at: along the object's path when it has
+/// one.
+#[derive(Debug, Clone)]
+pub struct Track {
+    pub path: Option<Campath>,
+    pub home: [i32; 3],
+}
+
+impl Track {
+    fn at(&self, ticks: u64) -> [f32; 3] {
+        let frame = u32::try_from(ticks / 2).unwrap_or(u32::MAX);
+        self.path.as_ref().and_then(|path| path.position_at(frame)).unwrap_or(self.home.map(|value| value as f32))
+    }
+
+    fn over(&self, ticks: u64) -> bool {
+        self.path.as_ref().is_none_or(|path| ticks / 2 >= u64::from(path.duration()))
+    }
+}
+
+/// A camera that a script holds. Every order for it starts both paths again.
+#[derive(Debug, Clone)]
+pub struct Shot {
+    eye: Track,
+    look: Option<Track>,
+    ticks: u64,
+    looked: [f32; 3],
+}
+
+/// The point of an object that a camera watches.
+pub fn middle(at: [i32; 3], player: bool) -> [f32; 3] {
+    let up = if player { PLAYER_MIDDLE } else { OBJECT_MIDDLE };
+    [at[0], at[1], at[2].saturating_add(up)].map(|value| value as f32)
+}
+
+/// Where a scene's camera stands, what it looks at, and its roll in degrees.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SceneView {
+    pub eye: [f32; 3],
+    pub target: [f32; 3],
+    pub roll: f32,
+}
+
+impl Shot {
+    /// Without a place to look at it looks at `watched`.
+    pub fn new(eye: Track, look: Option<Track>, watched: [f32; 3]) -> Self {
+        let looked = look.as_ref().map_or(watched, |look| look.at(0));
+        Self { eye, look, ticks: 0, looked }
+    }
+
+    /// The eye is on its path; the look goes an eighth of the way each tick.
+    pub fn tick(&mut self, watched: [f32; 3]) {
+        self.ticks += 1;
+        let wanted = self.look.as_ref().map_or(watched, |look| look.at(self.ticks));
+        self.looked = std::array::from_fn(|axis| self.looked[axis] + (wanted[axis] - self.looked[axis]) / 8.0);
+    }
+
+    /// Whether it is at the end of its paths.
+    pub fn over(&self) -> bool {
+        self.eye.over(self.ticks) && self.look.as_ref().is_none_or(|look| look.over(self.ticks))
+    }
+
+    pub fn view(&self, roll: f32) -> SceneView {
+        SceneView { eye: self.eye.at(self.ticks), target: self.looked, roll }
+    }
+}
+
+/// The camera's roll, which a script sets at once or over some ticks.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Roll {
+    pub now: f32,
+    to: f32,
+    left: u32,
+}
+
+impl Roll {
+    pub fn set(&mut self, degrees: i32, ticks: u32) {
+        // The short way round.
+        let way = (degrees as f32 - self.now + 180.0).rem_euclid(360.0) - 180.0;
+        (self.to, self.left) = (self.now + way, ticks);
+        if ticks == 0 {
+            self.now = degrees as f32;
+        }
+    }
+
+    pub fn tick(&mut self) {
+        if self.left > 0 {
+            self.now += (self.to - self.now) / self.left as f32;
+            self.left -= 1;
+        }
+    }
+}
+
+/// The voice files by the number scripts give them, in the chosen language.
+#[derive(Debug, Default)]
+pub struct Voices {
+    files: Option<(VoiceTable, BTreeMap<String, PathBuf>)>,
+}
+
+impl Voices {
+    /// Find the files beside the archive. Without them every line is silent.
+    pub fn beside(bigfile: &Path) -> Self {
+        let root = bigfile.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let table = VoiceTable::from_dll(&root.join("sr1.dll")).ok();
+        let files = script_voice::voice_files(&root.join("TRACKS").join(cutscene::language())).ok();
+        Self { files: table.zip(files) }
+    }
+
+    /// The file of a line and how many ticks it lasts.
+    pub fn line(&self, id: i32) -> Option<(PathBuf, u64)> {
+        let (table, files) = self.files.as_ref()?;
+        let path = files.get(&table.name(i64::from(id))?.to_ascii_lowercase())?;
+        let length = cutscene::ogg_duration_ms(&std::fs::read(path).ok()?)?;
+        Some((path.clone(), length.saturating_mul(60).div_ceil(1000)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn he_walks_to_a_place_and_stands_there() {
+        let mut puppet = Puppet::default();
+        assert_eq!(puppet.obey(&PlayerOrder::Walk([100, 0, 0])), Some(WALK_CLIP));
+        let (mut at, mut facing, mut ticks) = ([0, 0, 0], 1024, 0);
+        let clip = loop {
+            let (step, turned, clip) = puppet.tick(at, facing);
+            facing = turned;
+            (at[0], at[1]) = (at[0] + step[0], at[1] + step[1]);
+            if clip.is_some() {
+                break clip;
+            }
+            ticks += 1;
+        };
+        assert_eq!((clip, facing, at, ticks), (Some(STAND_CLIP), 0, [72, 0, 0], 9), "8 a tick until within 32");
+        assert_eq!(puppet.tick(at, facing), ([0; 2], 0, None));
+        puppet.obey(&PlayerOrder::Go([1000, 0, 0]));
+        assert_eq!(puppet.tick(at, facing).0, [0; 2], "his legs do not go");
+        puppet.obey(&PlayerOrder::Clip(SceneClip { clip: 2, ..SceneClip::default() }));
+        assert_eq!(puppet.tick(at, facing).0, [30, 0], "he runs");
+    }
+
+    #[test]
+    fn he_turns_a_step_each_tick() {
+        let mut puppet = Puppet::default();
+        puppet.obey(&PlayerOrder::Turn(200));
+        assert_eq!(puppet.tick([0; 3], 0).1, 128);
+        assert_eq!(puppet.tick([0; 3], 128).1, 200);
+        assert_eq!(puppet.tick([0; 3], 64).1, 64, "the order is over");
+        puppet.obey(&PlayerOrder::TurnTo([0, 50, 0]));
+        assert_eq!(puppet.tick([0; 3], 1000).1, 1024);
+    }
+
+    #[test]
+    fn the_camera_follows_what_it_watches_by_an_eighth_each_tick() {
+        let still = Track { path: None, home: [8, 0, 0] };
+        let mut shot = Shot::new(still, None, [8.0, 0.0, 0.0]);
+        shot.tick([16.0, 0.0, 0.0]);
+        assert_eq!(shot.view(3.0), SceneView { eye: [8.0, 0.0, 0.0], target: [9.0, 0.0, 0.0], roll: 3.0 });
+    }
+
+    #[test]
+    fn the_roll_goes_the_short_way() {
+        let mut roll = Roll::default();
+        roll.set(350, 2);
+        roll.tick();
+        assert_eq!(roll.now, -5.0);
+        roll.tick();
+        roll.tick();
+        assert_eq!(roll.now, -10.0);
+        roll.set(20, 0);
+        assert_eq!(roll.now, 20.0);
+    }
+}

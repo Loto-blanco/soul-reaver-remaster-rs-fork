@@ -154,6 +154,7 @@ use crate::engine::input::{InputButton, InputEvent, InputFrame, InputQueue};
 use crate::engine::event_runtime::{EventRuntime, UNIT_ENTERED};
 use crate::level::TerrainGroup;
 use crate::engine::movers::Mover;
+use crate::engine::scenes::{PlayerOrder, Puppet, SceneCue};
 use crate::engine::switches::{Switch, Use};
 use crate::engine::interaction::{
     ActivateTarget, InteractOutcome, InteractTrigger, InteractionLayer,
@@ -461,6 +462,13 @@ pub struct FrameState {
     input_queue: InputQueue,
     events: EventQueue,
     current_input: InputFrame,
+    /// The buttons as they are, also while a script holds the player.
+    pad: InputFrame,
+    /// Raziel in the hands of a script, and what the window owes the scene.
+    puppet: Option<Puppet>,
+    scene_cues: Vec<SceneCue>,
+    /// A script stopped the monsters.
+    frozen: bool,
     player: Option<LiveId>,
     /// Signed vertical velocity in world units per 1/30 s frame (the original's
     /// unit). Positive is rising (a jump); negative is falling; zero is
@@ -534,9 +542,8 @@ pub struct FrameState {
     movers: BTreeMap<LiveId, Mover>,
     solids: BTreeMap<LiveId, CollisionMesh>,
     player_rides: Option<LiveId>,
-    /// The unit's event scripts, and the signals they armed that nobody took yet.
+    /// The unit's event scripts.
     event_runtime: Option<EventRuntime>,
-    armed_signals: Vec<usize>,
     spawn_queue: Vec<DeferredSpawn>,
     despawn_queue: Vec<LiveId>,
     scene: Vec<RenderItem>,
@@ -584,6 +591,10 @@ impl FrameState {
             input_queue: InputQueue::new(),
             events: EventQueue::new(),
             current_input: InputFrame::NONE,
+            pad: InputFrame::NONE,
+            puppet: None,
+            scene_cues: Vec::new(),
+            frozen: false,
             player: None,
             player_vertical_velocity: 0,
             player_jump: None,
@@ -622,7 +633,6 @@ impl FrameState {
             player_use: None,
             player_uses: 0,
             event_runtime: None,
-            armed_signals: Vec::new(),
             spawn_queue: Vec::new(),
             despawn_queue: Vec::new(),
             scene: Vec::new(),
@@ -777,7 +787,8 @@ impl FrameState {
         std::mem::swap(&mut self.solids, &mut next.solids);
         self.player_rides = None;
         std::mem::swap(&mut self.event_runtime, &mut next.event_runtime);
-        std::mem::swap(&mut self.armed_signals, &mut next.armed_signals);
+        // The scripts of the unit he left cannot give him back.
+        self.let_go();
         if let Some(events) = &mut self.event_runtime {
             events.signal(UNIT_ENTERED);
         }
@@ -918,20 +929,12 @@ impl FrameState {
         if let Some(events) = events.as_mut().filter(|_| self.player.is_some()) {
             events.signal(UNIT_ENTERED);
         }
-        (self.event_runtime, self.armed_signals) = (events, Vec::new());
+        self.event_runtime = events;
+        self.let_go();
     }
 
     pub fn events(&self) -> Option<&EventRuntime> {
         self.event_runtime.as_ref()
-    }
-
-    pub fn events_mut(&mut self) -> Option<&mut EventRuntime> {
-        self.event_runtime.as_mut()
-    }
-
-    /// The signals the monitors armed since the last call.
-    pub fn take_armed(&mut self) -> Vec<usize> {
-        std::mem::take(&mut self.armed_signals)
     }
 
     /// The material/spectral realm state.
@@ -1118,6 +1121,60 @@ impl FrameState {
 
     pub fn current_input(&self) -> InputFrame {
         self.current_input
+    }
+
+    /// The buttons as they are, also while a script holds the player.
+    pub fn pad(&self) -> InputFrame {
+        self.pad
+    }
+
+    /// Whether a script holds the player.
+    pub fn player_held(&self) -> bool {
+        self.puppet.is_some()
+    }
+
+    /// What the scenes show and say since the last call.
+    pub fn take_scene_cues(&mut self) -> Vec<SceneCue> {
+        std::mem::take(&mut self.scene_cues)
+    }
+
+    /// Take the player out of a script's hands.
+    fn let_go(&mut self) {
+        self.frozen = false;
+        if self.puppet.take().is_some() {
+            self.scene_cues.push(SceneCue::Release);
+        }
+    }
+
+    /// Do what a script asks of the player. A unit he is not in asks nothing.
+    fn obey_scene(&mut self, order: PlayerOrder) {
+        if self.player.is_none() {
+            return;
+        }
+        match order {
+            PlayerOrder::Take => self.puppet = Some(Puppet::default()),
+            PlayerOrder::Release => {
+                self.puppet = None;
+                self.scene_cues.push(SceneCue::Release);
+            }
+            PlayerOrder::Place(place) => _ = self.place_player(place),
+            PlayerOrder::Face(yaw) => self.face_player(yaw as f32),
+            PlayerOrder::Freeze(on) => self.frozen = on,
+            PlayerOrder::Voice(path) => self.scene_cues.push(SceneCue::Voice(path)),
+            order => {
+                let clip = self.puppet.as_mut().and_then(|puppet| puppet.obey(&order));
+                self.scene_cues.extend(clip.map(SceneCue::Clip));
+            }
+        }
+    }
+
+    /// One tick of Raziel in a script's hands: the step he takes.
+    fn led_step(&mut self) -> Option<[i32; 2]> {
+        let at = self.player_position()?;
+        let (step, facing, clip) = self.puppet.as_mut()?.tick(at, self.player_facing.unwrap_or(1024));
+        self.player_facing = Some(facing);
+        self.scene_cues.extend(clip.map(SceneCue::Clip));
+        Some(step)
     }
 
     /// Stage trace of the last [`FrameState::run_tick`] call.
@@ -1361,7 +1418,7 @@ impl FrameState {
     /// Time stands still for the monsters of the other plane, so they are
     /// skipped.
     fn tick_monsters(&mut self) {
-        let Some(prey) = self.guest.or_else(|| self.prey()) else {
+        let Some(prey) = self.guest.or_else(|| self.prey()).filter(|_| !self.frozen) else {
             return;
         };
         self.strike_monsters();
@@ -1714,7 +1771,8 @@ impl FrameState {
             self.interaction
                 .apply_schedule(&self.live, player, tick.index);
         }
-        self.current_input = self.input_queue.sample();
+        self.pad = self.input_queue.sample();
+        self.current_input = if self.puppet.is_some() { InputFrame::NONE } else { self.pad };
     }
 
     /// Stage 2 - clear the per-frame scratch block.
@@ -1733,7 +1791,7 @@ impl FrameState {
             self.apply_realm_geometry();
         }
         if let Some(mut events) = self.event_runtime.take() {
-            self.armed_signals.extend(events.poll(self));
+            events.poll(self);
             self.set_terrain(events.terrain());
             for (home, order) in events.take_orders() {
                 let switch = self.switches.iter_mut().find(|(_, switch)| switch.home == home);
@@ -1749,6 +1807,9 @@ impl FrameState {
                 {
                     self.follow_path(id);
                 }
+            }
+            for order in events.take_player_orders() {
+                self.obey_scene(order);
             }
             self.event_runtime = Some(events);
         }
@@ -2107,7 +2168,9 @@ impl FrameState {
         }
         self.update_glide_request();
         let swung = if busy { used } else { self.tick_swing(direction_angle([right, forward])) };
+        let led = if self.player_jump.is_none() { self.led_step() } else { None };
         let planned = match self.player_jump {
+            None if led.is_some() => led.filter(|step| *step != [0, 0]),
             None if swung.is_some() => swung.filter(|step| *step != [0, 0]),
             Some(PlayerJump::Prepare { .. }) => None,
             Some(PlayerJump::Glide { .. }) => self

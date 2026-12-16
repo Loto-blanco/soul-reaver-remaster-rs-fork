@@ -72,7 +72,9 @@ fn attr_cc(kind: Kind, attr: u16) -> usize {
     match (kind, attr) {
         (Kind::Instance, 0x7E) | (Kind::Game, 0x31) | (Kind::Camera, 0x69)
         | (Kind::Event | Kind::SavedEvent, 3) | (Kind::TGroup, 0x2D | 0x2F) => 1,
-        (Kind::Game, 0x4A | 0x5A) | (Kind::Spline, 0x1F) | (Kind::Camera, 0x5D) | (Kind::TGroup, 0x2C | 0x2E) => 2,
+        (Kind::Game, 0x4A | 0x5A) | (Kind::Spline, 0x1F) | (Kind::Camera, 0x5D) | (Kind::TGroup, 0x2C | 0x2E)
+        // A sound goes to a volume or a pitch in so many ticks.
+        | (Kind::Sound, 0x7F | 0x80) => 2,
         (Kind::Game, 0xA2) => 4,
         // How near counts as the same place: a radius, a cylinder or a box.
         (Kind::Vec3, 0x17) => 1, (Kind::Vec3, 0x18) => 2, (Kind::Vec3, 0x19) => 3,
@@ -135,17 +137,17 @@ pub fn decode(data: &[u8], signal: &EventSignal, record: &EventRecord) -> Result
                 StepOp::Attr { target, attr, inline }
             }
             3 => { pop(&mut stack, 2, pos, opcode)?; StepOp::Assign }
-            4 | 0xD | 0x17 | 0x20 => { pop(&mut stack, 2, pos, opcode)?; stack.push(Kind::Number); StepOp::Compare(match opcode { 4 => "==", 0xD => "<", 0x17 => "!=", _ => "&" }) }
+            4 | 0x17 | 0x20 => { pop(&mut stack, 2, pos, opcode)?; stack.push(Kind::Number); StepOp::Compare(match opcode { 4 => "==", 0x17 => "!=", _ => "&" }) }
             5 => { if !stack.is_empty() { stack.pop(); } StepOp::Apply }
             6 | 8 | 0xB | 0x19 | 0x1A | 0x1B => StepOp::Nop(opcode),
             7 | 9 | 0xA => { steps.push(Step { word: pos, op: StepOp::End }); return Ok(steps); }
             0xC => { let value = take(&words, &mut at, pos, opcode, 1)?[0]; stack.push(Kind::Number); StepOp::PushConst(value) }
-            0xE | 0xF | 0x10 | 0x13 | 0x14 | 0x15 | 0x16 | 0x18 => {
-                let op = match opcode { 0xE => 2, 0xF => 3, 0x10 => 4, 0x13 => 6, 0x14 => 8, 0x15 => 7, 0x16 => 9, _ => 5 };
+            0xD | 0xE | 0xF | 0x10 | 0x13 | 0x14 | 0x15 | 0x16 | 0x18 => {
+                let op = match opcode { 0xD => 1, 0xE => 2, 0xF => 3, 0x10 => 4, 0x13 => 6, 0x14 => 8, 0x15 => 7, 0x16 => 9, _ => 5 };
                 pop(&mut stack, 2, pos, opcode)?; stack.push(Kind::Number); StepOp::Math { op }
             }
-            0x11 => { pop(&mut stack, 2, pos, opcode)?; stack.push(Kind::Number); StepOp::DupEq(0x11) }
-            0x12 => { stack.push(Kind::Number); StepOp::DupEq(0x12) }
+            // One more, one less: what is on top takes the new value.
+            0x11 | 0x12 => { pop(&mut stack, 1, pos, opcode)?; StepOp::DupEq(opcode) }
             0x1C => { stack.push(Kind::Game); StepOp::PushGame }
             0x1D => { stack.push(Kind::Instance); StepOp::PushPlayer }
             0x1E => { let index = take(&words, &mut at, pos, opcode, 1)?[0] as u16; stack.push(Kind::List); StepOp::PushList(index) }
@@ -209,18 +211,18 @@ mod tests {
 
     #[test]
     fn decodes_all_opcode_groups_through_end() {
-        let words = [1,0, 0x1C, 0x1D, 0x1E,2, 0x1F, 0x0C,7, 0x0C,8, 4, 0xD, 0x17, 0x20, 0x11, 0x12, 3, 5, 7];
+        let words = [1,0, 0x1C, 0x1D, 0x1E,2, 0x1F, 0x0C,7, 0x0C,8, 4, 0xD, 0x17, 0x20, 3, 0x1C, 0x11, 0x1C, 0x12, 5, 7];
         let steps = run(&[1], &words).expect("synthetic stream");
-        assert_eq!(steps.len(), 16);
+        assert_eq!(steps.len(), 18);
         assert_eq!(steps[0], Step { word: 0, op: StepOp::PushObj { index: 0, kind: Kind::Instance } });
         assert_eq!(steps[1].op, StepOp::PushGame); assert_eq!(steps[2].op, StepOp::PushPlayer);
         assert_eq!(steps[3].op, StepOp::PushList(2)); assert_eq!(steps[4].op, StepOp::Block);
         assert_eq!(steps[5].op, StepOp::PushConst(7)); assert_eq!(steps[6].op, StepOp::PushConst(8));
-        assert_eq!(steps[7].op, StepOp::Compare("==")); assert_eq!(steps[8].op, StepOp::Compare("<"));
+        assert_eq!(steps[7].op, StepOp::Compare("==")); assert_eq!(steps[8].op, StepOp::Math { op: 1 });
         assert_eq!(steps[9].op, StepOp::Compare("!=")); assert_eq!(steps[10].op, StepOp::Compare("&"));
-        assert_eq!(steps[11].op, StepOp::DupEq(0x11)); assert_eq!(steps[12].op, StepOp::DupEq(0x12));
-        assert_eq!(steps[13].op, StepOp::Assign); assert_eq!(steps[14].op, StepOp::Apply);
-        assert_eq!(steps[15], Step { word: 19, op: StepOp::End });
+        assert_eq!(steps[11].op, StepOp::Assign); assert_eq!(steps[13].op, StepOp::DupEq(0x11));
+        assert_eq!(steps[15].op, StepOp::DupEq(0x12)); assert_eq!(steps[16].op, StepOp::Apply);
+        assert_eq!(steps[17], Step { word: 21, op: StepOp::End });
     }
 
     #[test]
@@ -228,11 +230,19 @@ mod tests {
         for op in [6u16, 8, 0xB, 0x19, 0x1A, 0x1B] {
             assert_eq!(run(&[], &[op as i16, 7]).expect("nop"), vec![Step { word: 0, op: StepOp::Nop(op) }, Step { word: 1, op: StepOp::End }]);
         }
-        for (opcode, op) in [(0xE, 2u8), (0xF, 3), (0x10, 4), (0x13, 6), (0x14, 8), (0x15, 7), (0x16, 9), (0x18, 5)] {
+        for (opcode, op) in [(0xD, 1u8), (0xE, 2), (0xF, 3), (0x10, 4), (0x13, 6), (0x14, 8), (0x15, 7), (0x16, 9), (0x18, 5)] {
             let words = [0x0C, 1, 0x0C, 2, opcode as i16, 7];
             let steps = run(&[], &words).expect("math"); assert_eq!(steps[steps.len() - 2].op, StepOp::Math { op });
         }
         assert_eq!(run(&[], &[5, 7]).expect("empty apply").first().map(|s| &s.op), Some(&StepOp::Apply));
+    }
+
+    #[test]
+    fn a_sound_fades_with_two_words_and_one_more_takes_its_target() {
+        let steps = run(&[1], &[1,0, 2,0x7E,0, 2,0x80,100,40, 5, 7]).expect("pitch");
+        assert_eq!(steps[2].op, StepOp::Attr { target: Kind::Sound, attr: 0x80, inline: vec![100, 40] });
+        let steps = run(&[3], &[1,0, 2,3,1, 0x11, 1,0, 2,3,1, 0x12, 7]).expect("one more and one less");
+        assert_eq!((&steps[2].op, &steps[5].op), (&StepOp::DupEq(0x11), &StepOp::DupEq(0x12)));
     }
 
     #[test]

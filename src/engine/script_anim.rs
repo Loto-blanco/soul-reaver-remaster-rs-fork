@@ -186,23 +186,11 @@ fn host_name(data: &[u8], signal: &EventSignal, report: &ObjectReport, desc: u16
 /// Build the animate cue timeline of `world`'s armed script, or `Ok(None)`
 /// when there is no host, no cues or any part fails to resolve.
 pub fn load(root: &Path, world: &World, bigfile: &Path, token: &str, lang: &str) -> Result<Option<ScriptAnim>, String> {
-    load_selected(root, world, bigfile, token, lang, None)
-}
-
-/// Host animation timeline of one specific armed signal (runtime-armed scene).
-pub fn load_for_signal(root: &Path, world: &World, bigfile: &Path, token: &str, lang: &str, signal_index: usize) -> Result<Option<ScriptAnim>, String> {
-    load_selected(root, world, bigfile, token, lang, Some(signal_index))
-}
-
-fn load_selected(root: &Path, world: &World, bigfile: &Path, token: &str, lang: &str, selected: Option<usize>) -> Result<Option<ScriptAnim>, String> {
     let Ok(bytes) = world.level.source.bytes(bigfile) else { return Ok(None); };
     let Ok(unit) = level::parse_pcm_bytes(&bytes) else { return Ok(None); };
     let data = &bytes[unit.structure.data_base..];
     let Ok(script) = event_script::parse(data) else { return Ok(None); };
-    let signal = match selected {
-        Some(index) => script.signals.get(index),
-        None => crate::event_arm::armed_action(data, &script).map(|(signal, _)| signal),
-    };
+    let signal = crate::event_arm::armed_action(data, &script).map(|(signal, _)| signal);
     let Some(signal) = signal else { return Ok(None); };
     let Some(actions) = crate::event_arm::armed_actions(data, signal) else { return Ok(None); };
     let mut voice_info = None;
