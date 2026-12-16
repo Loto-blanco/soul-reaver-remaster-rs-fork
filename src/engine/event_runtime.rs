@@ -68,6 +68,10 @@ pub struct EventRuntime {
     signal_values: HashMap<(u16, u16, Vec<i16>), i32>,
     /// Room signal command block flags (`id -> block[+6] & 1`).
     signal_blocks: HashMap<u16, i32>,
+    /// Trigger-face signal offsets and triangles (room signal table byte offset).
+    trigger_faces: Vec<(u16, [[i32; 3]; 3])>,
+    signal_table: usize,
+    previous_player: Option<[i32; 3]>,
     camera_mode: i32,
     camera_saved: Vec<i32>,
     camera_smooth: i32,
@@ -82,6 +86,24 @@ fn instance_key(id: Id) -> Option<u16> {
         Id::Desc(desc) => Some(desc),
         _ => None,
     }
+}
+
+/// Segment from `from` to `to` crossing the front-to-back of `face`.
+fn crosses_face(face: &[[i32; 3]; 3], from: [i32; 3], to: [i32; 3]) -> bool {
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let cross = |a: [f64; 3], b: [f64; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let [a, b, c] = face.map(|p| p.map(f64::from));
+    let (from, to) = (from.map(f64::from), to.map(f64::from));
+    let normal = cross(sub(b, a), sub(c, a));
+    let before = dot(normal, sub(from, a));
+    let after = dot(normal, sub(to, a));
+    if before < 0.0 || after >= 0.0 {
+        return false;
+    }
+    let part = before / (before - after);
+    let hit: [f64; 3] = std::array::from_fn(|axis| from[axis] + (to[axis] - from[axis]) * part);
+    [(a, b), (b, c), (c, a)].into_iter().all(|(p, q)| dot(normal, cross(sub(q, p), sub(hit, p))) >= 0.0)
 }
 
 /// Map room signal block ids to `block[+6] & 1`, using the signal table
@@ -177,7 +199,10 @@ impl EventRuntime {
             .map(|signal| vec![None; signal.slot_count()])
             .collect();
         let signal_blocks = signal_block_flags(&data);
-        Some(Self { data, script, states, positions, pending, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), spline_values: HashMap::new(), signal_values: HashMap::new(), signal_blocks, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, camera_tilt: 0, camera_roll: 0, camera_distance: 0 })
+        let room = read_u32(&data, 0).filter(|room| *room != 0).map(|room| room as usize).unwrap_or(0);
+        let signal_table = if room == 0 { 0 } else { read_u32(&data, room + 0x50).unwrap_or(0) as usize };
+        let trigger_faces = level::trigger_faces(&data).unwrap_or_default();
+        Some(Self { data, script, states, positions, pending, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), spline_values: HashMap::new(), signal_values: HashMap::new(), signal_blocks, trigger_faces, signal_table, previous_player: None, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, camera_tilt: 0, camera_roll: 0, camera_distance: 0 })
     }
 
     /// Evaluate every positive-control monitor and return the signals newly
@@ -187,6 +212,7 @@ impl EventRuntime {
         self.advance_splines();
         let word = controller_word(frame);
         let pos = frame.player_position().unwrap_or([0; 3]);
+        self.update_trigger_faces(pos);
         let monitors: Vec<usize> = self
             .script
             .signals
@@ -243,6 +269,26 @@ impl EventRuntime {
             }
         }
         armed
+    }
+
+    /// Mark room signal blocks whose trigger face the player crossed this step.
+    fn update_trigger_faces(&mut self, position: [i32; 3]) {
+        let Some(previous) = self.previous_player.replace(position) else { return; };
+        if previous == position || self.trigger_faces.is_empty() {
+            return;
+        }
+        let mut hit = Vec::new();
+        for (offset, face) in &self.trigger_faces {
+            if crosses_face(face, previous, position) {
+                let block = self.signal_table.saturating_add(usize::from(*offset));
+                if let Some(id) = read_u32(&self.data, block + 4) {
+                    hit.push((id & 0xFFFF) as u16);
+                }
+            }
+        }
+        for id in hit {
+            self.signal_blocks.insert(id, 1);
+        }
     }
 
     /// Advance the key time of every spline marked playing (one key unit per
@@ -675,6 +721,9 @@ mod tests {
             spline_values: HashMap::new(),
             signal_values: HashMap::new(),
             signal_blocks: HashMap::new(),
+            trigger_faces: Vec::new(),
+            signal_table: 0,
+            previous_player: None,
             camera_mode: 0,
             camera_saved: Vec::new(),
             camera_smooth: 0,
@@ -852,6 +901,19 @@ mod tests {
             Step { word: 2, op: StepOp::Block },
         ];
         assert!(!rt.eval_condition(&condition, 0, 0, [0; 3]));
+    }
+
+    #[test]
+    fn crossing_a_trigger_face_sets_its_signal_block_flag() {
+        let mut rt = runtime();
+        rt.signal_table = 0x90;
+        rt.data[0x94..0x98].copy_from_slice(&7u32.to_le_bytes());
+        rt.trigger_faces = vec![(0, [[100, 0, 0], [100, 0, 100], [100, 100, 0]])];
+        rt.signal_blocks.clear();
+        rt.update_trigger_faces([90, 20, 10]);
+        assert!(rt.signal_blocks.is_empty());
+        rt.update_trigger_faces([110, 20, 10]);
+        assert_eq!(rt.signal_blocks.get(&7), Some(&1));
     }
 
     #[test]
