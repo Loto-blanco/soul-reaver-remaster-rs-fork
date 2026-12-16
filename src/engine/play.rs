@@ -2889,6 +2889,8 @@ fn open_window(
         cam_height: options.cam_height.unwrap_or(PLAYER_CAMERA_HEIGHT),
         player_orbit_yaw: 0.0,
         player_orbit_pitch: 0.0,
+        cutscene_saved_orbit: None,
+        cutscene_restored: false,
         last_frame: Instant::now(),
         last_dt: 0.0,
         init_error: None,
@@ -3643,6 +3645,10 @@ struct PlayApp {
     player_orbit_yaw: f32,
     /// Mouse pitch offset around the player boom, in radians. Presentation only.
     player_orbit_pitch: f32,
+    /// Player camera orbit snapshot saved when a cutscene opens, restored at
+    /// its restore tick (the original camera-mode snapshot).
+    cutscene_saved_orbit: Option<(f32, f32)>,
+    cutscene_restored: bool,
     last_frame: Instant,
     last_dt: f32,
     init_error: Option<String>,
@@ -3778,6 +3784,8 @@ impl PlayApp {
         self.script_puppet_started = false;
         self.script_puppet_ended = false;
         self.runtime_media_end = None;
+        self.cutscene_saved_orbit = None;
+        self.cutscene_restored = false;
     }
 
     fn load_cutscene_host_animation(&mut self) {
@@ -3809,6 +3817,7 @@ impl PlayApp {
         outln!("{label} token={} lang={} lines={}", auto.token, self.lang, auto.timeline.line_count());
         self.cutscene = Some(CutsceneApp::new(auto.timeline, SceneCamera::Script(auto.camera), voice));
         self.script_anim = auto.script_anim;
+        self.cutscene_saved_orbit = Some((self.player_orbit_yaw, self.player_orbit_pitch));
         self.load_cutscene_host_animation();
     }
 
@@ -3852,6 +3861,7 @@ impl PlayApp {
         );
         self.cutscene = Some(CutsceneApp::new(media.timeline, SceneCamera::None, voice));
         self.script_anim = media.script_anim;
+        self.cutscene_saved_orbit = Some((self.player_orbit_yaw, self.player_orbit_pitch));
         self.load_cutscene_host_animation();
         true
     }
@@ -4610,9 +4620,10 @@ impl PlayApp {
                             _ => {}
                         },
                         CameraMode::Player => {
-                            if self.drag.is_some() {
+                            if self.drag.is_some() && !self.script_camera_active() {
                                 // Yaw offset and pitch are presentation-only:
-                                // they change the boom, never the player.
+                                // they change the boom, never the player. They
+                                // are ignored while a script camera is active.
                                 self.player_orbit_yaw -= dx * PLAYER_ORBIT_SENSITIVITY;
                                 self.player_orbit_pitch = (self.player_orbit_pitch
                                     + dy * PLAYER_ORBIT_SENSITIVITY)
@@ -4783,6 +4794,16 @@ impl ApplicationHandler for PlayApp {
         let cutscene_tick = self.cutscene_tick();
         if let Some(cutscene) = self.cutscene.as_mut() {
             cutscene.update(cutscene_tick);
+        }
+        if !self.cutscene_restored
+            && self.cutscene.is_some()
+            && self.script_camera_finished()
+        {
+            if let Some((yaw, pitch)) = self.cutscene_saved_orbit.take() {
+                self.player_orbit_yaw = yaw;
+                self.player_orbit_pitch = pitch;
+            }
+            self.cutscene_restored = true;
         }
         self.apply_script_anim();
         print_interaction_lines(&mut self.frame);
