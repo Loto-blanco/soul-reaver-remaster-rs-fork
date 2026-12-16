@@ -148,6 +148,7 @@ const FALL_CLIP: PlayerClip = PlayerClip::once(36, 4);
 use crate::engine::determinism::{WorldEntry, WorldState, world_state_hash_with_interactions};
 use crate::engine::events::{EngineEvent, EventQueue};
 use crate::engine::input::{InputButton, InputEvent, InputFrame, InputQueue};
+use crate::engine::event_runtime::{EventRuntime, UNIT_ENTERED};
 use crate::engine::interaction::{
     ActivateTarget, InteractOutcome, InteractTrigger, InteractionLayer,
 };
@@ -512,6 +513,9 @@ pub struct FrameState {
     /// Player-driven open/closed state, closed-door collision and the activation
     /// log. See [`crate::engine::interaction`].
     interaction: InteractionLayer,
+    /// The unit's event scripts, and the signals they armed that nobody took yet.
+    event_runtime: Option<EventRuntime>,
+    armed_signals: Vec<usize>,
     spawn_queue: Vec<DeferredSpawn>,
     despawn_queue: Vec<LiveId>,
     scene: Vec<RenderItem>,
@@ -590,6 +594,8 @@ impl FrameState {
             player_stood: None,
             player_rescues: 0,
             interaction: InteractionLayer::new(true),
+            event_runtime: None,
+            armed_signals: Vec::new(),
             spawn_queue: Vec::new(),
             despawn_queue: Vec::new(),
             scene: Vec::new(),
@@ -738,6 +744,11 @@ impl FrameState {
         std::mem::swap(&mut self.sense_turn, &mut next.sense_turn);
         std::mem::swap(&mut self.interaction, &mut next.interaction);
         self.interaction.trade_run(&mut next.interaction);
+        std::mem::swap(&mut self.event_runtime, &mut next.event_runtime);
+        std::mem::swap(&mut self.armed_signals, &mut next.armed_signals);
+        if let Some(events) = &mut self.event_runtime {
+            events.signal(UNIT_ENTERED);
+        }
         std::mem::swap(&mut self.spawn_queue, &mut next.spawn_queue);
         std::mem::swap(&mut self.despawn_queue, &mut next.despawn_queue);
         let was = std::mem::replace(&mut next.realm, self.realm);
@@ -851,6 +862,7 @@ impl FrameState {
         self.sense_turns = SenseTurns::default();
         self.sense_turn = None;
         self.interaction.enter_unit();
+        self.set_event_runtime(None);
         self.spawn_queue.clear();
         self.despawn_queue.clear();
         self.events = EventQueue::new();
@@ -862,6 +874,27 @@ impl FrameState {
         if self.realm.vertex_weight() != 0 {
             self.apply_realm_geometry();
         }
+    }
+
+    /// Give the unit its event scripts. One that holds the player is entered.
+    pub fn set_event_runtime(&mut self, mut events: Option<EventRuntime>) {
+        if let Some(events) = events.as_mut().filter(|_| self.player.is_some()) {
+            events.signal(UNIT_ENTERED);
+        }
+        (self.event_runtime, self.armed_signals) = (events, Vec::new());
+    }
+
+    pub fn events(&self) -> Option<&EventRuntime> {
+        self.event_runtime.as_ref()
+    }
+
+    pub fn events_mut(&mut self) -> Option<&mut EventRuntime> {
+        self.event_runtime.as_mut()
+    }
+
+    /// The signals the monitors armed since the last call.
+    pub fn take_armed(&mut self) -> Vec<usize> {
+        std::mem::take(&mut self.armed_signals)
     }
 
     /// The material/spectral realm state.
@@ -1626,11 +1659,15 @@ impl FrameState {
     ///
     /// The original coordinator runs the realm morph step at the head of this
     /// stage, immediately before the per-unit `Processing unit %s` pass, and only
-    /// while a morph is running. The unit scripts themselves are still a no-op.
+    /// while a morph is running. Then the unit's monitors look at the world once.
     fn stage_script_units(&mut self) {
         // A unit beside the player's takes the realm from it.
         if self.guest.is_none() && self.realm.step(TICK_TIME_MULT) {
             self.apply_realm_geometry();
+        }
+        if let Some(mut events) = self.event_runtime.take() {
+            self.armed_signals.extend(events.poll(self));
+            self.event_runtime = Some(events);
         }
     }
 

@@ -1,7 +1,8 @@
 # event-runtime - live monitors and armed-signal cutscene trigger
 
-`src/engine/event_runtime.rs` runs the loaded unit's event script during
-windowed play. It covers the gameplay trigger subset without a full VM.
+`src/engine/event_runtime.rs` runs the event scripts of the player's unit and of
+the units around him, once per tick, inside the simulation: with a window and
+`--headless` alike. It covers the gameplay trigger subset without a full VM.
 
 ## Model
 - Every positive-control signal (`control > 0`) is a per-tick monitor. For
@@ -23,6 +24,49 @@ windowed play. It covers the gameplay trigger subset without a full VM.
 - Newly armed signals are returned by `poll`; `PlayApp` queues them and starts
   the cutscene of the first one whose per-signal loaders produce a mode-5
   camera. On restore the signal is finished (`current_stream = 0`).
+
+## The engine's own signals
+
+Scripts name room signal blocks by number. Four negative numbers are sent by the
+engine, and the level header points at the block of each:
+
+| Signal | Header | When | Units that have it |
+|---|---|---|---|
+| `-2` | `0xB4` | the world settles in the material realm | 25 |
+| `-3` | `0xB8` | the world settles in the spectral realm | 23 |
+| `-4` | `0xBC` | the unit was loaded | 286 |
+| `-5` | `0xC0` | Raziel entered the unit | 312 |
+
+A signal is true for one evaluation, and so is the one of a trigger face. `-4` is
+how a level puts things back as he left them: "a saved variable is 1 and the unit
+was just loaded: the door is open".
+
+## Places
+
+`==` between two places is not exact. The left one says how near is enough:
+
+| Attribute | Numbers after it | Same place |
+|---|---|---|
+| none | | within 160 on each axis |
+| `0x17` | radius | in a ball |
+| `0x18` | radius, height | in a cylinder |
+| `0x19` | x, y, z | in a box, sizes to each side |
+
+Attributes `6`, `7` and `8` of a place are its x, y and z. In the scripts of the
+game these are the zones that start nearly everything.
+
+A button word equals a number when it holds all the bits of it. `0x14` and `0x15`
+of the player tell whether the world is settled in the spectral or the material
+realm. A clause may be a bare attribute, true when it is not 0. Each signal numbers
+its objects on its own, so a value belongs to the object's authored id.
+
+## Census
+
+`tools/py/event_attributes.py` counts what all the scripts read and do: 4110
+records. With a unit it prints that unit's scripts as text.
+
+In 326 levels walked at random for 20 seconds (`roam_levels.py`), the scripts of
+185 acted.
 
 ## Per-signal loaders
 `script_camera::load_for_signal`, `script_voice::load_for_signal`,

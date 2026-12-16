@@ -6,7 +6,8 @@ Usage (inside tools/py, without -I, because it imports another script):
 It runs `--play --headless` with a random input script in every level that has a
 start for him (or in the named ones), eight at a time. The same seed gives the
 same walk, so two versions of the engine can be compared. It reports errors,
-falls out of a level, doorways crossed and the ticks a wall stopped him.
+falls out of a level, doorways crossed, the ticks a wall stopped him and in how
+many levels an event script acted.
 """
 import concurrent.futures
 import random
@@ -35,10 +36,11 @@ def roam(exe, archive, unit, seed, ticks):
     try:
         done = subprocess.run(command, capture_output=True, text=True, timeout=300)
     except subprocess.TimeoutExpired:
-        return unit, 'timeout', 0, 0, 0
+        return unit, 'timeout', 0, 0, 0, 0
     number = lambda pattern: int((re.search(pattern, done.stdout) or [0, 0])[1])
     error = '' if done.returncode == 0 else (done.stdout + done.stderr).strip()[-200:]
-    return unit, error, number(r'fell out=(\d+)'), number(r'blocked_ticks=(\d+)'), done.stdout.count('warp from')
+    return unit, error, number(r'fell out=(\d+)'), number(r'blocked_ticks=(\d+)'), done.stdout.count('warp from'), \
+        number(r'scripts ran=(\d+)')
 
 
 def main(argv):
@@ -56,6 +58,7 @@ def main(argv):
     print('%d levels, %d ticks each' % (len(walks), ticks))
     print('doorways crossed: %d' % sum(walk[4] for walk in walks))
     print('ticks against a wall: %d on average' % (sum(walk[3] for walk in walks) / max(len(walks), 1)))
+    print('levels whose scripts acted: %d' % sum(walk[5] > 0 for walk in walks))
     print('fell out of %d: %s' % (len(fell), ', '.join(fell)))
     for unit, error, *_ in walks:
         if error:

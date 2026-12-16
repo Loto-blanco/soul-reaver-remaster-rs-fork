@@ -268,9 +268,8 @@ its material shape, with the way to the other one.
 
 ### 5.4 What is missing
 
-The spectral vertex colours and the fog are computed and **not drawn yet**: the
-renderer has no colour per vertex. So the shape of the spectral realm is exact and
-its light is not. The sound and the music of the shift are missing too.
+Only the sound and the music of the shift. The colours of the vertices, the back
+colour and the fog are drawn too, and change with the same weight as the shape.
 
 ## 6. Do it yourself
 
