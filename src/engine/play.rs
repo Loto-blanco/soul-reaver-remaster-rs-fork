@@ -3814,8 +3814,8 @@ impl PlayApp {
         };
         if let Some(puppet) = puppet {
             if !self.script_puppet_started && tick >= puppet.start_tick {
-                self.script_puppet_started = true;
                 if let Some(actor) = self.actors.actor_mut(player) {
+                    self.script_puppet_started = true;
                     let clip = StateClip {
                         clip: puppet.clip,
                         interp_frames: puppet.blend_frames,
@@ -3824,12 +3824,12 @@ impl PlayApp {
                         serial: 0,
                         torso: false,
                     };
-                    actor.force_clip(tick, Some(clip));
+                    actor.force_cutscene_clip(tick, clip);
                 }
             }
             if !self.script_puppet_ended && puppet.end_tick.is_some_and(|end| tick >= end) {
-                self.script_puppet_ended = true;
                 if let Some(actor) = self.actors.actor_mut(player) {
+                    self.script_puppet_ended = true;
                     actor.use_cutscene_animation(None);
                 }
             }
@@ -3902,7 +3902,7 @@ impl PlayApp {
             });
         }
         if let Some(anim) = &self.script_anim
-            && let Some(place) = anim.place
+            && !anim.place.is_empty()
             && let Some(puppet) = anim.puppet
         {
             let tick = self.frame.ticks();
@@ -3910,13 +3910,25 @@ impl PlayApp {
                 && puppet.end_tick.is_none_or(|end| tick < end)
                 && let Some(id) = player
             {
-                let yaw_binary = player_model_yaw(Some(f32::from(place.yaw)));
-                let position = [0, 1, 2].map(|axis| i32::from(place.position[axis]));
+                let (mut position, mut yaw) = (None, None);
+                for cue in &anim.place {
+                    if cue.tick > tick { break; }
+                    if let Some(value) = cue.position { position = Some(value); }
+                    if let Some(value) = cue.yaw { yaw = Some(value); }
+                }
+                let position = position.map(|position| [0, 1, 2].map(|axis| i32::from(position[axis])));
+                let yaw_binary = yaw.map(|yaw| player_model_yaw(Some(f32::from(yaw))));
                 if let Some(pose) = poses.iter_mut().find(|pose| pose.actor == id) {
-                    pose.yaw_binary = yaw_binary;
-                    pose.position = Some(position);
-                } else {
-                    poses.push(ActorPose { actor: id, yaw_binary, animation: None, events: Vec::new(), position: Some(position) });
+                    if let Some(position) = position { pose.position = Some(position); }
+                    if let Some(yaw_binary) = yaw_binary { pose.yaw_binary = yaw_binary; }
+                } else if let Some(position) = position {
+                    poses.push(ActorPose {
+                        actor: id,
+                        yaw_binary: yaw_binary.unwrap_or_else(|| player_model_yaw(None)),
+                        animation: None,
+                        events: Vec::new(),
+                        position: Some(position),
+                    });
                 }
             }
         }

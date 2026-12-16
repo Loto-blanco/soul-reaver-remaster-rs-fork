@@ -38,15 +38,16 @@ impl AnimCue {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PuppetShow { pub start_tick: u64, pub end_tick: Option<u64>, pub clip: usize, pub blend_frames: u8 }
 
-/// Where the script places the player (`P 0x4C/0x4D` from a marker record).
+/// One timed player placement update from a marker: position (`P 0x4C`) and/or
+/// facing (`P 0x4D`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PlayerPlace { pub position: [i16; 3], pub yaw: i16 }
+pub struct PlaceCue { pub tick: u64, pub position: Option<[i16; 3]>, pub yaw: Option<i16> }
 
 /// The armed script's animate schedule, PuppetShow window and player placement.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ScriptAnim { pub host: String, pub cues: Vec<AnimCue>, pub puppet: Option<PuppetShow>, pub place: Option<PlayerPlace> }
+pub struct ScriptAnim { pub host: String, pub cues: Vec<AnimCue>, pub puppet: Option<PuppetShow>, pub place: Vec<PlaceCue> }
 
-struct Schedule { host_desc: Option<u16>, cues: Vec<AnimCue>, voices: Vec<i32>, puppet: Option<PuppetShow>, place_pos: Option<u16>, place_rot: Option<u16> }
+struct Schedule { host_desc: Option<u16>, cues: Vec<AnimCue>, voices: Vec<i32>, puppet: Option<PuppetShow>, place_pos: Vec<(u64, u16)>, place_rot: Vec<(u64, u16)> }
 
 /// Walk the VM actions on the shared 60 Hz clock (`script_clock`): timers add
 /// `2 * n`, a voice reserves one tick and waits for a previous voice, and
@@ -56,7 +57,7 @@ fn schedule(actions: &[EventAction], blocking: impl FnMut(i32) -> Option<u64>) -
     let (mut host_desc, mut clip, mut end_frame) = (None, None, 0i32);
     let (mut cues, mut voices) = (Vec::new(), Vec::new());
     let (mut puppet_start, mut puppet_end, mut puppet_blend) = (None, None, 0u8);
-    let (mut place_pos, mut place_rot) = (None, None);
+    let (mut place_pos, mut place_rot) = (Vec::new(), Vec::new());
     for item in &scheduled {
         let action = item.action;
         match action.target.kind {
@@ -85,10 +86,10 @@ fn schedule(actions: &[EventAction], blocking: impl FnMut(i32) -> Option<u64>) -
                     puppet_start.get_or_insert(item.tick);
                 }
                 (0x4C, Some(Value::AttrRef { target, .. })) => {
-                    if let ObjId::Desc(index) = target.id { place_pos = Some(index); }
+                    if let ObjId::Desc(index) = target.id { place_pos.push((item.tick, index)); }
                 }
                 (0x4D, Some(Value::AttrRef { target, .. })) => {
-                    if let ObjId::Desc(index) = target.id { place_rot = Some(index); }
+                    if let ObjId::Desc(index) = target.id { place_rot.push((item.tick, index)); }
                 }
                 _ => {}
             },
@@ -148,12 +149,22 @@ pub fn load(root: &Path, world: &World, bigfile: &Path, token: &str, lang: &str)
         let instance = descriptor_instance_id(data, signal, desc)?;
         (0..report.objects.len()).find(|&slot| level::authored_instance_id(data, &report, slot) == Some(instance))
     };
-    let place = schedule.place_pos.and_then(descriptor_slot).and_then(|pos_slot| {
-        let rot_slot = schedule.place_rot.and_then(descriptor_slot).unwrap_or(pos_slot);
-        let pos = report.objects.get(pos_slot)?;
-        let rot = report.objects.get(rot_slot)?;
-        Some(PlayerPlace { position: pos.position, yaw: rot.rotation[2] })
-    });
+    let mut place: Vec<PlaceCue> = Vec::new();
+    for &(tick, desc) in &schedule.place_pos {
+        if let Some(slot) = descriptor_slot(desc)
+            && let Some(object) = report.objects.get(slot)
+        {
+            place.push(PlaceCue { tick, position: Some(object.position), yaw: None });
+        }
+    }
+    for &(tick, desc) in &schedule.place_rot {
+        if let Some(slot) = descriptor_slot(desc)
+            && let Some(object) = report.objects.get(slot)
+        {
+            place.push(PlaceCue { tick, position: None, yaw: Some(object.rotation[2]) });
+        }
+    }
+    place.sort_by_key(|cue| cue.tick);
     Ok(Some(ScriptAnim { host, cues: schedule.cues, puppet: schedule.puppet, place }))
 }
 

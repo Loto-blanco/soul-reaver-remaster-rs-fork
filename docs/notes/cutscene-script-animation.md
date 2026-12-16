@@ -49,10 +49,12 @@ The script's host is the animation **source**; the cues play on **Raziel**:
   blend. Each cue swaps the player actor to the host animation and forces its
   clip; `P 0x4F` restores the player's own animation and the normal idle
   (clip 55).
-- `P 0x4C = desc0.pos` / `P 0x4D = desc0.rot` place Raziel at the marker
-  `(36, 42, -6)` with facing `1026`: a render-only pose override for the
-  PuppetShow window (`ActorPose.position`, `packages/engine/scene` draw
-  world), so the simulation digest does not change.
+- `P 0x4C = desc.pos` / `P 0x4D = desc.rot` are **timed placement updates**:
+  each writes the marker's position or facing when its statement runs (the
+  `under1` intro moves Raziel between markers several times). They are applied
+  as render-only pose overrides during the PuppetShow window
+  (`ActorPose.position` / yaw, scene draw world); the simulation digest does
+  not change.
 
 ## Applying cues
 - Headless prints `script-anim host=<host> tick=<tick> clip=<clip> mode=<once|loop> end_frame=<end_frame>`
@@ -62,8 +64,9 @@ The script's host is the animation **source**; the cues play on **Raziel**:
   `0x20` value); each due cue swaps the player actor to the host `.SRA` loaded
   on Raziel's slot count and forces the clip (`interp_frames = end_frame`, the
   G2 crossfade, `leave_frames: 0`, `torso: false`); at `puppet.end_tick` the
-  player's own animation is restored. The placed `undhost` actor is no longer
-  forced.
+  player's own animation is restored. While a cutscene clip is held the normal
+  player state clips (`follow_player`) do not clear it; the placed `undhost`
+  actor is no longer forced.
 
 ## Playback semantics (confirmed against the original's G2 path)
 - Section time: 3000 units/s (100 per authored 1/30 s frame), so the 60 Hz

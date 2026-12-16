@@ -6,13 +6,16 @@ camera mode 5 (`docs/notes/event-binding.md`). Headless mode prints one
 
 ## The mode-5 rule
 - `focus1` is the eye spline and `focus2` the look-at spline.
-- The frame clock starts at the `camera mode 5` action tick (scheduled on the
-  shared script clock, so voice waits are included); frames advance at two
-  engine ticks per authored frame (`(tick - start) / 2`). Key advance clamps at
-  the last key.
-- Before the `mode 5` tick the script camera is not active: the window keeps
-  its normal camera (the player camera), and headless prints no `script-camera`
-  line. The original's pre-cutscene view is the gameplay camera.
+- **Every `camera mode 5` event starts a new shot** at its scheduled tick from
+  the current `focus1`/`focus2` pair: the camera cuts to it and its spline
+  clocks restart at 0. `MOVIE1` has one shot; the `under1` intro cuts between
+  many focus pairs (about 17 shots over its ~100 s) and freezes at `restore`.
+- Within a shot the frame clock starts at that shot's mode-5 tick; frames
+  advance at two engine ticks per authored frame (`(tick - shot_start) / 2`).
+  Key advance clamps at the last key.
+- Before the first `mode 5` tick the script camera is not active: the window
+  keeps its normal camera (the player camera), and headless prints no
+  `script-camera` line. The original's pre-cutscene view is the gameplay camera.
 - `eye = focus1.position_at(frame)`. The look-at point uses the original's
   mode-5 look-focus filter: the first active tick snaps to `focus2`'s first
   sample, then each 60 Hz tick moves 1/8 of the remaining distance toward the
@@ -47,15 +50,22 @@ tick 2000 eye=230,-678,325  target=-99,355,-17
 
 Mode 5 starts at tick 180 and `restore` is at tick 1806; tick 181 is frame 0
 (the eye spline's first key) and tick 2000 holds the frozen restore value.
-The game-start intro, `--unit under1 --cutscene EGL --ticks 60`, gives
-`script-camera mode=5 start=0 focus1=1 focus2=2 tick=60 eye=-20,-435,403
-target=-52,-10,287` (mode 5 at tick 0 from under1's primary `-1` signal).
+The game-start intro (`--unit under1 --cutscene EGL`) exercises the shot
+list:
+```text
+tick 60   focus1=1  focus2=2  eye=-20,-435,403   target=-52,-10,287
+tick 500  focus1=7  focus2=8  eye=313,-328,164   target=57,26,295
+tick 1500 focus1=19 focus2=20 eye=3215,1372,169  target=79,409,842
+tick 3000 focus1=34 focus2=35 eye=-581,1261,355  target=-86,33,163
+tick 6000 focus1=48 focus2=49 eye=4860,1931,39   target=-1697,989,1509
+```
 Windowed playtest: add `--textures <TEXTURES.BIG>`, drop `--headless --ticks`.
 
 ## Limits
 - Only mode 5 is implemented; smooth, roll and tilt are ignored (`smooth` is 0
-  in the cutscene scripts). The period adaptation of the look-focus filter and
-  the `cam+0x408` factor multiplier are not modelled.
+  in the cutscene scripts; roll is nonzero in the `under1` intro and is not
+  applied to the view up vector). The period adaptation of the look-focus
+  filter and the `cam+0x408` factor multiplier are not modelled.
 - The script camera is active only from its `mode 5` tick; voices and animate
   cues use the same script clock (`cutscene-script-voice.md`,
   `cutscene-script-animation.md`).
