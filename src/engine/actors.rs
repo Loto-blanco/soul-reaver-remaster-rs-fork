@@ -863,6 +863,9 @@ pub struct ActorAnimation {
     name: String,
     sra_file: String,
     animation: Arc<SraAnimation>,
+    /// The actor's own animation set while a cutscene swaps in another source
+    /// (the original plays the host's keylist on the player's skeleton).
+    base_animation: Option<Arc<SraAnimation>>,
     labels: ClipLabels,
     selector: ClipSelector,
     last_position: [i32; 3],
@@ -906,6 +909,28 @@ impl ActorAnimation {
             (_, Some(next)) => Some((next, tick)),
             (_, None) => None,
         };
+    }
+
+    /// Swap this actor onto another animation set for a cutscene: the original
+    /// plays the host's keylist on the player's skeleton. The first swap keeps
+    /// the actor's own set; `None` restores it and clears the forced clip.
+    pub fn use_cutscene_animation(&mut self, animation: Option<Arc<SraAnimation>>) {
+        match animation {
+            Some(animation) => {
+                if self.base_animation.is_none() {
+                    self.base_animation = Some(self.animation.clone());
+                }
+                if !Arc::ptr_eq(&self.animation, &animation) {
+                    self.animation = animation;
+                }
+            }
+            None => {
+                if let Some(base) = self.base_animation.take() {
+                    self.animation = base;
+                }
+                self.forced = None;
+            }
+        }
     }
 
     /// Name the records the monster's states play.
@@ -980,6 +1005,7 @@ impl ActorAnimation {
             sra_file,
             selector: ClipSelector::from_labels(labels, landing_ticks),
             animation,
+            base_animation: None,
             labels,
             last_position: [0; 3],
             last_tick: None,
@@ -1470,6 +1496,11 @@ impl ActorAnimations {
         &self.resolved
     }
 
+    /// The resolved actor for `id`, for cutscene animation overrides.
+    pub fn actor_mut(&mut self, id: LiveId) -> Option<&mut ActorAnimation> {
+        self.resolved.iter_mut().find(|actor| actor.id == id)
+    }
+
     pub fn unresolved(&self) -> &[UnresolvedActor] {
         &self.unresolved
     }
@@ -1576,6 +1607,7 @@ impl ActorAnimations {
                     yaw_binary: yaw,
                     animation,
                     events: std::mem::take(&mut actor.fired),
+                    position: None,
                 });
             }
         }
@@ -1621,6 +1653,7 @@ impl ActorAnimations {
                 },
                 animation,
                 events: Vec::new(),
+                position: None,
             });
         }
         poses

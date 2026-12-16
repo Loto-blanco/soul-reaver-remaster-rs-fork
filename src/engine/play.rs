@@ -2799,6 +2799,17 @@ fn open_window(
     // lazily then (one pass, never per frame) instead of seeing only the player.
     // The clips ship beside the archive, so the window finds them by itself.
     let actor_dir = options.sra_dir.clone().or_else(|| clips_beside(&options.bigfile));
+    // The script's host is the animation source: its `.SRA` is loaded on the
+    // player's skeleton slot count (Raziel), not the placed host model's.
+    let cutscene_animation = script_anim.as_ref().and_then(|anim| {
+        let directory = actor_dir.as_deref()?;
+        let path = directory.join(format!("{}.SRA", anim.host.to_ascii_uppercase()));
+        let bytes = std::fs::read(&path).ok()?;
+        let slots = assets.bone_count(PLAYER_NAME)?;
+        crate::sra::SraAnimation::load_beside(&path, bytes, slots)
+            .ok()
+            .map(std::sync::Arc::new)
+    });
     let actor_store = options.labels_store_sources();
     let actor_exclude = options.sra.is_some().then(|| frame.player()).flatten();
     // The initial scene is the complete set of pages the first frame draws.
@@ -2890,6 +2901,9 @@ fn open_window(
         cutscene,
         script_anim,
         script_anim_cursor: 0,
+        cutscene_animation,
+        script_puppet_started: false,
+        script_puppet_ended: false,
     };
     event_loop
         .run_app(&mut app)
@@ -3527,7 +3541,7 @@ fn turn_monsters(poses: &mut Vec<ActorPose>, unit: &FrameState) {
     for (&id, brain) in unit.monsters() {
         if !poses.iter().any(|pose| pose.actor == id) {
             let yaw_binary = brain.facing() as f32;
-            poses.push(ActorPose { actor: id, yaw_binary, animation: None, events: Vec::new() });
+            poses.push(ActorPose { actor: id, yaw_binary, animation: None, events: Vec::new(), position: None });
         }
     }
 }
@@ -3607,6 +3621,11 @@ struct PlayApp {
     script_anim: Option<ScriptAnim>,
     /// The next cue of `script_anim` still to apply.
     script_anim_cursor: usize,
+    /// The host animation set loaded on the player's skeleton for a cutscene.
+    cutscene_animation: Option<std::sync::Arc<crate::sra::SraAnimation>>,
+    /// Whether the PuppetShow base clip started / ended.
+    script_puppet_started: bool,
+    script_puppet_ended: bool,
 }
 
 impl PlayApp {
@@ -3784,6 +3803,60 @@ impl PlayApp {
         })
     }
 
+    /// Apply the cutscene's PuppetShow base clip, its host animation cues and
+    /// the animation-source swap on the player's actor (`script_anim`).
+    fn apply_script_anim(&mut self) {
+        let tick = self.frame.ticks();
+        let Some(player) = self.frame.player() else { return; };
+        let (host, puppet) = {
+            let Some(anim) = self.script_anim.as_ref() else { return; };
+            (anim.host.clone(), anim.puppet)
+        };
+        if let Some(puppet) = puppet {
+            if !self.script_puppet_started && tick >= puppet.start_tick {
+                self.script_puppet_started = true;
+                if let Some(actor) = self.actors.actor_mut(player) {
+                    let clip = StateClip {
+                        clip: puppet.clip,
+                        interp_frames: puppet.blend_frames,
+                        mode: PlaybackLoop::Loop,
+                        leave_frames: 0,
+                        serial: 0,
+                        torso: false,
+                    };
+                    actor.force_clip(tick, Some(clip));
+                }
+            }
+            if !self.script_puppet_ended && puppet.end_tick.is_some_and(|end| tick >= end) {
+                self.script_puppet_ended = true;
+                if let Some(actor) = self.actors.actor_mut(player) {
+                    actor.use_cutscene_animation(None);
+                }
+            }
+        }
+        loop {
+            let Some(cue) = self.script_anim.as_ref().and_then(|anim| anim.cues.get(self.script_anim_cursor).copied()) else { break; };
+            if cue.tick > tick { break; }
+            let Some(host_animation) = self.cutscene_animation.clone() else { break; };
+            let cursor = self.script_anim_cursor;
+            let Some(actor) = self.actors.actor_mut(player) else { break; };
+            actor.use_cutscene_animation(Some(host_animation));
+            let clip = StateClip {
+                clip: cue.clip,
+                // G2: the script end value is the crossfade duration in
+                // 100-unit steps, i.e. the engine's interpolation frames.
+                interp_frames: cue.end_frame.clamp(0, 255) as u8,
+                mode: if cue.mode == AnimMode::Loop { PlaybackLoop::Loop } else { PlaybackLoop::Once },
+                leave_frames: 0,
+                serial: cursor as u64 + 1,
+                torso: false,
+            };
+            actor.force_clip(tick, Some(clip));
+            outln!("script-anim applied actor=raziel host={host} tick={tick} clip={}", cue.clip);
+            self.script_anim_cursor += 1;
+        }
+    }
+
     /// Every live actor's pose for this frame.
     ///
     /// Per-actor animations from `--sra-dir` are observed first; the legacy
@@ -3825,7 +3898,27 @@ impl PlayApp {
                 yaw_binary: facing.yaw_binary,
                 animation: facing.animation,
                 events: Vec::new(),
+                position: None,
             });
+        }
+        if let Some(anim) = &self.script_anim
+            && let Some(place) = anim.place
+            && let Some(puppet) = anim.puppet
+        {
+            let tick = self.frame.ticks();
+            if tick >= puppet.start_tick
+                && puppet.end_tick.is_none_or(|end| tick < end)
+                && let Some(id) = player
+            {
+                let yaw_binary = player_model_yaw(Some(f32::from(place.yaw)));
+                let position = [0, 1, 2].map(|axis| i32::from(place.position[axis]));
+                if let Some(pose) = poses.iter_mut().find(|pose| pose.actor == id) {
+                    pose.yaw_binary = yaw_binary;
+                    pose.position = Some(position);
+                } else {
+                    poses.push(ActorPose { actor: id, yaw_binary, animation: None, events: Vec::new(), position: Some(position) });
+                }
+            }
         }
         poses
     }
@@ -4323,33 +4416,7 @@ impl ApplicationHandler for PlayApp {
             let tick = self.frame.ticks();
             cutscene.update(tick);
         }
-        if let Some(anim) = &self.script_anim {
-            let tick = self.frame.ticks();
-            while let Some(cue) = anim.cues.get(self.script_anim_cursor) {
-                if cue.tick > tick {
-                    break;
-                }
-                let clip = StateClip {
-                    clip: cue.clip,
-                    // G2: the script end value is the crossfade duration in
-                    // 100-unit steps, i.e. the engine's interpolation frames.
-                    interp_frames: cue.end_frame.clamp(0, 255) as u8,
-                    mode: if cue.mode == AnimMode::Loop {
-                        PlaybackLoop::Loop
-                    } else {
-                        PlaybackLoop::Once
-                    },
-                    leave_frames: 0,
-                    serial: self.script_anim_cursor as u64 + 1,
-                    torso: false,
-                };
-                if !self.actors.force_clip_by_name(&anim.host, tick, Some(clip)) {
-                    break;
-                }
-                outln!("script-anim applied host={} tick={} clip={}", anim.host, tick, clip.clip);
-                self.script_anim_cursor += 1;
-            }
-        }
+        self.apply_script_anim();
         print_interaction_lines(&mut self.frame);
         if let Some(door) = self.frame.take_crossing()
             && let Err(error) = self.walk_through(&door)
