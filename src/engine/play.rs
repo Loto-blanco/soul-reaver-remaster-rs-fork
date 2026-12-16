@@ -2889,6 +2889,8 @@ fn open_window(
         cam_height: options.cam_height.unwrap_or(PLAYER_CAMERA_HEIGHT),
         player_orbit_yaw: 0.0,
         player_orbit_pitch: 0.0,
+        cutscene_saved_orbit: None,
+        cutscene_restored: false,
         last_frame: Instant::now(),
         last_dt: 0.0,
         init_error: None,
@@ -2924,6 +2926,7 @@ fn open_window(
         script_vmo_cursor: 0,
         script_sound_cursor: 0,
         vmo_active: BTreeMap::new(),
+        vmo_table: crate::vmo::VmoTable::default(),
         sound_state: BTreeMap::new(),
         cutscene_animation,
         script_puppet_started: false,
@@ -2937,6 +2940,7 @@ fn open_window(
         mute: options.mute,
         cutscene_start_tick: 0,
     };
+    app.reload_vmo_table();
     if !app.explicit_cutscene {
         app.reload_auto_cutscene();
     }
@@ -3643,6 +3647,10 @@ struct PlayApp {
     player_orbit_yaw: f32,
     /// Mouse pitch offset around the player boom, in radians. Presentation only.
     player_orbit_pitch: f32,
+    /// Player camera orbit snapshot saved when a cutscene opens, restored at
+    /// its restore tick (the original camera-mode snapshot).
+    cutscene_saved_orbit: Option<(f32, f32)>,
+    cutscene_restored: bool,
     last_frame: Instant,
     last_dt: f32,
     init_error: Option<String>,
@@ -3701,6 +3709,8 @@ struct PlayApp {
     script_sound_cursor: usize,
     /// Active VMO objects applied from `VmObject 0xD/0xE` cues (renderer hook).
     vmo_active: BTreeMap<String, bool>,
+    /// Parsed room VMO table of the loaded unit (names/kinds/blob pointers).
+    vmo_table: crate::vmo::VmoTable,
     /// Applied SFX state per sound descriptor: (playing, volume, pitch).
     sound_state: BTreeMap<u16, (bool, i32, i32)>,
     /// The host animation set loaded on the player's skeleton for a cutscene.
@@ -3778,6 +3788,8 @@ impl PlayApp {
         self.script_puppet_started = false;
         self.script_puppet_ended = false;
         self.runtime_media_end = None;
+        self.cutscene_saved_orbit = None;
+        self.cutscene_restored = false;
     }
 
     fn load_cutscene_host_animation(&mut self) {
@@ -3809,6 +3821,7 @@ impl PlayApp {
         outln!("{label} token={} lang={} lines={}", auto.token, self.lang, auto.timeline.line_count());
         self.cutscene = Some(CutsceneApp::new(auto.timeline, SceneCamera::Script(auto.camera), voice));
         self.script_anim = auto.script_anim;
+        self.cutscene_saved_orbit = Some((self.player_orbit_yaw, self.player_orbit_pitch));
         self.load_cutscene_host_animation();
     }
 
@@ -3852,6 +3865,7 @@ impl PlayApp {
         );
         self.cutscene = Some(CutsceneApp::new(media.timeline, SceneCamera::None, voice));
         self.script_anim = media.script_anim;
+        self.cutscene_saved_orbit = Some((self.player_orbit_yaw, self.player_orbit_pitch));
         self.load_cutscene_host_animation();
         true
     }
@@ -3859,7 +3873,30 @@ impl PlayApp {
     /// Restart the cutscene window for the unit now loaded: a primary
     /// `control == -1` mode-5 script starts automatically, otherwise any old
     /// auto cutscene is cleared. Explicit `--cutscene` never enters here.
+    fn reload_vmo_table(&mut self) {
+        let Ok(bytes) = self.frame.world().level.source.bytes(&self.bigfile) else {
+            self.vmo_table = crate::vmo::VmoTable::default();
+            return;
+        };
+        let Ok(unit) = crate::level::parse_pcm_bytes(&bytes) else {
+            self.vmo_table = crate::vmo::VmoTable::default();
+            return;
+        };
+        self.vmo_table = crate::vmo::parse(&bytes[unit.structure.data_base..]).unwrap_or_default();
+    }
+
+    /// Active VMO entries (table entry + enabled) for the renderer hook.
+    #[allow(dead_code)]
+    fn active_vmo_entries(&self) -> Vec<(&crate::vmo::VmoEntry, bool)> {
+        self.vmo_table
+            .entries
+            .iter()
+            .filter_map(|entry| self.vmo_active.get(&entry.name).map(|enabled| (entry, *enabled)))
+            .collect()
+    }
+
     fn reload_auto_cutscene(&mut self) {
+        self.reload_vmo_table();
         if self.explicit_cutscene {
             return;
         }
@@ -4120,6 +4157,12 @@ impl PlayApp {
         for _ in 0..due_vmo {
             if let Some(cue) = self.script_anim.as_ref().and_then(|anim| anim.vmo.get(self.script_vmo_cursor)) {
                 self.vmo_active.insert(cue.object.clone(), cue.enabled);
+                if let Some(entry) = self.vmo_table.entries.iter().find(|entry| entry.name == cue.object) {
+                    outln!(
+                        "script-vmo entry object={} kind={} parameter={} blob=0x{:X}",
+                        entry.name, entry.kind, entry.parameter, entry.blob_offset
+                    );
+                }
                 outln!("script-vmo applied object={} tick={} enabled={}", cue.object, cue.tick, cue.enabled);
             }
             self.script_vmo_cursor += 1;
@@ -4610,9 +4653,10 @@ impl PlayApp {
                             _ => {}
                         },
                         CameraMode::Player => {
-                            if self.drag.is_some() {
+                            if self.drag.is_some() && !self.script_camera_active() {
                                 // Yaw offset and pitch are presentation-only:
-                                // they change the boom, never the player.
+                                // they change the boom, never the player. They
+                                // are ignored while a script camera is active.
                                 self.player_orbit_yaw -= dx * PLAYER_ORBIT_SENSITIVITY;
                                 self.player_orbit_pitch = (self.player_orbit_pitch
                                     + dy * PLAYER_ORBIT_SENSITIVITY)
@@ -4783,6 +4827,18 @@ impl ApplicationHandler for PlayApp {
         let cutscene_tick = self.cutscene_tick();
         if let Some(cutscene) = self.cutscene.as_mut() {
             cutscene.update(cutscene_tick);
+        }
+        if !self.cutscene_restored
+            && self.cutscene.is_some()
+            && self.script_camera_finished()
+        {
+            if let Some((yaw, pitch)) = self.cutscene_saved_orbit.take() {
+                self.player_orbit_yaw = yaw;
+                self.player_orbit_pitch = pitch;
+            }
+            self.cutscene = None;
+            self.mode = CameraMode::Player;
+            self.cutscene_restored = true;
         }
         self.apply_script_anim();
         print_interaction_lines(&mut self.frame);
