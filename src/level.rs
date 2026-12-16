@@ -601,6 +601,85 @@ fn geometry_report(data: &[u8]) -> Result<GeometryReport, LevelError> {
 pub struct RoomTriangles {
     pub vertices: Vec<[i32; 3]>,
     pub faces: Vec<[u32; 3]>,
+    pub groups: Vec<TerrainGroup>,
+    /// The place in `groups` of the group each face belongs to. Faces past its
+    /// end belong to none: an edited level may add them.
+    pub face_groups: Vec<u16>,
+}
+
+/// Faces that level scripts hide, show and open together
+/// (`docs/notes/terrain-groups.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TerrainGroup {
+    pub id: i16,
+    pub flags: u16,
+}
+
+impl TerrainGroup {
+    /// It is not drawn.
+    pub const HIDDEN: u16 = 1;
+    /// Nothing collides with it.
+    pub const OPEN: u16 = 2;
+}
+
+impl RoomTriangles {
+    /// The faces whose group has none of these flags.
+    pub fn faces_without(&self, flags: u16) -> impl Iterator<Item = (usize, [u32; 3])> + '_ {
+        self.faces.iter().copied().enumerate().filter(move |(face, _)| {
+            let group = self.face_groups.get(*face).and_then(|group| self.groups.get(usize::from(*group)));
+            group.is_none_or(|group| group.flags & flags == 0)
+        })
+    }
+
+    /// The faces that stand in the way.
+    pub fn solid_faces(&self) -> Vec<[u32; 3]> {
+        self.faces_without(TerrainGroup::OPEN).map(|(_, face)| face).collect()
+    }
+}
+
+/// Room record: how many terrain groups there are, and where.
+const ROOM_GROUPS: usize = 0x44;
+const GROUP_STRIDE: usize = 36;
+/// In a group: its leaves, their end, its flags and its id.
+const GROUP_LEAVES: usize = 4;
+const GROUP_FLAGS: usize = 0x12;
+const GROUP_ID: usize = 0x1A;
+/// In a leaf: its first face and how many it has.
+const LEAF_STRIDE: usize = 48;
+const LEAF_FACES: usize = 8;
+
+/// The terrain groups of a room and the group of each of the `faces` in the
+/// file. Both are empty when the records do not give every face to one group.
+fn terrain_groups(data: &[u8], room: usize, faces: usize) -> (Vec<TerrainGroup>, Vec<u16>) {
+    let read = || {
+        let (count, at) = (read_u32(data, room + ROOM_GROUPS)? as usize, read_u32(data, room + ROOM_GROUPS + 4)? as usize);
+        if count.checked_mul(GROUP_STRIDE)?.checked_add(at)? > data.len() {
+            return None;
+        }
+        let (mut groups, mut runs) = (Vec::new(), Vec::new());
+        for record in (0..count).map(|index| at + index * GROUP_STRIDE) {
+            let leaves = read_u32(data, record + GROUP_LEAVES)? as usize..read_u32(data, record + GROUP_LEAVES + 4)? as usize;
+            for leaf in leaves.step_by(LEAF_STRIDE) {
+                let first = read_u32(data, leaf + LEAF_FACES)? as usize;
+                runs.push((first, usize::from(read_u16(data, leaf + LEAF_FACES + 4)?), groups.len() as u16));
+            }
+            groups.push(TerrainGroup { id: read_i16(data, record + GROUP_ID)?, flags: read_u16(data, record + GROUP_FLAGS)? });
+        }
+        // Leaves name faces by where the level was built with them, and an edited
+        // level may have moved the array: the lowest is its first face.
+        let start = runs.iter().map(|run| run.0).min()?;
+        let covered = runs.iter().map(|run| run.1).sum::<usize>();
+        if covered > faces {
+            return None;
+        }
+        let mut owners = vec![None; covered];
+        for (first, number, group) in runs {
+            let first = (first - start) / FACE_STRIDE;
+            owners.get_mut(first..first + number)?.fill(Some(group));
+        }
+        Some((groups, owners.into_iter().collect::<Option<_>>()?))
+    };
+    read().unwrap_or_default()
 }
 
 /// Room triangles as integers. This is the single parse step shared by the
@@ -648,7 +727,8 @@ fn all_room_triangles(data: &[u8]) -> Result<(RoomTriangles, Vec<(u16, [u32; 3])
     let (face_start, face_end) =
         array_range(data.len(), field(ROOM_FACE_OFFSET), faces, FACE_STRIDE)
             .ok_or(LevelError::GeometryArrayOutOfRange)?;
-    let mut triangles = RoomTriangles::default();
+    let (groups, owners) = terrain_groups(data, record, faces as usize);
+    let mut triangles = RoomTriangles { groups, ..RoomTriangles::default() };
     let mut triggers = Vec::new();
     for at in (vertex_start..vertex_end).step_by(VERTEX_STRIDE) {
         let mut xyz = [0i32; 3];
@@ -658,7 +738,7 @@ fn all_room_triangles(data: &[u8]) -> Result<(RoomTriangles, Vec<(u16, [u32; 3])
         }
         triangles.vertices.push(xyz);
     }
-    for at in (face_start..face_end).step_by(FACE_STRIDE) {
+    for (number, at) in (face_start..face_end).step_by(FACE_STRIDE).enumerate() {
         let mut face = [0u32; 3];
         for (slot, value) in face.iter_mut().enumerate() {
             let index = read_u16(data, at + 2 * slot).ok_or(LevelError::GeometryArrayOutOfRange)?;
@@ -671,6 +751,7 @@ fn all_room_triangles(data: &[u8]) -> Result<(RoomTriangles, Vec<(u16, [u32; 3])
             triggers.push((read_u16(data, at + FACE_TEXTURE_OFFSET).unwrap_or(u16::MAX), face));
         } else {
             triangles.faces.push(face);
+            triangles.face_groups.extend(owners.get(number));
         }
     }
     Ok((triangles, triggers))
@@ -3466,6 +3547,47 @@ mod tests {
         let count = data_base(2) + 16 + ROOM_VERTEX_COUNT;
         array[count..count + 4].copy_from_slice(&20u32.to_le_bytes());
         assert_eq!(geometry_of(&array).err(), Some(LevelError::GeometryArrayOutOfRange));
+    }
+
+    /// A room at 0 whose groups have these `(id, flags, [(first face, faces)])`
+    /// of a face array at 0x100.
+    fn grouped(groups: &[(i16, u16, &[(usize, u16)])]) -> Vec<u8> {
+        let mut data = vec![0; 0x400];
+        data[ROOM_GROUPS] = groups.len() as u8;
+        data[ROOM_GROUPS + 4] = 0x80;
+        let mut leaf = 0x200;
+        for (index, (id, flags, runs)) in groups.iter().enumerate() {
+            let record = 0x80 + index * GROUP_STRIDE;
+            data[record + GROUP_ID..][..2].copy_from_slice(&id.to_le_bytes());
+            data[record + GROUP_FLAGS..][..2].copy_from_slice(&flags.to_le_bytes());
+            data[record + GROUP_LEAVES..][..4].copy_from_slice(&(leaf as u32).to_le_bytes());
+            for (first, number) in *runs {
+                data[leaf + LEAF_FACES..][..4].copy_from_slice(&((0x100 + first * FACE_STRIDE) as u32).to_le_bytes());
+                data[leaf + LEAF_FACES + 4..][..2].copy_from_slice(&number.to_le_bytes());
+                leaf += LEAF_STRIDE;
+            }
+            data[record + GROUP_LEAVES + 4..][..4].copy_from_slice(&(leaf as u32).to_le_bytes());
+        }
+        data
+    }
+
+    #[test]
+    fn every_face_takes_the_group_whose_leaves_name_it() {
+        let data = grouped(&[(0, 0, &[(0, 1), (3, 1)]), (7, TerrainGroup::OPEN, &[(1, 2)])]);
+        let (groups, face_groups) = terrain_groups(&data, 0, 5);
+        assert_eq!(groups, [TerrainGroup { id: 0, flags: 0 }, TerrainGroup { id: 7, flags: 2 }]);
+        assert_eq!(face_groups, [0, 1, 1, 0]);
+        let room = RoomTriangles { faces: (0..5).map(|face| [face; 3]).collect(), groups, face_groups, ..Default::default() };
+        assert_eq!(room.solid_faces(), [[0; 3], [3; 3], [4; 3]], "an added face is in no group and stays solid");
+        assert_eq!(room.faces_without(TerrainGroup::HIDDEN).count(), 5);
+    }
+
+    #[test]
+    fn groups_that_leave_out_a_face_are_not_read() {
+        let hole = grouped(&[(0, 0, &[(0, 1), (2, 1)])]);
+        assert_eq!(terrain_groups(&hole, 0, 3), Default::default());
+        let more = grouped(&[(0, 0, &[(0, 4)])]);
+        assert_eq!(terrain_groups(&more, 0, 3), Default::default());
     }
 
     #[test]

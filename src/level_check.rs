@@ -135,7 +135,7 @@ fn unit_faults(
     match facts.objects.objects.iter().find(|object| object.name.eq_ignore_ascii_case("raziel")) {
         None => faults.push(Fault::NoStart),
         Some(start) => {
-            let walls = CollisionMesh::from_room_triangles(&facts.triangles.vertices, &facts.triangles.faces);
+            let walls = CollisionMesh::from_room_triangles(&facts.triangles.vertices, &facts.triangles.solid_faces());
             let [x, y, z] = start.position.map(i32::from);
             if walls.ground_height(x, y, z + FLOOR_MARGIN).is_none() {
                 faults.push(Fault::StartWithoutFloor);
@@ -245,7 +245,7 @@ mod tests {
                 link_table: links.iter().map(link).collect(),
             },
             objects: ObjectReport { objects, ..ObjectReport::default() },
-            triangles: RoomTriangles { vertices: vec![[0, 0, 0], [200, 0, 0], [0, 200, 0]], faces: vec![[0, 1, 2]] },
+            triangles: RoomTriangles { vertices: vec![[0, 0, 0], [200, 0, 0], [0, 200, 0]], faces: vec![[0, 1, 2]], ..RoomTriangles::default() },
             pages: [5, PAGES].into(),
             tiles: Default::default(),
         })

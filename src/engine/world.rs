@@ -100,7 +100,7 @@ impl World {
         let mut world = Self::from_report(unit_name, source.entry, &report);
         (world.level.source, world.level.experience) = (source, experience);
         world.collision =
-            CollisionMesh::from_room_triangles(&triangles.vertices, &triangles.faces);
+            CollisionMesh::from_room_triangles(&triangles.vertices, &triangles.solid_faces());
         world.room = triangles;
         world.morph = morph;
         world.doorways = doorways;
@@ -174,8 +174,9 @@ impl World {
                     .map(PlacedObject::from_record),
             );
             let base = u32::try_from(vertices.len()).unwrap_or(u32::MAX);
+            let solid = room.triangles.solid_faces();
             vertices.extend(room.triangles.vertices);
-            faces.extend(room.triangles.faces.iter().map(|face| {
+            faces.extend(solid.iter().map(|face| {
                 [
                     face[0].saturating_add(base),
                     face[1].saturating_add(base),
@@ -284,6 +285,7 @@ mod tests {
             RoomTriangles {
                 vertices: vec![[0, 0, 0], [4, 0, 0], [0, 4, 0]],
                 faces: vec![[0, 1, 2]],
+                ..RoomTriangles::default()
             },
         );
         let second = room(
@@ -292,6 +294,7 @@ mod tests {
             RoomTriangles {
                 vertices: vec![[10, 0, 0], [14, 0, 0], [10, 4, 0]],
                 faces: vec![[0, 1, 2]],
+                ..RoomTriangles::default()
             },
         );
 

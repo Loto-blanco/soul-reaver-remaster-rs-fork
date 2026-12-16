@@ -133,7 +133,7 @@ Evidence: `docs/notes/level-geometry.md`, `docs/notes/realm-morph.md`,
 | `+0x34` / `+0x38` | start / end pointer of the 12-byte texture records (§4.3) |
 | `+0x3C` | pointer to the **morph list** (§5.1), `0` = the room does not morph |
 | `+0x40` | pointer to the **spectral colour list** (§5.2), `0` = none |
-| `+0x44` / `+0x48` | count / pointer of the 36-byte BSP group records |
+| `+0x44` / `+0x48` | count / pointer of the 36-byte terrain groups: their faces, flags and id ([terrain-groups.md](notes/terrain-groups.md)) |
 | `+0x50` | pointer to the signal table that trigger faces index. It is a point inside the link table (§7), at most 464 bytes long with it: when the table moves or a record goes in, this pointer and the faces' offsets must follow |
 | `+0x4C` | pointer to the spectral face-normal index list, swapped in at the end of a morph |
 
@@ -382,8 +382,8 @@ result.
 
 - The archive name-hash algorithm.
 - The face attribute words, the room's 8-byte array, the `0x3C`-byte header
-  records, the 36-byte table, and the BSP group records' exact meaning. A tool
-  can rebuild BSP groups only once those are decoded. Until then, added faces
+  records, and the nodes of the trees of the terrain groups. A tool can rebuild
+  those trees only once the nodes are decoded. Until then, added faces
   work in this engine, which reads the face array and not the BSP, but not in
   the original.
 - The two tail words of a link record.

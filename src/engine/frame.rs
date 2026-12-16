@@ -149,6 +149,7 @@ use crate::engine::determinism::{WorldEntry, WorldState, world_state_hash_with_i
 use crate::engine::events::{EngineEvent, EventQueue};
 use crate::engine::input::{InputButton, InputEvent, InputFrame, InputQueue};
 use crate::engine::event_runtime::{EventRuntime, UNIT_ENTERED};
+use crate::level::TerrainGroup;
 use crate::engine::interaction::{
     ActivateTarget, InteractOutcome, InteractTrigger, InteractionLayer,
 };
@@ -920,6 +921,22 @@ impl FrameState {
         if self.world.morph.vertices.is_empty() {
             return;
         }
+        self.rebuild_collision();
+        // The same per-unit step then moves every anchored instance that has
+        // not moved by itself.
+        let weight = self.realm.vertex_weight();
+        for (id, anchor) in &mut self.anchors {
+            if let Ok(object) = self.live.get_mut(*id) {
+                if let Some(position) = anchor.follow(object.position, weight) {
+                    object.position = position;
+                }
+            }
+        }
+    }
+
+    /// The room as it is now: where the realm has its vertices, without the
+    /// terrain groups that a script opened.
+    fn rebuild_collision(&mut self) {
         let weight = self.realm.vertex_weight();
         let mut vertices = self.world.room.vertices.clone();
         for record in &self.world.morph.vertices {
@@ -927,16 +944,20 @@ impl FrameState {
                 *vertex = realm::morph_position(record, weight).map(i32::from);
             }
         }
-        self.world.collision = CollisionMesh::from_room_triangles(&vertices, &self.world.room.faces);
+        self.world.collision = CollisionMesh::from_room_triangles(&vertices, &self.world.room.solid_faces());
         self.interaction.room_changed();
-        // The same per-unit step then moves every anchored instance that has
-        // not moved by itself.
-        for (id, anchor) in &mut self.anchors {
-            if let Ok(object) = self.live.get_mut(*id) {
-                if let Some(position) = anchor.follow(object.position, weight) {
-                    object.position = position;
-                }
-            }
+    }
+
+    /// Take the terrain groups as the scripts left them.
+    fn set_terrain(&mut self, groups: &[TerrainGroup]) {
+        if self.world.room.groups == groups {
+            return;
+        }
+        let open = |groups: &[TerrainGroup]| groups.iter().map(|group| group.flags & TerrainGroup::OPEN).collect::<Vec<_>>();
+        let moved = open(&self.world.room.groups) != open(groups);
+        self.world.room.groups = groups.to_vec();
+        if moved {
+            self.rebuild_collision();
         }
     }
 
@@ -1680,6 +1701,7 @@ impl FrameState {
         }
         if let Some(mut events) = self.event_runtime.take() {
             self.armed_signals.extend(events.poll(self));
+            self.set_terrain(events.terrain());
             self.event_runtime = Some(events);
         }
     }
@@ -2378,6 +2400,7 @@ fn hooks_for_class(class: RenderClass) -> Hooks {
 #[cfg(test)]
 mod tests {
     use crate::engine::doorway::Doorway;
+    use crate::level::TerrainGroup;
     use super::{
         CullView, DEFAULT_CULL_RADIUS, FrameState, FrameStats, PLAYER_SPEED_UNITS_PER_TICK,
         STAGE_ORDER, Stage,
@@ -2593,6 +2616,23 @@ mod tests {
         frame
             .run_tick(ObjectTick::step(index))
             .expect("the synthetic frame must tick");
+    }
+
+    #[test]
+    fn a_terrain_group_stops_blocking_when_a_script_opens_it() {
+        let mut world = world_with_raziel();
+        world.room.vertices = vec![[-500, -500, 0], [500, -500, 0], [0, 500, 0]];
+        world.room.faces = vec![[0, 1, 2]];
+        world.room.groups = vec![TerrainGroup { id: 3, flags: TerrainGroup::HIDDEN }];
+        world.room.face_groups = vec![0];
+        world.collision = CollisionMesh::from_room_triangles(&world.room.vertices, &world.room.solid_faces());
+        let closed = world.collision.clone();
+        assert!(closed.has_ground(), "what is hidden still blocks");
+        let mut frame = FrameState::new(world);
+        frame.set_terrain(&[TerrainGroup { id: 3, flags: TerrainGroup::HIDDEN | TerrainGroup::OPEN }]);
+        assert!(!frame.world().collision.has_ground());
+        frame.set_terrain(&[TerrainGroup { id: 3, flags: TerrainGroup::HIDDEN }]);
+        assert_eq!(frame.world().collision, closed);
     }
 
     #[test]
