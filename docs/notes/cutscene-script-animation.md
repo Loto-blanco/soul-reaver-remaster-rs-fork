@@ -110,3 +110,4 @@ The script's host is the animation **source**; the cues play on **Raziel**:
 
 - PlayApp keeps mo_active: object -> enabled updated from the script-vmo applied cues, ready for the VMO renderer hook (effects are still not drawn).
 - `PlayApp` mantiene `sound_state: descriptor -> (playing, volume, pitch)` desde los `SoundCue` aplicados; el mezclador real de SFX sigue pendiente.
+- Host animation cues are also forced on the placed actor whose name matches the script host (`ActorAnimations::force_clip_by_name`) so non-player host models play the same clip timeline; the override is cleared at the PuppetShow end.
