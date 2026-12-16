@@ -126,7 +126,7 @@ pub fn run(signal_id: i16, steps: &[Step]) -> Result<EventRun, EventVmError> {
                 stack.push(Value::Number(value));
             }
             StepOp::DupEq(opcode) => return Err(EventVmError::UnsupportedStep { word, opcode: format!("dupeq 0x{opcode:X}") }),
-            StepOp::Block => return Err(EventVmError::UnsupportedStep { word, opcode: "block".to_string() }),
+            StepOp::Block => break,
         }
     }
     Ok(EventRun { signal_id, actions, ticks: tick, ended })
@@ -274,7 +274,7 @@ mod tests {
         assert_eq!(not_numbers, EventVmError::CompareNeedsNumbers { word: 0 });
         let timer = run(0, &[game(), attr(Kind::Game, 0x31, &[-3]), s(StepOp::Apply)]).unwrap_err();
         assert_eq!(timer, EventVmError::BadTimer { word: 0 });
-        for op in [StepOp::Block, StepOp::DupEq(0x11)] {
+        for op in [StepOp::DupEq(0x11)] {
             assert!(matches!(run(0, &[s(op)]).unwrap_err(), EventVmError::UnsupportedStep { word: 0, .. }));
         }
         assert_eq!(EventVmError::StackUnderflow { word: 4 }.exit_code(), 1);

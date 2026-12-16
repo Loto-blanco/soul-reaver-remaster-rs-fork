@@ -13,7 +13,7 @@ Read-only slice 4 note: clean-room value/action model only, no addresses, no gam
 - Timer `Game 0x31 <inline n>` advances the virtual tick after emitting, by `TICKS_PER_TIMER_UNIT * n`. The action's own tick is before the advance; `n < 0` or missing is `BadTimer`.
 - Timer rule CONFIRMED by the follow-up reverse-engineering pass: one authored frame unit is `0x1000` = 33 ms, and the engine's per-tick delta comes from measured elapsed milliseconds as `(elapsed_ms << 12) / 33` (about `0x80D`, i.e. `0x800`, at a 60 Hz tick, elapsed clamped to 66 ms). Timer `n` is `n` authored frames of 33 ms each, so two 60 Hz ticks per unit is the right fixed-step equivalent.
 - Voice `Game 0x76` does not advance the tick; the dry run does not simulate voice duration.
-- `math` (2 operands) now evaluates the original operation ids: 1 add, 2 sub, 3 mul, 4 div, 5 mod, 6 gt, 7 lt, 8 ge, 9 le, 10 eq, 11 ne, 12 bit-and; numeric operands only. `dupeq` and `block` remain `UnsupportedStep`. The decoder now pops two operands (the per-opcode numbers 2,3,4,6,8,7,9,5 are operation ids, not operand counts).
+- `math` (2 operands) now evaluates the original operation ids: 1 add, 2 sub, 3 mul, 4 div, 5 mod, 6 gt, 7 lt, 8 ge, 9 le, 10 eq, 11 ne, 12 bit-and; numeric operands only. `block` ends the current record (dry-run, condition fails closed, action stops); `dupeq` remains `UnsupportedStep`. The decoder now pops two operands (the per-opcode numbers 2,3,4,6,8,7,9,5 are operation ids, not operand counts).
 ## Action names
 `Game 0x76` -> `voice <n>`, `0x31` -> `timer <inline0>`, `0x96` -> `movie <n>`.
 `Camera 0x10` mode, `0x43` smooth, `0x44/0x45` focus1/focus2, `0x47` distance, `0x48` restore, `0x09/0x46` tilt, `0x68/0x69` roll.
