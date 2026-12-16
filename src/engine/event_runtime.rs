@@ -150,6 +150,7 @@ impl EventRuntime {
     /// armed this tick (in slot order).
     pub fn poll(&mut self, frame: &FrameState) -> Vec<usize> {
         self.ticks = self.ticks.saturating_add(1);
+        self.advance_splines();
         let word = controller_word(frame);
         let pos = frame.player_position().unwrap_or([0; 3]);
         let monitors: Vec<usize> = self
@@ -208,6 +209,26 @@ impl EventRuntime {
             }
         }
         armed
+    }
+
+    /// Advance the key time of every spline marked playing (one key unit per
+    /// poll; script writes to `0x0F/0x28` and play/stop actions `0x10/0x2A`,
+    /// `0x0D/0x29`, `0x0E` are honoured).
+    fn advance_splines(&mut self) {
+        let mut playing: Vec<u16> = self
+            .spline_values
+            .iter()
+            .filter(|((_, attr, inline), value)| {
+                inline.is_empty() && (*attr == 0x0D || *attr == 0x29) && **value != 0
+            })
+            .map(|((desc, _, _), _)| *desc)
+            .collect();
+        playing.sort_unstable();
+        playing.dedup();
+        for desc in playing {
+            let key = self.spline_values.get(&(desc, 0x0F, Vec::new())).copied().unwrap_or(0);
+            self.spline_values.insert((desc, 0x0F, Vec::new()), key.wrapping_add(1));
+        }
     }
 
     fn schedule(&mut self, signal_index: usize, slot: usize, steps: Vec<Step>, pc: usize, delay: u64) {
@@ -292,7 +313,7 @@ impl EventRuntime {
                         Some(Val::Num(i32::from(self.states[target].vars[index])))
                     }
                     (Kind::Spline, attr, Id::Desc(desc)) => {
-                        let key = (desc, attr, inline.clone());
+                        let key = (desc, if attr == 0x28 { 0x0F } else { attr }, inline.clone());
                         self.spline_values.get(&key).map(|value| Val::Num(*value))
                     }
                     _ => None,
@@ -416,7 +437,8 @@ impl EventRuntime {
                 }
                 Val::Obj(Kind::Spline, Id::Desc(desc)) => {
                     if let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos) {
-                        self.spline_values.insert((*desc, *attr, inline.clone()), value);
+                        let attr = if *attr == 0x28 { 0x0F } else { *attr };
+                        self.spline_values.insert((*desc, attr, inline.clone()), value);
                     }
                 }
                 Val::Obj(Kind::Camera, _) => {
@@ -507,6 +529,21 @@ impl EventRuntime {
                         Val::Attr { target, attr: 0x48, .. } => {
                             if let Val::Obj(Kind::Camera, _) = *target {
                                 self.camera_mode = self.camera_saved.pop().unwrap_or(13);
+                            }
+                        }
+                        Val::Attr { target, attr, .. } if matches!(attr, 0x0D | 0x29 | 0x10 | 0x2A | 0x0E) => {
+                            if let Val::Obj(Kind::Spline, Id::Desc(desc)) = *target {
+                                let playing = match attr {
+                                    0x0E => {
+                                        let current = self.spline_values.get(&(desc, 0x0D, Vec::new())).copied().unwrap_or(0);
+                                        i32::from(current == 0)
+                                    }
+                                    _ => 1,
+                                };
+                                if matches!(attr, 0x10 | 0x2A) && !self.spline_values.contains_key(&(desc, 0x0F, Vec::new())) {
+                                    self.spline_values.insert((desc, 0x0F, Vec::new()), 0);
+                                }
+                                self.spline_values.insert((desc, 0x0D, Vec::new()), playing);
                             }
                         }
                         _ => {}
@@ -739,6 +776,19 @@ mod tests {
         assert_eq!(rt.states[1].vars[0], 6);
         assert_eq!(rt.exec_action(&dec, 0, 0, 0, [0; 3], &mut armed), None);
         assert_eq!(rt.states[1].vars[0], 5);
+    }
+
+    #[test]
+    fn playing_spline_advances_its_key_per_poll() {
+        let mut rt = runtime();
+        rt.spline_values.insert((1, 0x0F, Vec::new()), 10);
+        rt.spline_values.insert((1, 0x0D, Vec::new()), 1);
+        rt.advance_splines();
+        rt.advance_splines();
+        assert_eq!(rt.spline_values.get(&(1, 0x0F, Vec::new())), Some(&12));
+        rt.spline_values.insert((1, 0x0D, Vec::new()), 0);
+        rt.advance_splines();
+        assert_eq!(rt.spline_values.get(&(1, 0x0F, Vec::new())), Some(&12));
     }
 
     #[test]
