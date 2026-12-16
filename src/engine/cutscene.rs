@@ -50,6 +50,18 @@ pub fn actor_of(speaker: &str) -> &'static str {
         .unwrap_or("")
 }
 
+static LANGUAGE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Choose the language of the voices. Only the first choice of a run counts.
+pub fn speak(lang: &str) {
+    let _ = LANGUAGE.set(lang.to_string());
+}
+
+/// The language of the voices.
+pub fn language() -> &'static str {
+    LANGUAGE.get().map_or(DEFAULT_LANG, String::as_str)
+}
+
 /// One voice line of a scene, with its shipped subtitle.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CutsceneLine {

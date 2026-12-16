@@ -4,18 +4,19 @@
 //! condition record and, when true, runs its action record. Actions supported
 //! here are the gameplay trigger subset: arming a type-3 Event target through
 //! attribute `0x1A` (`current_stream 0 -> 1`) and reading/writing its five
-//! saved `i16` variables through attribute `3`. The armed signal is reported
-//! to the caller, which starts its cutscene (if its script has a mode-5
-//! camera). See `docs/notes/event-runtime.md`.
+//! saved `i16` variables through attribute `3`. An armed signal is a scene and
+//! runs here too. See `docs/notes/event-runtime.md` and `live-scenes.md`.
 
 use std::cell::Cell;
-use std::collections::HashMap;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use crate::engine::frame::FrameState;
 use crate::engine::input::InputButton;
 use crate::engine::realm::Plane;
+use crate::campath::Campath;
 use crate::engine::movers::{Mover, PathOrder, Round};
+use crate::engine::scenes::{middle, PlayerOrder, Roll, SceneClip, SceneView, Shot, Track, Voices};
 use crate::engine::switches::Order;
 use crate::switch_data::{ENABLED, ON, TURNING_OFF, TURNING_ON};
 use crate::engine::world::World;
@@ -35,6 +36,8 @@ enum Id {
 enum Val {
     Num(i32),
     Vec3([i32; 3]),
+    /// The way an object looks.
+    Facing(i64),
     /// A place and how near to it counts as there.
     Near([i32; 3], Reach),
     /// Bits: equal to a number when they hold all of its bits.
@@ -182,7 +185,13 @@ pub struct EventRuntime {
     states: Vec<SignalState>,
     /// Authored instance id -> placed record position.
     positions: Vec<(u32, [i32; 3])>,
+    /// The way each looks, its name, and the path of those that are cameras.
+    placed: HashMap<u32, (i64, String, Option<Campath>)>,
     pending: Vec<Vec<Option<Pending>>>,
+    /// The slots that ran and may not run again, and whether the action that
+    /// runs is of that kind.
+    spent: HashSet<(usize, usize)>,
+    once: bool,
     ticks: u64,
     game_values: HashMap<(u16, Vec<i16>), i32>,
     /// Per-instance numeric attributes written by script actions and later
@@ -220,8 +229,19 @@ pub struct EventRuntime {
     camera_tilt: i32,
     camera_roll: i32,
     camera_distance: i32,
-    /// The places a fixed camera stands at and looks at.
-    camera_focus: [Option<[i32; 3]>; 2],
+    /// What the next fixed camera stands at and looks at, and the one that is on.
+    camera_focus: [Option<Track>; 2],
+    shot: Option<Shot>,
+    /// The object a camera without a place to look at watches: the player, or this.
+    watched: Option<([i32; 3], u32)>,
+    roll: Roll,
+    bigfile: PathBuf,
+    voices: Option<Voices>,
+    /// When the line that plays is over.
+    voice_end: u64,
+    /// The clip the script is putting together for the player.
+    clip: SceneClip,
+    player_orders: Vec<PlayerOrder>,
 }
 
 /// The flags of a terrain group that an attribute stands for, and whether it is
@@ -287,7 +307,7 @@ fn read_i16(data: &[u8], at: usize) -> Option<i16> {
 /// port's held buttons. The original strips bits `0x10|0x80` only when both
 /// are set, so `== 144` can never be true.
 fn controller_word(frame: &FrameState) -> i32 {
-    let held = frame.current_input().held();
+    let held = frame.pad().held();
     let mut word = 0i32;
     let mut set = |button: InputButton, bit: i32| {
         if held & button.bit() != 0 {
@@ -320,13 +340,20 @@ impl EventRuntime {
         }
         let (_, report, _, _, _) = level::unit_world(&bytes).ok()?;
         let mut positions = Vec::new();
+        let mut placed = HashMap::new();
         for slot in 0..report.objects.len() {
             if let Some(id) = level::authored_instance_id(&data, &report, slot)
                 && let Some(object) = report.objects.get(slot)
             {
                 positions.push((id, object.position.map(i32::from)));
+                // The models look along -y, Raziel's angle 0 along +x.
+                let facing = (i64::from(object.rotation[2]) - 1024) & 0xfff;
+                let campath = world.campaths.iter().find(|campath| campath.index == slot);
+                let campath = campath.and_then(|campath| Campath::parse(&data, campath.spline_offset).ok());
+                placed.insert(id, (facing, object.name.clone(), campath));
             }
         }
+        let movie = world.level.name.to_ascii_lowercase().starts_with("movie");
         let states = script
             .signals
             .iter()
@@ -338,7 +365,9 @@ impl EventRuntime {
                         *var = value;
                     }
                 }
-                SignalState { current_stream: signal.current_stream, vars }
+                // The remaster itself starts the scene of a level that is only a movie.
+                let current_stream = if movie && signal.control == -1 { 1 } else { signal.current_stream };
+                SignalState { current_stream, vars }
             })
             .collect();
         let pending = script
@@ -350,7 +379,7 @@ impl EventRuntime {
         let room = read_u32(&data, 0).filter(|room| *room != 0).map(|room| room as usize).unwrap_or(0);
         let signal_table = if room == 0 { 0 } else { read_u32(&data, room + 0x50).unwrap_or(0) as usize };
         let trigger_faces = level::trigger_faces(&data).unwrap_or_default();
-        let mut runtime = Self { data, script, states, positions, pending, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), movers: HashMap::new(), path_orders: Vec::new(), signal_values: HashMap::new(), signal_blocks, fired: Vec::new(), terrain: world.room.groups.clone(), switches: HashMap::new(), worked: HashMap::new(), orders: Vec::new(), actions: 0, plane: None, trigger_faces, signal_table, previous_player: None, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, camera_tilt: 0, camera_roll: 0, camera_distance: 0, camera_focus: [None; 2] };
+        let mut runtime = Self { data, script, states, positions, placed, pending, spent: HashSet::new(), once: false, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), movers: HashMap::new(), path_orders: Vec::new(), signal_values: HashMap::new(), signal_blocks, fired: Vec::new(), terrain: world.room.groups.clone(), switches: HashMap::new(), worked: HashMap::new(), orders: Vec::new(), actions: 0, plane: None, trigger_faces, signal_table, previous_player: None, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, camera_tilt: 0, camera_roll: 0, camera_distance: 0, camera_focus: [None, None], shot: None, watched: None, roll: Roll::default(), bigfile: bigfile.to_path_buf(), voices: None, voice_end: 0, clip: SceneClip::default(), player_orders: Vec::new() };
         runtime.signal(UNIT_LOADED);
         Some(runtime)
     }
@@ -368,12 +397,17 @@ impl EventRuntime {
         self.fired.push(id);
     }
 
-    /// Evaluate every positive-control monitor and return the signals newly
-    /// armed this tick (in slot order).
+    /// Run the monitors and the armed scenes, in the order of the unit. Returns
+    /// the signals newly armed this tick.
     pub fn poll(&mut self, frame: &FrameState) -> Vec<usize> {
         self.ticks = self.ticks.saturating_add(1);
         let word = controller_word(frame);
         let pos = frame.player_position().unwrap_or(NOWHERE);
+        self.roll.tick();
+        let watched = self.watched_point(pos);
+        if let Some(shot) = &mut self.shot {
+            shot.tick(watched);
+        }
         self.update_trigger_faces(pos);
         for (id, home) in &self.positions {
             if let Some(switch) = frame.switches().values().find(|switch| switch.home == *home) {
@@ -393,18 +427,16 @@ impl EventRuntime {
             _ => {}
         }
         self.plane = plane.or(self.plane);
-        let monitors: Vec<usize> = self
-            .script
-            .signals
-            .iter()
-            .enumerate()
-            .filter(|(_, signal)| signal.control > 0)
-            .map(|(index, _)| index)
-            .collect();
         let mut armed = Vec::new();
-        for signal_index in monitors {
+        for signal_index in 0..self.script.signals.len() {
+            let scene = self.script.signals[signal_index].control < 0;
             let slots = self.script.signals[signal_index].slot_count();
+            let turn = usize::from(self.states[signal_index].current_stream);
             for slot in 0..slots {
+                if scene && turn == slot + 1 && self.pending[signal_index][slot].is_some() {
+                    // It is still at it: to begin it again does nothing.
+                    self.states[signal_index].current_stream = if turn < slots { turn as u8 + 1 } else { 0 };
+                }
                 if let Some(pending) = self.pending[signal_index][slot].take() {
                     if pending.wake_tick > self.ticks {
                         self.pending[signal_index][slot] = Some(pending);
@@ -420,6 +452,10 @@ impl EventRuntime {
                     ) {
                         self.schedule(signal_index, slot, pending.steps, next_pc, delay);
                     }
+                    self.note_once(signal_index, slot);
+                    continue;
+                }
+                if scene && turn != slot + 1 || self.spent.contains(&(signal_index, slot)) {
                     continue;
                 }
                 let condition = self.script.signals[signal_index].conditions.get(slot).and_then(|r| r.as_ref()).cloned();
@@ -436,6 +472,10 @@ impl EventRuntime {
                 if !passes {
                     continue;
                 }
+                if scene {
+                    // A scene goes through its slots once, each when it is true.
+                    self.states[signal_index].current_stream = if turn < slots { turn as u8 + 1 } else { 0 };
+                }
                 let action = self.script.signals[signal_index].actions.get(slot).and_then(|r| r.as_ref()).cloned();
                 let Some(record) = action else { continue; };
                 let signal = self.script.signals[signal_index].clone();
@@ -446,6 +486,7 @@ impl EventRuntime {
                     {
                         self.schedule(signal_index, slot, steps, next_pc, delay);
                     }
+                    self.note_once(signal_index, slot);
                 }
             }
         }
@@ -453,6 +494,22 @@ impl EventRuntime {
             self.signal_blocks.insert(id, 0);
         }
         armed
+    }
+
+    fn note_once(&mut self, signal_index: usize, slot: usize) {
+        if std::mem::take(&mut self.once) {
+            self.spent.insert((signal_index, slot));
+        }
+    }
+
+    /// Begin a scene from its first slot, unless it is at it.
+    fn arm(&mut self, signal_index: usize, desc: u16, armed: &mut Vec<usize>) {
+        if let Some(target) = self.event_target(signal_index, desc)
+            && self.states[target].current_stream == 0
+        {
+            self.states[target].current_stream = 1;
+            armed.push(target);
+        }
     }
 
     /// Mark room signal blocks whose trigger face the player crossed this step.
@@ -519,24 +576,97 @@ impl EventRuntime {
         self.camera_mode
     }
 
-    /// Where the script's fixed camera stands and what it looks at, while a
-    /// script holds one.
-    pub fn fixed_camera(&self) -> Option<[[i32; 3]; 2]> {
-        let [eye, target] = self.camera_focus;
-        (self.camera_mode == 5).then_some([eye?, target?])
+    /// The camera a script holds, while it holds one.
+    pub fn scene_camera(&self) -> Option<SceneView> {
+        Some(self.shot.as_ref()?.view(self.roll.now))
+    }
+
+    /// The number of scenes that have begun and are not over.
+    pub fn scenes_running(&self) -> usize {
+        let scenes = self.script.signals.iter().zip(&self.pending).zip(&self.states);
+        scenes.filter(|((signal, pending), state)| signal.control < 0 && (state.current_stream != 0 || pending.iter().any(Option::is_some))).count()
+    }
+
+    /// What the scripts asked of the player since the last call.
+    pub fn take_player_orders(&mut self) -> Vec<PlayerOrder> {
+        std::mem::take(&mut self.player_orders)
+    }
+
+    /// Change the camera. The fixed one starts again each time; the others keep
+    /// the mode they replace for the script that gives it back.
+    fn set_camera(&mut self, mode: i32, player_pos: [i32; 3]) {
+        if mode != self.camera_mode {
+            if self.camera_saved.len() == 3 {
+                self.camera_saved.remove(0);
+            }
+            self.camera_saved.push(self.camera_mode);
+        }
+        self.camera_mode = mode;
+        self.shot = None;
+        if mode == 5 {
+            let [eye, look] = std::mem::take(&mut self.camera_focus);
+            self.shot = eye.map(|eye| Shot::new(eye, look, self.watched_point(player_pos)));
+        }
+    }
+
+    fn watched_point(&self, player_pos: [i32; 3]) -> [f32; 3] {
+        let Some((home, id)) = self.watched else { return middle(player_pos, true) };
+        middle(self.movers.get(&id).map_or(home, |mover| mover.place().0), false)
+    }
+
+    /// What a camera order names: the path of a camera object, or its place.
+    fn track(&self, signal_index: usize, desc: u16) -> Option<Track> {
+        let home = self.instance_position(signal_index, desc)?;
+        let path = self.instance_id(signal_index, desc).and_then(|id| self.placed.get(&id)).and_then(|placed| placed.2.clone());
+        Some(Track { path, home })
+    }
+
+    /// An order for the player with a place or a way to look.
+    fn order_player(&mut self, attr: u16, value: &Val) {
+        self.player_orders.push(match (attr, value) {
+            (0x4C, Val::Vec3(place)) => PlayerOrder::Place(*place),
+            (0x4B, Val::Vec3(place)) => PlayerOrder::Walk(*place),
+            (0x72, Val::Vec3(place)) => PlayerOrder::Go(*place),
+            (0x7B, Val::Vec3(place)) => PlayerOrder::TurnTo(*place),
+            (0x4D, Val::Facing(yaw)) => PlayerOrder::Face(*yaw),
+            (0x50, Val::Facing(yaw)) => PlayerOrder::Turn(*yaw),
+            (0x20, Val::Num(3)) => PlayerOrder::Stand,
+            _ => return,
+        });
+    }
+
+    /// Put together or play a clip of the player.
+    fn order_clip(&mut self, attr: u16, value: Option<&Val>, signal_index: usize) {
+        match (attr, value) {
+            (0x65, Some(Val::Obj(Kind::Instance, Id::Desc(desc)))) => {
+                let host = self.instance_id(signal_index, *desc).and_then(|id| self.placed.get(&id));
+                self.clip.host = host.map(|placed| placed.1.clone());
+            }
+            (0x1E, Some(Val::Num(clip))) => self.clip.clip = usize::try_from(*clip).unwrap_or(0),
+            (0x66, Some(Val::Num(frames))) => self.clip.blend = (*frames).clamp(0, 255) as u8,
+            (0x0D | 0x29 | 0x2A, _) => {
+                self.player_orders.push(PlayerOrder::Clip(SceneClip { looping: attr == 0x2A, ..self.clip.clone() }));
+            }
+            _ => {}
+        }
+    }
+
+    /// Start a line. Returns how long to wait first when one still plays.
+    fn speak(&mut self, id: i32) -> Option<u64> {
+        if self.voice_end > self.ticks {
+            return Some(self.voice_end - self.ticks);
+        }
+        let line = self.voices.get_or_insert_with(|| Voices::beside(&self.bigfile)).line(id);
+        if let Some((path, ticks)) = line {
+            self.voice_end = self.ticks + ticks;
+            self.player_orders.push(PlayerOrder::Voice(path));
+        }
+        None
     }
 
     /// Current camera tilt angle in degrees recorded from script actions.
     pub fn camera_tilt(&self) -> i32 {
         self.camera_tilt
-    }
-
-    /// A runtime-armed signal's cutscene ended (or could not start): clear its
-    /// stream so a later monitor condition may arm it again.
-    pub fn finish(&mut self, signal_index: usize) {
-        if let Some(state) = self.states.get_mut(signal_index) {
-            state.current_stream = 0;
-        }
     }
 
     /// Resolve a type-3 Event descriptor of `signal_index`: the target signal
@@ -639,7 +769,7 @@ impl EventRuntime {
 
     fn resolve(&self, val: &Val, signal_index: usize, word: i32, player_pos: [i32; 3]) -> Option<Val> {
         match val {
-            Val::Num(_) | Val::Bits(_) | Val::Vec3(_) | Val::Near(..) | Val::Obj(_, _) => Some(val.clone()),
+            Val::Num(_) | Val::Bits(_) | Val::Vec3(_) | Val::Facing(_) | Val::Near(..) | Val::Obj(_, _) => Some(val.clone()),
             Val::Attr { target, attr, inline } => {
                 let base = self.resolve(target, signal_index, word, player_pos)?;
                 let (kind, id) = match base {
@@ -651,6 +781,7 @@ impl EventRuntime {
                 match (kind, *attr, id) {
                     (Kind::Game, 0x1B, _) => Some(Val::Bits(word)),
                     (Kind::Camera, 0x10, _) => Some(Val::Num(self.camera_mode)),
+                    (Kind::Camera, 0x75, _) => Some(Val::Num(i32::from(self.shot.as_ref().is_none_or(Shot::over)))),
                     (Kind::Camera, 0x43, _) => Some(Val::Num(self.camera_smooth)),
                     (Kind::Camera, 0x09 | 0x46, _) => Some(Val::Num(self.camera_tilt)),
                     (Kind::Camera, 0x68 | 0x69, _) => Some(Val::Num(self.camera_roll)),
@@ -661,6 +792,9 @@ impl EventRuntime {
                     }
                     (Kind::Instance, 5, Id::Player) => Some(Val::Vec3(player_pos)),
                     (Kind::Instance, 5, Id::Desc(desc)) => self.instance_position(signal_index, desc).map(Val::Vec3),
+                    (Kind::Instance, 9, Id::Desc(desc)) => {
+                        self.placed.get(&self.instance_id(signal_index, desc)?).map(|placed| Val::Facing(placed.0))
+                    }
                     // Which world he is in, when it is settled.
                     (Kind::Instance, 0x14, Id::Player) => Some(Val::Num(i32::from(self.plane == Some(Plane::Spectral)))),
                     (Kind::Instance, 0x15, Id::Player) => Some(Val::Num(i32::from(self.plane == Some(Plane::Material)))),
@@ -776,7 +910,6 @@ impl EventRuntime {
                             let Some(equal) = Self::equal(&a, &b) else { return false; };
                             equal == (*op == "==")
                         }
-                        ("<", Val::Num(a), Val::Num(b)) => a < b,
                         ("&", Val::Num(a) | Val::Bits(a), Val::Num(b)) => a & b != 0,
                         _ => return false,
                     };
@@ -798,8 +931,7 @@ impl EventRuntime {
                     }
                 }
                 StepOp::End => break,
-                StepOp::Block => return false,
-                StepOp::Nop(_) => {}
+                StepOp::Block | StepOp::Nop(_) => {}
                 _ => return false,
             }
         }
@@ -831,7 +963,14 @@ impl EventRuntime {
                         self.game_values.insert((*attr, inline.clone()), value);
                     }
                 }
+                Val::Obj(Kind::Animate, Id::Player) => {
+                    let value = self.resolve(&value, signal_index, word, player_pos);
+                    self.order_clip(*attr, value.as_ref(), signal_index);
+                }
                 Val::Obj(Kind::Instance, id) => {
+                    if let (Id::Player, Some(value)) = (id, self.resolve(&value, signal_index, word, player_pos)) {
+                        self.order_player(*attr, &value);
+                    }
                     if let Some(key) = self.instance_key(signal_index, *id)
                         && let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos)
                     {
@@ -849,21 +988,30 @@ impl EventRuntime {
                         self.signal_values.insert((signal_index, *desc, *attr, inline.clone()), value);
                     }
                 }
+                Val::Obj(Kind::Camera, _) if *attr == 0x49 => {
+                    self.watched = match value {
+                        Val::Obj(Kind::Instance, Id::Desc(desc)) => {
+                            self.instance_position(signal_index, desc).zip(self.instance_id(signal_index, desc))
+                        }
+                        _ => None,
+                    };
+                }
                 Val::Obj(Kind::Camera, _) if matches!(*attr, 0x44 | 0x45) => {
                     if let Val::Obj(Kind::Instance, Id::Desc(desc)) = value {
-                        self.camera_focus[usize::from(*attr - 0x44)] = self.instance_position(signal_index, desc);
+                        self.camera_focus[usize::from(*attr - 0x44)] = self.track(signal_index, desc);
                     }
                 }
                 Val::Obj(Kind::Camera, _) => {
                     if let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos) {
                         match *attr {
-                            0x10 => {
-                                self.camera_saved.push(self.camera_mode);
-                                self.camera_mode = value;
-                            }
+                            0x10 => self.set_camera(value, player_pos),
                             0x43 => self.camera_smooth = value,
                             0x09 | 0x46 => self.camera_tilt = value,
-                            0x68 | 0x69 => self.camera_roll = value,
+                            0x68 | 0x69 => {
+                                self.camera_roll = value;
+                                let ticks = inline.first().filter(|_| *attr == 0x69).map_or(0, |ticks| (*ticks).max(0) as u32);
+                                self.roll.set(value, ticks);
+                            }
                             0x47 => self.camera_distance = value,
                             _ => {}
                         }
@@ -874,9 +1022,9 @@ impl EventRuntime {
         }
     }
 
-    /// Run one monitor action record from `start`; when a Game timer
-    /// (`attr 0x31`, inline delay `n`) is applied, stop and return
-    /// `(2 * n ticks, next step index)` so the slot resumes after the delay.
+    /// Run one action record from `start`. When it has to wait, for a timer
+    /// (`attr 0x31`, `n` frames), a voice or the player's change of hands, stop
+    /// and return `(ticks, step index)` so the slot resumes after that.
     fn exec_action(
         &mut self,
         steps: &[Step],
@@ -887,7 +1035,11 @@ impl EventRuntime {
         armed: &mut Vec<usize>,
     ) -> Option<(u64, usize)> {
         let mut stack: Vec<Val> = Vec::new();
+        let mut statement = start;
         for (pc, step) in steps.iter().enumerate().skip(start) {
+            if stack.is_empty() {
+                statement = pc;
+            }
             match &step.op {
                 StepOp::PushObj { index, kind } => stack.push(Val::Obj(*kind, Id::Desc(*index))),
                 StepOp::PushGame => stack.push(Val::Obj(Kind::Game, Id::Game)),
@@ -906,6 +1058,20 @@ impl EventRuntime {
                 }
                 StepOp::Assign => {
                     let (Some(value), Some(target)) = (stack.pop(), stack.pop()) else { break; };
+                    if let Val::Attr { target: event, attr: 0x1A, .. } = &target
+                        && let Val::Obj(Kind::Event, Id::Desc(desc)) = **event
+                    {
+                        // Whatever it is set to.
+                        self.arm(signal_index, desc, armed);
+                        continue;
+                    }
+                    if let Val::Attr { target: game, attr: 0x76, .. } = &target
+                        && matches!(**game, Val::Obj(Kind::Game, _))
+                        && let Some(Val::Num(id)) = self.resolve(&value, signal_index, word, player_pos)
+                    {
+                        // A line that starts holds the script for a tick.
+                        return Some(self.speak(id).map_or((1, pc + 1), |wait| (wait, statement)));
+                    }
                     self.assign_target(&target, value, signal_index, word, player_pos);
                 }
                 StepOp::DupEq(opcode) => {
@@ -923,12 +1089,8 @@ impl EventRuntime {
                     let Some(top) = stack.pop() else { continue; };
                     match top {
                         Val::Attr { target, attr: 0x1A, .. } => {
-                            if let Val::Obj(Kind::Event, Id::Desc(desc)) = *target
-                                && let Some(target_signal) = self.event_target(signal_index, desc)
-                                && self.states[target_signal].current_stream == 0
-                            {
-                                self.states[target_signal].current_stream = 1;
-                                armed.push(target_signal);
+                            if let Val::Obj(Kind::Event, Id::Desc(desc)) = *target {
+                                self.arm(signal_index, desc, armed);
                             }
                         }
                         Val::Attr { target, attr: 0x31, inline } => {
@@ -939,9 +1101,18 @@ impl EventRuntime {
                                 return Some((2 * delay as u64, pc + 1));
                             }
                         }
+                        Val::Attr { target, attr, .. } if matches!(*target, Val::Obj(Kind::Game, _)) => match attr {
+                            0x51 | 0x52 => self.player_orders.push(PlayerOrder::Freeze(attr == 0x52)),
+                            0xA8 if self.voice_end > self.ticks => return Some((self.voice_end - self.ticks, statement)),
+                            _ => {}
+                        },
+                        Val::Attr { target, attr, .. } if matches!(*target, Val::Obj(Kind::Animate, Id::Player)) => {
+                            self.order_clip(attr, None, signal_index);
+                        }
                         Val::Attr { target, attr: 0x48, .. } => {
                             if let Val::Obj(Kind::Camera, _) = *target {
                                 self.camera_mode = self.camera_saved.pop().unwrap_or(13);
+                                (self.shot, self.watched) = (None, None);
                             }
                         }
                         path @ Val::Attr { .. } if spline_of(&path).is_some() => self.order_path(&path, None, signal_index),
@@ -957,13 +1128,22 @@ impl EventRuntime {
                                 let value = if attr == 0x4F { 0 } else { 1 };
                                 self.order(key, attr, true);
                                 self.instance_values.insert((key, attr, inline), value);
+                                match (id, attr) {
+                                    (Id::Player, 0x4E) => {
+                                        // He is taken in the next frame.
+                                        self.player_orders.push(PlayerOrder::Take);
+                                        return Some((2, pc + 1));
+                                    }
+                                    (Id::Player, 0x4F) => self.player_orders.push(PlayerOrder::Release),
+                                    _ => {}
+                                }
                             }
                         }
                         _ => {}
                     }
                 }
                 StepOp::End => break,
-                StepOp::Block => break,
+                StepOp::Block => self.once = true,
                 StepOp::Nop(_) => {}
                 _ => break,
             }
@@ -1004,7 +1184,10 @@ mod tests {
                 SignalState { current_stream: 0, vars: [7, 0, 0, 0, 0] },
             ],
             positions: Vec::new(),
+            placed: HashMap::new(),
             pending: vec![vec![None; 1], vec![None; 1]],
+            spent: HashSet::new(),
+            once: false,
             ticks: 0,
             game_values: HashMap::new(),
             instance_values: HashMap::new(),
@@ -1028,7 +1211,15 @@ mod tests {
             camera_tilt: 0,
             camera_roll: 0,
             camera_distance: 0,
-            camera_focus: [None; 2],
+            camera_focus: [None, None],
+            shot: None,
+            watched: None,
+            roll: Roll::default(),
+            bigfile: PathBuf::new(),
+            voices: Some(Voices::default()),
+            voice_end: 0,
+            clip: SceneClip::default(),
+            player_orders: Vec::new(),
         }
     }
 
@@ -1058,11 +1249,16 @@ mod tests {
         for attr in [0x44, 0x45] {
             events.assign_target(&camera(attr), Val::Obj(Kind::Instance, Id::Desc(2)), 0, 0, [0; 3]);
         }
-        assert_eq!(events.fixed_camera(), None);
+        assert_eq!(events.scene_camera(), None);
         events.assign_target(&camera(0x10), Val::Num(5), 0, 0, [0; 3]);
-        assert_eq!(events.fixed_camera(), Some([[1, 2, 3]; 2]));
+        let place = [1.0, 2.0, 3.0];
+        assert_eq!(events.scene_camera(), Some(SceneView { eye: place, target: place, roll: 0.0 }));
+        events.assign_target(&camera(0x44), Val::Obj(Kind::Instance, Id::Desc(2)), 0, 0, [0; 3]);
+        events.assign_target(&camera(0x10), Val::Num(5), 0, 0, [0; 3]);
+        assert_eq!(events.camera_saved, [0], "a second shot keeps the camera from before both");
+        assert_eq!(events.scene_camera().map(|view| view.target), Some([0.0, 0.0, 352.0]), "it looks at the player");
         events.assign_target(&camera(0x10), Val::Num(13), 0, 0, [0; 3]);
-        assert_eq!(events.fixed_camera(), None);
+        assert_eq!(events.scene_camera(), None);
     }
 
     #[test]
@@ -1204,7 +1400,7 @@ mod tests {
             Step { word: 4, op: StepOp::Apply },
         ];
         let mut armed = Vec::new();
-        assert_eq!(rt.exec_action(&enter, 0, 0, 0, [0; 3], &mut armed), None);
+        assert_eq!(rt.exec_action(&enter, 0, 0, 0, [0; 3], &mut armed), Some((2, 3)), "a frame later");
         assert!(rt.eval_condition(&read(0x4E), 0, 0, [0; 3]));
         assert_eq!(rt.exec_action(&leave, 0, 0, 0, [0; 3], &mut armed), None);
         assert!(!rt.eval_condition(&read(0x4F), 0, 0, [0; 3]));
@@ -1233,7 +1429,7 @@ mod tests {
     }
 
     #[test]
-    fn block_stops_an_action_and_fails_a_condition_closed() {
+    fn block_lets_an_action_run_once_and_is_nothing_in_a_condition() {
         let mut rt = runtime();
         let action = vec![
             Step { word: 0, op: StepOp::PushGame },
@@ -1248,13 +1444,15 @@ mod tests {
         ];
         let mut armed = Vec::new();
         assert_eq!(rt.exec_action(&action, 0, 0, 0, [0; 3], &mut armed), None);
-        assert_eq!(rt.game_values.get(&(0xA8, Vec::new())), Some(&7));
+        assert_eq!(rt.game_values.get(&(0xA8, Vec::new())), Some(&9), "it goes on");
+        rt.note_once(0, 0);
+        assert!(rt.spent.contains(&(0, 0)) && !rt.once);
         let condition = vec![
             Step { word: 0, op: StepOp::PushConst(1) },
             Step { word: 1, op: StepOp::Apply },
             Step { word: 2, op: StepOp::Block },
         ];
-        assert!(!rt.eval_condition(&condition, 0, 0, [0; 3]));
+        assert!(rt.eval_condition(&condition, 0, 0, [0; 3]));
     }
 
     #[test]

@@ -28,7 +28,6 @@ pub mod collision;
 pub mod cutscene;
 /// Automatic cutscene trigger for a unit's primary `control == -1` script.
 #[allow(dead_code)]
-pub mod cutscene_auto;
 /// Live area event monitors and armed-signal trigger runtime.
 #[allow(dead_code)]
 pub mod event_runtime;
@@ -69,6 +68,7 @@ pub mod region;
 pub mod render_backend;
 #[allow(dead_code)]
 pub mod scene;
+pub mod scenes;
 #[allow(dead_code)]
 pub mod script_camera;
 pub mod script_clock;

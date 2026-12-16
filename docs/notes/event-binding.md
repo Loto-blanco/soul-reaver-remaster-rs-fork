@@ -70,7 +70,8 @@ exactly `-1`. So in the remaster the `control == -1` signal of `MOVIE1`..`MOVIE6
 starts on load (e.g. `MOVIE1` sig0, `MOVIE2` sig2, `MOVIE3` sig1); the `-2`
 and `-3` signals are armed only by a monitor or another trigger.
 
-The port picks the primary signal first: the first `control == -1` signal with
+In the levels themselves a script starts each scene (`live-scenes.md`). With
+`--cutscene` the port picks the primary signal first: the first `control == -1` signal with
 an action record, for every unit (remaster movie loader rule; `under1`'s `-1`
 signal is the game-start intro, `MOVIE*`'s is the cutscene). Without one it
 picks the target a monitor arms (`Event attr 0x1A`), falling back to the
