@@ -1574,6 +1574,8 @@ enum SceneCamera {
     Shots(ShotCamera),
     Script(ScriptCamera),
     Chain(CinematicCamera),
+    /// Voice/animation-only armed signal: keep the gameplay camera.
+    None,
 }
 
 impl SceneCamera {
@@ -1583,6 +1585,7 @@ impl SceneCamera {
         match self {
             Self::Shots(_) | Self::Chain(_) => true,
             Self::Script(script) => script.active(tick),
+            Self::None => false,
         }
     }
 
@@ -1592,6 +1595,7 @@ impl SceneCamera {
             Self::Shots(shots) => shots.eye(tick),
             Self::Script(script) => script.eye(tick),
             Self::Chain(chain) => chain.eye(tick),
+            Self::None => [0.0; 3],
         }
     }
 
@@ -1599,7 +1603,7 @@ impl SceneCamera {
     fn roll(&self, tick: u64) -> f32 {
         match self {
             Self::Script(script) => script.roll(tick),
-            Self::Shots(_) | Self::Chain(_) => 0.0,
+            Self::Shots(_) | Self::Chain(_) | Self::None => 0.0,
         }
     }
 
@@ -1618,6 +1622,7 @@ impl SceneCamera {
                     chain.eye(tick.saturating_add(1))
                 }
             }
+            Self::None => [0.0; 3],
         }
     }
 }
@@ -2920,6 +2925,7 @@ fn open_window(
         event_runtime: None,
         armed_cutscene_queue: Vec::new(),
         runtime_cutscene_signal: None,
+        runtime_media_end: None,
         explicit_cutscene: options.cutscene.is_some(),
         lang: options.lang.clone(),
         mute: options.mute,
@@ -3696,6 +3702,8 @@ struct PlayApp {
     armed_cutscene_queue: Vec<usize>,
     /// The runtime-armed signal whose cutscene is currently playing.
     runtime_cutscene_signal: Option<usize>,
+    /// End tick (local cutscene clock) of a voice/animation-only armed signal.
+    runtime_media_end: Option<u64>,
     /// `--cutscene` was explicit: unit changes never replace its timeline.
     explicit_cutscene: bool,
     /// Language and mute state for auto-triggered cutscene audio.
@@ -3746,19 +3754,10 @@ impl PlayApp {
         self.script_vmo_cursor = 0;
         self.script_puppet_started = false;
         self.script_puppet_ended = false;
+        self.runtime_media_end = None;
     }
 
-    /// Install one cutscene (primary auto-start or a runtime-armed signal).
-    fn install_auto_cutscene(&mut self, auto: crate::engine::cutscene_auto::AutoCutscene, label: &str) {
-        self.clear_cutscene_window();
-        self.cutscene_start_tick = self.frame.ticks();
-        let (voice, warning) = VoicePlayer::new(self.mute);
-        if let Some(reason) = warning {
-            outln!("cutscene audio unavailable: {reason}");
-        }
-        outln!("{label} token={} lang={} lines={}", auto.token, self.lang, auto.timeline.line_count());
-        self.cutscene = Some(CutsceneApp::new(auto.timeline, SceneCamera::Script(auto.camera), voice));
-        self.script_anim = auto.script_anim;
+    fn load_cutscene_host_animation(&mut self) {
         let Some(host) = self.script_anim.as_ref().map(|anim| anim.host.clone()) else {
             return;
         };
@@ -3774,6 +3773,64 @@ impl PlayApp {
         {
             self.cutscene_animation = Some(std::sync::Arc::new(animation));
         }
+    }
+
+    /// Install one cutscene (primary auto-start or a runtime-armed signal).
+    fn install_auto_cutscene(&mut self, auto: crate::engine::cutscene_auto::AutoCutscene, label: &str) {
+        self.clear_cutscene_window();
+        self.cutscene_start_tick = self.frame.ticks();
+        let (voice, warning) = VoicePlayer::new(self.mute);
+        if let Some(reason) = warning {
+            outln!("cutscene audio unavailable: {reason}");
+        }
+        outln!("{label} token={} lang={} lines={}", auto.token, self.lang, auto.timeline.line_count());
+        self.cutscene = Some(CutsceneApp::new(auto.timeline, SceneCamera::Script(auto.camera), voice));
+        self.script_anim = auto.script_anim;
+        self.load_cutscene_host_animation();
+    }
+
+    /// Play a runtime-armed signal that has voice/animation but no mode-5
+    /// camera over the gameplay camera.
+    fn start_armed_media(&mut self, signal_index: usize) -> bool {
+        let root = self.root_dir();
+        let Some(media) = crate::engine::cutscene_auto::media_for_signal(
+            &root,
+            self.frame.world(),
+            &self.bigfile,
+            &self.lang,
+            signal_index,
+        ) else {
+            return false;
+        };
+        let anim = media.script_anim.as_ref();
+        let anim_end = anim.map_or(0, |anim| {
+            anim.cues.iter().map(|cue| cue.tick).chain(anim.place.iter().map(|cue| cue.tick)).max().unwrap_or(0)
+        });
+        if media.timeline.line_count() == 0 && anim_end == 0 {
+            return false;
+        }
+        let end_tick = {
+            let timeline_ms = media.timeline.total_ms();
+            ((timeline_ms.saturating_mul(60) + 999) / 1000).max(anim_end.saturating_add(120))
+        };
+        self.clear_cutscene_window();
+        self.cutscene_start_tick = self.frame.ticks();
+        self.runtime_media_end = Some(end_tick);
+        let (voice, warning) = VoicePlayer::new(self.mute);
+        if let Some(reason) = warning {
+            outln!("cutscene audio unavailable: {reason}");
+        }
+        outln!(
+            "cutscene armed signal={} media token={} lang={} lines={}",
+            signal_index,
+            media.token,
+            self.lang,
+            media.timeline.line_count()
+        );
+        self.cutscene = Some(CutsceneApp::new(media.timeline, SceneCamera::None, voice));
+        self.script_anim = media.script_anim;
+        self.load_cutscene_host_animation();
+        true
     }
 
     /// Restart the cutscene window for the unit now loaded: a primary
@@ -3809,6 +3866,10 @@ impl PlayApp {
             &self.lang,
             signal_index,
         ) else {
+            if self.start_armed_media(signal_index) {
+                self.runtime_cutscene_signal = Some(signal_index);
+                return true;
+            }
             return false;
         };
         outln!("cutscene armed signal={} token={} lang={}", signal_index, auto.token, self.lang);
@@ -3820,6 +3881,7 @@ impl PlayApp {
     fn script_camera_finished(&self) -> bool {
         self.cutscene.as_ref().is_some_and(|cutscene| match &cutscene.camera {
             SceneCamera::Script(script) => script.freeze_tick.is_some_and(|freeze| self.cutscene_tick() >= freeze),
+            SceneCamera::None => self.runtime_media_end.is_some_and(|end| self.cutscene_tick() >= end),
             SceneCamera::Shots(_) | SceneCamera::Chain(_) => false,
         })
     }
@@ -4334,7 +4396,7 @@ impl PlayApp {
                 self.sight = Sight::Follow { player: whole(target_world), eye: whole(eye_world) };
                 let tilt = self.cutscene.as_ref().map_or(0.0, |cutscene| match &cutscene.camera {
                     SceneCamera::Script(script) => script.tilt(self.cutscene_tick()),
-                    SceneCamera::Shots(_) | SceneCamera::Chain(_) => 0.0,
+                    SceneCamera::Shots(_) | SceneCamera::Chain(_) | SceneCamera::None => 0.0,
                 });
                 CameraView {
                     mvp: third_person_mvp_tilt_roll(
