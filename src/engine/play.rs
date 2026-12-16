@@ -2917,6 +2917,9 @@ fn open_window(
         cutscene_animation,
         script_puppet_started: false,
         script_puppet_ended: false,
+        event_runtime: None,
+        armed_cutscene_queue: Vec::new(),
+        runtime_cutscene_signal: None,
         explicit_cutscene: options.cutscene.is_some(),
         lang: options.lang.clone(),
         mute: options.mute,
@@ -3687,6 +3690,12 @@ struct PlayApp {
     /// Whether the PuppetShow base clip started / ended.
     script_puppet_started: bool,
     script_puppet_ended: bool,
+    /// Live gameplay event runtime of the loaded unit (windowed auto play).
+    event_runtime: Option<crate::engine::event_runtime::EventRuntime>,
+    /// Signals armed by the runtime and waiting for a cutscene window.
+    armed_cutscene_queue: Vec<usize>,
+    /// The runtime-armed signal whose cutscene is currently playing.
+    runtime_cutscene_signal: Option<usize>,
     /// `--cutscene` was explicit: unit changes never replace its timeline.
     explicit_cutscene: bool,
     /// Language and mute state for auto-triggered cutscene audio.
@@ -3720,13 +3729,15 @@ impl PlayApp {
         self.frame.ticks().saturating_sub(self.cutscene_start_tick)
     }
 
-    /// Restart the cutscene window for the unit now loaded: a primary
-    /// `control == -1` mode-5 script starts automatically, otherwise any old
-    /// auto cutscene is cleared. Explicit `--cutscene` never enters here.
-    fn reload_auto_cutscene(&mut self) {
-        if self.explicit_cutscene {
-            return;
-        }
+    fn root_dir(&self) -> PathBuf {
+        self.bigfile
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
+
+    fn clear_cutscene_window(&mut self) {
         self.cutscene = None;
         self.script_anim = None;
         self.cutscene_animation = None;
@@ -3735,31 +3746,17 @@ impl PlayApp {
         self.script_vmo_cursor = 0;
         self.script_puppet_started = false;
         self.script_puppet_ended = false;
+    }
+
+    /// Install one cutscene (primary auto-start or a runtime-armed signal).
+    fn install_auto_cutscene(&mut self, auto: crate::engine::cutscene_auto::AutoCutscene, label: &str) {
+        self.clear_cutscene_window();
         self.cutscene_start_tick = self.frame.ticks();
-        let root = self
-            .bigfile
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from("."));
-        let Some(auto) = crate::engine::cutscene_auto::for_world(
-            &root,
-            self.frame.world(),
-            &self.bigfile,
-            &self.lang,
-        ) else {
-            return;
-        };
         let (voice, warning) = VoicePlayer::new(self.mute);
         if let Some(reason) = warning {
             outln!("cutscene audio unavailable: {reason}");
         }
-        outln!(
-            "cutscene auto token={} lang={} lines={}",
-            auto.token,
-            self.lang,
-            auto.timeline.line_count()
-        );
+        outln!("{label} token={} lang={} lines={}", auto.token, self.lang, auto.timeline.line_count());
         self.cutscene = Some(CutsceneApp::new(auto.timeline, SceneCamera::Script(auto.camera), voice));
         self.script_anim = auto.script_anim;
         let Some(host) = self.script_anim.as_ref().map(|anim| anim.host.clone()) else {
@@ -3777,6 +3774,54 @@ impl PlayApp {
         {
             self.cutscene_animation = Some(std::sync::Arc::new(animation));
         }
+    }
+
+    /// Restart the cutscene window for the unit now loaded: a primary
+    /// `control == -1` mode-5 script starts automatically, otherwise any old
+    /// auto cutscene is cleared. Explicit `--cutscene` never enters here.
+    fn reload_auto_cutscene(&mut self) {
+        if self.explicit_cutscene {
+            return;
+        }
+        self.clear_cutscene_window();
+        self.armed_cutscene_queue.clear();
+        self.runtime_cutscene_signal = None;
+        self.event_runtime = crate::engine::event_runtime::EventRuntime::load(self.frame.world(), &self.bigfile);
+        let root = self.root_dir();
+        if let Some(auto) = crate::engine::cutscene_auto::for_world(
+            &root,
+            self.frame.world(),
+            &self.bigfile,
+            &self.lang,
+        ) {
+            self.install_auto_cutscene(auto, "cutscene auto");
+        }
+    }
+
+    /// Start the cutscene of one runtime-armed signal (any `control < 0`
+    /// signal whose action script has a mode-5 camera).
+    fn start_armed_cutscene(&mut self, signal_index: usize) -> bool {
+        let root = self.root_dir();
+        let Some(auto) = crate::engine::cutscene_auto::for_signal(
+            &root,
+            self.frame.world(),
+            &self.bigfile,
+            &self.lang,
+            signal_index,
+        ) else {
+            return false;
+        };
+        outln!("cutscene armed signal={} token={} lang={}", signal_index, auto.token, self.lang);
+        self.install_auto_cutscene(auto, "cutscene armed");
+        self.runtime_cutscene_signal = Some(signal_index);
+        true
+    }
+
+    fn script_camera_finished(&self) -> bool {
+        self.cutscene.as_ref().is_some_and(|cutscene| match &cutscene.camera {
+            SceneCamera::Script(script) => script.freeze_tick.is_some_and(|freeze| self.cutscene_tick() >= freeze),
+            SceneCamera::Shots(_) | SceneCamera::Chain(_) => false,
+        })
     }
 
     /// Whether the armed script camera is currently in charge (suppresses
@@ -4592,6 +4637,34 @@ impl ApplicationHandler for PlayApp {
             self.init_error = Some(format!("simulation tick failed: {error}"));
             event_loop.exit();
             return;
+        }
+        // Gameplay event monitors: evaluate per-tick conditions, arm targets
+        // and start the cutscene of newly armed signals when the view is free.
+        if !self.explicit_cutscene {
+            let armed = self
+                .event_runtime
+                .as_mut()
+                .map(|runtime| runtime.poll(&self.frame))
+                .unwrap_or_default();
+            self.armed_cutscene_queue.extend(armed);
+            if let Some(signal) = self.runtime_cutscene_signal
+                && self.script_camera_finished()
+                && let Some(runtime) = self.event_runtime.as_mut()
+            {
+                runtime.finish(signal);
+                self.runtime_cutscene_signal = None;
+            }
+            if self.runtime_cutscene_signal.is_none()
+                && self.cutscene.as_ref().is_none_or(|_| self.script_camera_finished())
+                && !self.armed_cutscene_queue.is_empty()
+            {
+                let signal = self.armed_cutscene_queue.remove(0);
+                if !self.start_armed_cutscene(signal)
+                    && let Some(runtime) = self.event_runtime.as_mut()
+                {
+                    runtime.finish(signal);
+                }
+            }
         }
         let cutscene_tick = self.cutscene_tick();
         if let Some(cutscene) = self.cutscene.as_mut() {

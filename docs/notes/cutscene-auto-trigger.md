@@ -39,8 +39,10 @@ every unit.
 - The window logs `cutscene auto token=EGL lang=EN lines=8` when it starts.
 
 ## Limits
-- Only the primary `control == -1` script is auto-triggered. Hint/monitor
-  signals armed by gameplay conditions still need the event-script runtime.
+- Only the primary `control == -1` script is auto-triggered on load. Other
+  `control < 0` signals play when the live monitor/arm runtime arms them
+  (`docs/notes/event-runtime.md`); that runtime currently covers the monitor
+  subset (Event vars, player position, `Game 0x1B`).
 - A cutscene without a mode-5 camera (dialogue only or animation only) is not
   auto-played; it still needs `--cutscene`.
 - VMO enable/disable cues are recorded and logged (`script-vmo`) but there is
