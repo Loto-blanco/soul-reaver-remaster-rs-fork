@@ -109,3 +109,4 @@ The script's host is the animation **source**; the cues play on **Raziel**:
 - Script `Kind::Sound` actions (`0x0D` start, `0x0E` stop, `0x7F` volume, `0x80` pitch) are scheduled as `SoundCue` entries with the target sound descriptor index and value. Headless prints `script-sound sound=<n> tick=<t> action=<start|stop|volume|pitch> value=<v>` per cue; windowed logs `script-sound applied ...` when due. No SFX mixer/playback yet.
 
 - PlayApp keeps mo_active: object -> enabled updated from the script-vmo applied cues, ready for the VMO renderer hook (effects are still not drawn).
+- `PlayApp` mantiene `sound_state: descriptor -> (playing, volume, pitch)` desde los `SoundCue` aplicados; el mezclador real de SFX sigue pendiente.
