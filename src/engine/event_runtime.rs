@@ -66,6 +66,8 @@ pub struct EventRuntime {
     spline_values: HashMap<(u16, u16, Vec<i16>), i32>,
     /// Per-descriptor Signal attribute state (e.g. attr 0x32 once written).
     signal_values: HashMap<(u16, u16, Vec<i16>), i32>,
+    /// Room signal command block flags (`id -> block[+6] & 1`).
+    signal_blocks: HashMap<u16, i32>,
     camera_mode: i32,
     camera_saved: Vec<i32>,
     camera_smooth: i32,
@@ -80,6 +82,27 @@ fn instance_key(id: Id) -> Option<u16> {
         Id::Desc(desc) => Some(desc),
         _ => None,
     }
+}
+
+/// Map room signal block ids to `block[+6] & 1`, using the signal table
+/// pointer at `room + 0x50` and the trigger-face signal offsets.
+fn signal_block_flags(data: &[u8]) -> HashMap<u16, i32> {
+    let mut flags = HashMap::new();
+    let Some(room) = read_u32(data, 0).filter(|room| *room != 0).map(|room| room as usize) else {
+        return flags;
+    };
+    let Some(table) = read_u32(data, room + 0x50).filter(|table| *table != 0).map(|table| table as usize) else {
+        return flags;
+    };
+    let Ok(triggers) = level::trigger_faces(data) else { return flags; };
+    for (offset, _) in triggers {
+        let block = table.saturating_add(usize::from(offset));
+        if let Some(id) = read_u32(data, block + 4) {
+            let flag = i32::from(data.get(block + 6).copied().unwrap_or(0) & 1);
+            flags.entry((id & 0xFFFF) as u16).or_insert(flag);
+        }
+    }
+    flags
 }
 
 fn read_u32(data: &[u8], at: usize) -> Option<u32> {
@@ -153,7 +176,8 @@ impl EventRuntime {
             .iter()
             .map(|signal| vec![None; signal.slot_count()])
             .collect();
-        Some(Self { data, script, states, positions, pending, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), spline_values: HashMap::new(), signal_values: HashMap::new(), camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, camera_tilt: 0, camera_roll: 0, camera_distance: 0 })
+        let signal_blocks = signal_block_flags(&data);
+        Some(Self { data, script, states, positions, pending, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), spline_values: HashMap::new(), signal_values: HashMap::new(), signal_blocks, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, camera_tilt: 0, camera_roll: 0, camera_distance: 0 })
     }
 
     /// Evaluate every positive-control monitor and return the signals newly
@@ -335,6 +359,20 @@ impl EventRuntime {
                     (Kind::Spline, attr, Id::Desc(desc)) => {
                         let key = (desc, if attr == 0x28 { 0x0F } else { attr }, inline.clone());
                         self.spline_values.get(&key).map(|value| Val::Num(*value))
+                    }
+                    (Kind::Signal, 0x32, Id::Desc(desc)) => {
+                        let key = (desc, 0x32, inline.clone());
+                        if let Some(value) = self.signal_values.get(&key) {
+                            return Some(Val::Num(*value));
+                        }
+                        let signal = &self.script.signals[signal_index];
+                        let table = signal.descriptor_table as usize;
+                        let entry = read_u32(&self.data, table.checked_add(usize::from(desc) * 4)?)? as usize;
+                        if entry == 0 || read_i16(&self.data, entry)? != 6 {
+                            return None;
+                        }
+                        let id = read_i16(&self.data, entry.checked_add(2)?)? as u16;
+                        self.signal_blocks.get(&id).map(|flag| Val::Num(*flag))
                     }
                     (Kind::Signal, attr, Id::Desc(desc)) => {
                         let key = (desc, attr, inline.clone());
@@ -607,6 +645,9 @@ mod tests {
         data[0x20..0x24].copy_from_slice(&0x40u32.to_le_bytes());
         data[0x40..0x42].copy_from_slice(&3i16.to_le_bytes());
         data[0x42..0x44].copy_from_slice(&(-2i16).to_le_bytes());
+        data[0x24..0x28].copy_from_slice(&0x50u32.to_le_bytes());
+        data[0x50..0x52].copy_from_slice(&6i16.to_le_bytes());
+        data[0x52..0x54].copy_from_slice(&4i16.to_le_bytes());
         let script = EventScript {
             signals: vec![
                 crate::event_script::EventSignal {
@@ -633,6 +674,7 @@ mod tests {
             instance_values: HashMap::new(),
             spline_values: HashMap::new(),
             signal_values: HashMap::new(),
+            signal_blocks: HashMap::new(),
             camera_mode: 0,
             camera_saved: Vec::new(),
             camera_smooth: 0,
@@ -810,6 +852,21 @@ mod tests {
             Step { word: 2, op: StepOp::Block },
         ];
         assert!(!rt.eval_condition(&condition, 0, 0, [0; 3]));
+    }
+
+    #[test]
+    fn signal_attr_32_reads_the_room_block_flag_when_present() {
+        let mut rt = runtime();
+        let read = vec![
+            Step { word: 0, op: StepOp::PushObj { index: 1, kind: Kind::Signal } },
+            Step { word: 1, op: StepOp::Attr { target: Kind::Signal, attr: 0x32, inline: Vec::new() } },
+            Step { word: 2, op: StepOp::PushConst(1) },
+            Step { word: 3, op: StepOp::Compare("==") },
+            Step { word: 4, op: StepOp::Apply },
+        ];
+        assert!(!rt.eval_condition(&read, 0, 0, [0; 3]));
+        rt.signal_blocks.insert(4, 1);
+        assert!(rt.eval_condition(&read, 0, 0, [0; 3]));
     }
 
     #[test]
