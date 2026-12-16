@@ -33,7 +33,7 @@ like the primary scene.
 
 ## Limits
 - This is the monitor/arm subset, not the full event VM: branch/block/dupeq steps,
-  numeric stack math is supported for number/vector fields, but game flags (`0x4A/0x42/0xA8`), player/scene actions and monitor
+  numeric stack math and a per-unit numeric Game attribute map (`assign`/read, e.g. flags `0x4A`/`0xA8`) are supported, but player/scene actions and monitor
   conditions on unsupported instance/group attributes are not executed yet.
   Those monitors fail closed and do not arm.
 - Armed non-cutscene scripts (hints without a mode-5 camera) are finished
