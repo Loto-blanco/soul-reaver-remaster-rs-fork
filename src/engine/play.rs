@@ -1260,7 +1260,7 @@ pub fn run(options: &PlayOptions) -> Result<(), RunError> {
         None => None,
     };
     let cutscene_camera = match &cutscene_timeline {
-        Some(timeline) => Some(load_scene_camera(&world, &options.bigfile, &timeline.token)?),
+        Some(timeline) => Some(load_scene_camera(&world, &options.bigfile, &timeline.token, &options.lang)?),
         None => None,
     };
     let script_anim = match &options.cutscene {
@@ -1577,6 +1577,15 @@ enum SceneCamera {
 }
 
 impl SceneCamera {
+    /// Whether this camera is in charge at `tick`: the script camera waits
+    /// until its mode-5 event fires; the shot list and chain are always on.
+    fn active(&self, tick: u64) -> bool {
+        match self {
+            Self::Shots(_) | Self::Chain(_) => true,
+            Self::Script(script) => script.active(tick),
+        }
+    }
+
     /// The camera eye at `tick` on the cutscene clock.
     fn eye(&self, tick: u64) -> [f32; 3] {
         match self {
@@ -1608,11 +1617,11 @@ impl SceneCamera {
 /// The camera of one cutscene: the scene's measured shot list when one
 /// exists, otherwise the unit's armed script camera when present, otherwise
 /// the campath chain of the unit.
-fn load_scene_camera(world: &World, bigfile: &Path, token: &str) -> Result<SceneCamera, RunError> {
+fn load_scene_camera(world: &World, bigfile: &Path, token: &str, lang: &str) -> Result<SceneCamera, RunError> {
     if let Some(shots) = ShotCamera::for_scene(&world.level.name, token) {
         return Ok(SceneCamera::Shots(shots));
     }
-    match crate::engine::script_camera::load(world, bigfile).map_err(RunError::Cinematic)? {
+    match crate::engine::script_camera::load(world, bigfile, lang).map_err(RunError::Cinematic)? {
         Some(script) => return Ok(SceneCamera::Script(script)),
         None => {}
     }
@@ -2446,7 +2455,9 @@ fn run_headless(
     if let Some(cinematic) = cinematic {
         outln!("{}", cinematic.line(frame.ticks()));
     }
-    if let Some(SceneCamera::Script(script)) = cutscene_camera {
+    if let Some(SceneCamera::Script(script)) = cutscene_camera
+        && script.active(frame.ticks())
+    {
         outln!("{}", script.line(frame.ticks()));
     }
     if let Some(anim) = script_anim {
@@ -3920,22 +3931,26 @@ impl PlayApp {
     fn camera_view(&mut self, aspect: f32) -> CameraView {
         if let Some(cutscene) = &self.cutscene {
             let tick = cutscene.camera_tick(self.frame.ticks());
-            let eye_world = cutscene.camera.eye(tick);
-            // A shot keeps its authored look direction for the whole window; the
-            // chain looks at its next sample and holds the eye once the scene has
-            // ended.
-            let target_world = cutscene
-                .camera
-                .target(tick, cutscene.ended(self.frame.ticks()));
-            let transform = self.assets.transform();
-            self.sight = Sight::Free;
-            return CameraView {
-                mvp: third_person_mvp(
-                    transform.apply(eye_world),
-                    transform.apply(target_world),
-                    aspect,
-                ),
-            };
+            // Before the script sets camera mode 5 the cutscene camera is not in
+            // charge: keep the normal camera (the player camera below).
+            if cutscene.camera.active(tick) {
+                let eye_world = cutscene.camera.eye(tick);
+                // A shot keeps its authored look direction for the whole window; the
+                // chain looks at its next sample and holds the eye once the scene has
+                // ended.
+                let target_world = cutscene
+                    .camera
+                    .target(tick, cutscene.ended(self.frame.ticks()));
+                let transform = self.assets.transform();
+                self.sight = Sight::Free;
+                return CameraView {
+                    mvp: third_person_mvp(
+                        transform.apply(eye_world),
+                        transform.apply(target_world),
+                        aspect,
+                    ),
+                };
+            }
         }
         if let Some(cinematic) = &self.cinematic {
             let tick = self.frame.ticks();
@@ -3965,7 +3980,8 @@ impl PlayApp {
                 mvp: third_person_mvp(transform.apply(eye_world), transform.apply(target_world), aspect),
             };
         }
-        match self.mode {
+        let mode = if self.cutscene.is_some() { CameraMode::Player } else { self.mode };
+        match mode {
             CameraMode::Orbit => {
                 self.orbit.tick(self.last_dt);
                 self.sight = Sight::Closed;

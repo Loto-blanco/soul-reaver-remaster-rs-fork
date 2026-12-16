@@ -39,22 +39,18 @@ pub struct ScriptAnim { pub host: String, pub cues: Vec<AnimCue> }
 
 struct Schedule { host_desc: Option<u16>, cues: Vec<AnimCue>, voices: Vec<i32> }
 
-/// Walk the VM actions on a 60 Hz clock: timers add `2 * n`, voices block for
-/// the ticks returned by `blocking`, and animate play attributes emit cues.
-fn schedule(actions: &[EventAction], mut blocking: impl FnMut(i32) -> Option<u64>) -> Option<Schedule> {
-    let (mut clock, mut host_desc, mut clip, mut end_frame) = (0u64, None, None, 0i32);
+/// Walk the VM actions on the shared 60 Hz clock (`script_clock`): timers add
+/// `2 * n`, a voice reserves one tick and waits for a previous voice, and
+/// animate play attributes emit cues at the scheduled tick.
+fn schedule(actions: &[EventAction], blocking: impl FnMut(i32) -> Option<u64>) -> Option<Schedule> {
+    let scheduled = crate::engine::script_clock::schedule(actions, blocking)?;
+    let (mut host_desc, mut clip, mut end_frame) = (None, None, 0i32);
     let (mut cues, mut voices) = (Vec::new(), Vec::new());
-    for action in actions {
+    for item in &scheduled {
+        let action = item.action;
         match action.target.kind {
-            Kind::Game => match (action.attr, &action.value) {
-                (0x31, _) => if let Some(&delay) = action.inline.first() && delay >= 0 {
-                    clock = clock.saturating_add(2 * delay as u64);
-                },
-                (0x76, Some(Value::Number(id))) => {
-                    clock = clock.saturating_add(blocking(*id)?);
-                    voices.push(*id);
-                }
-                _ => {}
+            Kind::Game => if let (0x76, Some(Value::Number(id))) = (action.attr, &action.value) {
+                voices.push(*id);
             },
             Kind::Animate => match (action.attr, &action.value) {
                 (0x65, Some(Value::Object(obj))) => if let ObjId::Desc(index) = obj.id { host_desc = Some(index); },
@@ -65,7 +61,7 @@ fn schedule(actions: &[EventAction], mut blocking: impl FnMut(i32) -> Option<u64
                 // the original, so it emits no cue.
                 (0x29 | 0x2A, _) => if let Some(clip) = clip {
                     let mode = if action.attr == 0x2A { AnimMode::Loop } else { AnimMode::Once };
-                    cues.push(AnimCue { tick: clock, clip, mode, end_frame });
+                    cues.push(AnimCue { tick: item.tick, clip, mode, end_frame });
                 },
                 _ => {}
             },
@@ -162,8 +158,8 @@ mod tests {
         let once = AnimMode::Once;
         assert_eq!(plan.cues, vec![
             AnimCue { tick: 180, clip: 2, mode: once, end_frame: 12 },
-            AnimCue { tick: 280, clip: 3, mode: once, end_frame: 12 },
-            AnimCue { tick: 280, clip: 12, mode: AnimMode::Loop, end_frame: 12 },
+            AnimCue { tick: 181, clip: 3, mode: once, end_frame: 12 },
+            AnimCue { tick: 181, clip: 12, mode: AnimMode::Loop, end_frame: 12 },
         ]);
         let voice = [action(Kind::Game, 0x76, &[], number(1))];
         assert!(schedule(&voice, |_| None).is_none(), "an unresolved voice fails");

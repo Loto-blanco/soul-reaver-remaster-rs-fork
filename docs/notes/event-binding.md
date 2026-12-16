@@ -90,9 +90,11 @@ starts" below.
 
 ## Voice id -> OGG
 
-`game attr 0x76` takes a numeric voice id and plays it; while the line plays
-the script stream is halted, and the stream resumes at the last checkpoint when
-the line ends. The remaster ships a 479-entry voice name table inside its
+`game attr 0x76` takes a numeric voice id and plays it. A voice statement only
+blocks the script stream until playback starts (about one tick): timers and
+following actions keep running while the voice plays, and a later voice
+statement waits until the previous line ends (`IsPlaying()==0`) before it
+starts. The remaster ships a 479-entry voice name table inside its
 executable; the 479 names equal the 479 non-intro `TRACKS/<LANG>/*.OGG` stems.
 The rule is `voice id N -> names[N] -> TRACKS/<LANG>/<NAME>.OGG` (index equals
 the id, checked against the original per-language voice table order and the
@@ -143,6 +145,28 @@ animate actions play host animation indices 2, 3, 0, 1 and 12 from frame 12
 animation path (host `.SRA` files such as `UNDHOST.SRA`), not the campath
 spline path.
 
+**Who is animated (close-out correction).** The host instance is only the
+animation **source**: the original plays its keylist on the **player's
+(Raziel's) skeleton**. `P attr 0x1E` (with `0x65` = host) posts `0x40003` to
+the player's PuppetShow state, which calls
+`G2EmulationInstanceToInstanceSwitchAnimationCharacter(player, host, animIdx,
+start, end, mode)`. So the MOVIE1 cues animate Raziel with `UNDHOST.SRA`
+clips. The port currently forces the same clips on the placed `undhost` actor
+(`docs/notes/cutscene-script-animation.md`, Limits) - a known deviation.
+
+The rest of the player's cutscene setup, from the same script:
+
+- `P 0x4C = desc0.pos` / `P 0x4D = desc0.rot`: the marker's (36, 42, -6) and
+  rotation `(0, 0, 1026)` are written to the player; the port does not move
+  the player yet.
+- `P 0x4E` / `P 0x4F` (APPLY): enter/leave PuppetShow (`0x4000E true/false`);
+  while in it the player's sections loop player clip 0 with a 3-frame blend
+  (`0x40014`, `P 0x20 = 3`), then return to the normal idle (clip 55).
+- `P 0x67 = 0/1` sets/clears instance flag `0x400000`; `P 0x5B = 0` writes
+  instance `+0x62`; `P 0x54 = 1` cleans flags; `game 0x4A [0xB, 1..15]` sets
+  the game's cutscene state word (`0xB` in one word, value and magnitude in
+  two others, clearing the `0x2000000` flag while active).
+
 G2 playback facts confirmed by the follow-up pass:
 
 - The section clock advances 100 units per authored 1/30 s frame = 3000
@@ -184,14 +208,42 @@ engine slice has to execute with the camera and voice pieces above.
   through a script opcode; the script target `0x11` "signal" is that room
   signal-command block, not an EVENT signal.
 
+## Final close-out facts
+
+- **Voice/timer clock.** The engine delta is `(elapsed_ms << 12) / 33`; a timer
+  `n` expires after exactly `2n` 60 Hz ticks. A voice statement blocks only
+  until playback starts (about one tick); timers run concurrently during a
+  voice, and a later voice waits for the previous line to end.
+- **Mode-5 look-focus.** The camera look-focus is filtered: the first active
+  tick snaps to `focus2` key 0, then each tick moves 1/8 of the remaining
+  distance at 60 Hz. `MOVIE1`'s `focus2` is static, so the target equals its
+  key exactly; a moving look spline lags about 7 ticks in the original.
+- **Subtitles.** The original install ships no text/subtitle files; the
+  remaster `TEXT/<LANG>/*.TXT` cue timelines (`[M:SS:mmm]`) are a remaster
+  artifact, used for display only.
+- **Secondary armed signals.** Across all signal units, monitors only ever arm
+  `control == -1` signals (plus the `MRLOCK6` chain `-1 -> -3 -> -2`).
+  `MOVIE2` sig1 (`-2`, TMB) and `MOVIE3` sig0 (`-2`, CLASH/PIL) have no armer
+  at all (dead/alternate). Per-area monitors (`ALUKA13`, `CATHY44`, `CITY4`,
+  `FORGE6`, `HUBA12`, `MRLOCK6`, `UNDRCT3`) are live but carry gameplay
+  conditions (`Player.pos == desc0.pos`, `game attr 0x1B == 32`, saved var 0,
+  signal attr `0x32`) the port does not evaluate; `--cutscene` starts the
+  chosen signal explicitly.
+- **Remaster arming guard.** The remaster's Event attr `0x1A` store is skipped
+  while its global GAMELOOP state word is `0xB`; otherwise it is the same
+  `cur 0 -> 1`.
+- **G2 start/end.** `end` is the crossfade duration (`end * 100` units), not a
+  playback limit; `start` is a start time in frame units (0 in every cutscene
+  script). Mode 1 once clamps the last frame, mode 2 loops the whole clip.
+
 ## Unknown
 
-- The original's armer of the `MOVIE1` `-1` signal (`sig0`); the remaster
-  movie-loader rule covers the remaster data the port reads.
-- Meaning of the remaster hook guard in Event attr `0x1A` (a word other than
-  `0xB` is required before the store) and of its extra area/achievement hooks.
-- Exact gameplay meaning of the game flags words behind attr `0x4A`/`0x86`
-  (not needed by the cutscene path).
+- The original's armer of movie `-1` signals (the remaster movie-loader rule
+  covers the remaster data the port reads); no armer exists for `MOVIE2` sig1
+  and `MOVIE3` sig0.
+- The gameplay label of the remaster GAMELOOP state `0xB` and the meaning of
+  the `cam+0x408` camera flag multiplier (factor 5).
+- The gameplay meaning of the game flags words behind attr `0x4A`/`0x86`.
 - Remaster parity of the descriptor type-3 load fix-up, the event processor
   armed branch and the G2 functions was not checked; the original stays the
   specification for those.

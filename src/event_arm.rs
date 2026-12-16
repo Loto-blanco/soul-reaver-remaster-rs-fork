@@ -129,7 +129,7 @@ mod tests {
         data
     }
 
-    fn script(control: i16) -> EventScript {
+    fn script() -> EventScript {
         EventScript {
             signals: vec![
                 signal(-1, 5, 0, record(0x200, 1)),
@@ -142,7 +142,7 @@ mod tests {
     #[test]
     fn a_monitor_event_arm_selects_its_target_signal() {
         let data = unit(-2);
-        let script = script(-2);
+        let script = script();
         let (picked, record) = armed_action(&data, &script, "train2").expect("armed action");
         assert_eq!((picked.control, picked.id, record.bytecode_offset), (-2, 6, 0x200));
     }
@@ -166,10 +166,10 @@ mod tests {
     #[test]
     fn unresolved_or_missing_monitor_falls_back_to_the_first_armed_signal() {
         let data = unit(99);
-        let monitor = script(99);
+        let monitor = script();
         let (picked, _) = armed_action(&data, &monitor, "train2").expect("fallback");
         assert_eq!((picked.control, picked.id), (-1, 5));
-        let mut only_armed = script(-1);
+        let mut only_armed = script();
         only_armed.signals.retain(|signal| signal.control < 0);
         let data = unit(-1);
         let (picked, _) = armed_action(&data, &only_armed, "train2").expect("first armed");

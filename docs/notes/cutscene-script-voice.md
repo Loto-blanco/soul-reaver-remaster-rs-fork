@@ -5,14 +5,20 @@
 ## Rules
 - Iterate the VM actions in order, clock starting at 0 engine ticks.
 - `game 0x31` timer: `clock_ticks += 2 * n` (one authored frame is two ticks).
-- `game 0x76` voice id: the line starts at `clock_ticks * 1000 / 60` ms. The id
-  resolves through the runtime voice table (`sr1.dll`) to a name such as `Razorc34`;
-  the file is the case-insensitive `<NAME>.OGG` match under `TRACKS/<lang>`, its
-  duration is the Ogg duration, and it blocks the stream for `ceil(duration_ms * 60 / 1000)` ticks.
-- Other actions do not advance the clock. Timers leave gaps; total is `max(start_ms + duration_ms)`.
+- `game 0x76` voice id: the line starts at `max(clock_ticks, previous_voice_end_ticks)`
+  ticks. The id resolves through the runtime voice table (`sr1.dll`) to a name such as
+  `Razorc34`; the file is the case-insensitive `<NAME>.OGG` match under `TRACKS/<lang>`
+  and its duration is the Ogg duration. A voice statement blocks only one tick to
+  confirm playback starts (`clock_ticks = start + 1`): timers and following actions
+  keep running while the voice plays, and only a later voice waits for the previous
+  line to end (`previous_voice_end_ticks = start + ceil(duration_ms * 60 / 1000)`).
+- Other actions do not advance the clock. Timers leave gaps; `start_ms = start_tick * 1000 / 60`
+  and total is `max(start_ms + duration_ms)`.
 - Speaker and line come from `parse_voice_name` on the stem when it matches
   `FFFTTTNN`, else the speaker is empty and the line is its 1-based position.
   Subtitles and cues come from `TEXT/<lang>/<stem>.TXT` as in the token timeline.
+  Those cue timelines are a remaster artifact: the original install ships no
+  subtitle/cue files (`docs/notes/event-binding.md`).
 
 ## Precedence and failures
 The script timeline replaces the token-named order when the first armed signal
@@ -26,13 +32,13 @@ unreadable directory is a typed error (`script timeline: ...` for the table).
 
 ## Verification
 MOVIE1 requests ids 284 (`RAZORC34`) and 290 (`ELDORC31`) with timers 90 and 100
-before the first voice: 2 lines, total 29265 ms, starts at ticks 380 (6333 ms)
-and 1354 (22566 ms). Headless `--unit movie1 --cutscene ORC --ticks N` prints
-`lines=2 total=29265` and its digest matches the run without `--cutscene`.
+before the first voice: 2 lines, total 23049 ms, starts at ticks 380 (6333 ms)
+and 981 (16350 ms). Headless `--unit movie1 --cutscene ORC --ticks N` prints
+`lines=2 total=23049` and its digest matches the run without `--cutscene`.
 Windowed playtest: `--play --bigfile <BIGFILE.DAT> --textures <TEXTURES.BIG> --unit movie1 --cutscene ORC`.
 
 ## Limits
-- Camera and animate wiring are unchanged; only the voice timeline is scripted.
-- Cue timing inside a line still comes from the shipped `.TXT` file.
+- Camera and animate wiring use the same shared clock (`script_clock.rs`).
+- Cue timing inside a line comes from the remaster `.TXT` files, not the original.
 - Duration ticks round up, so a line ends within one tick after its real end.
 - `token` in diagnostics is the requested token, not derived from the script.

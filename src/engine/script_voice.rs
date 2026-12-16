@@ -43,56 +43,55 @@ pub fn load(
     let Some((signal, record)) = crate::event_arm::armed_action(data, &script, &world.level.name) else { return Ok(None); };
     let Ok(steps) = event_decode::decode(data, signal, record) else { return Ok(None); };
     let Ok(run) = event_vm::run(signal.id, &steps) else { return Ok(None); };
-    enum Event { Timer(u64), Voice(i32) }
-    let (mut events, mut has_voice) = (Vec::new(), false);
-    for action in &run.actions {
-        if action.target.kind != Kind::Game { continue; }
-        match (action.attr, &action.value) {
-            (0x31, _) => {
-                if let Some(&delay) = action.inline.first() && delay >= 0 {
-                    events.push(Event::Timer(2 * delay as u64));
-                }
-            }
-            (0x76, Some(Value::Number(id))) => { has_voice = true; events.push(Event::Voice(*id)); }
-            _ => {}
-        }
-    }
+    let has_voice = run.actions.iter().any(|action| {
+        action.target.kind == Kind::Game && action.attr == 0x76 && matches!(action.value, Some(Value::Number(_)))
+    });
     if !has_voice { return Ok(None); }
     let table = VoiceTable::from_dll(&root.join("sr1.dll")).map_err(|error| CutsceneError::Script(format!("cannot load voice table: {error}")))?;
     let files = voice_files(&root.join("TRACKS").join(lang))?;
     let text_dir = root.join("TEXT").join(lang);
     let (mut lines, mut starts) = (Vec::new(), Vec::new());
-    let (mut clock_ticks, mut position) = (0u64, 0usize);
+    let (mut clock_ticks, mut voice_end, mut position) = (0u64, 0u64, 0usize);
     let mut scenes = BTreeSet::new();
-    for event in events {
-        let id = match event {
-            Event::Timer(ticks) => { clock_ticks = clock_ticks.saturating_add(ticks); continue; }
-            Event::Voice(id) => id,
-        };
-        let start_ticks = clock_ticks;
-        let name = table.name(i64::from(id)).ok_or_else(|| CutsceneError::Script(format!(
-            "voice id {id} is out of range (table has {} entries)", table.len()
-        )))?;
-        let Some(path) = files.get(&name.to_ascii_lowercase()) else {
-            return Err(CutsceneError::ReadVoice { file: format!("{}.OGG", name.to_ascii_uppercase()), reason: format!("not found in TRACKS/{lang}") });
-        };
-        let filename = path.file_name().map_or_else(|| format!("{}.OGG", name.to_ascii_uppercase()), |name| name.to_string_lossy().into_owned());
-        let bytes = std::fs::read(path).map_err(|error| CutsceneError::ReadVoice { file: filename.clone(), reason: error.to_string() })?;
-        let duration_ms = ogg_duration_ms(&bytes).ok_or_else(|| CutsceneError::NotOgg(filename.clone()))?;
-        let base = filename.get(..filename.len().saturating_sub(4)).unwrap_or(&filename);
-        let subtitle = std::fs::read(text_dir.join(format!("{base}.TXT")))
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
-        let upper = base.to_ascii_uppercase();
-        let parsed = parse_voice_name(&upper);
-        if let Some((_, scene, _)) = &parsed { scenes.insert(scene.to_ascii_uppercase()); }
-        let (speaker, line) = match parsed {
-            Some((speaker, _, line)) => (speaker.to_string(), line),
-            None => (String::new(), u16::try_from(position + 1).unwrap_or(u16::MAX)),
-        };
-        starts.push(start_ticks * 1000 / 60);
-        lines.push(CutsceneLine { line, speaker, voice: filename, path: path.clone(), duration_ms, cues: parse_cues(&subtitle), subtitle });
-        clock_ticks = clock_ticks.saturating_add((duration_ms.saturating_mul(60) + 999) / 1000);
-        position += 1;
+    for action in &run.actions {
+        if action.target.kind != Kind::Game { continue; }
+        match (action.attr, &action.value) {
+            (0x31, _) => if let Some(&delay) = action.inline.first() && delay >= 0 {
+                clock_ticks = clock_ticks.saturating_add(2 * delay as u64);
+            },
+            (0x76, Some(Value::Number(id))) => {
+                // A voice statement blocks one tick to confirm playback starts;
+                // it only waits when an earlier line is still playing.
+                let start_ticks = clock_ticks.max(voice_end);
+                let id = *id;
+                let name = table.name(i64::from(id)).ok_or_else(|| CutsceneError::Script(format!(
+                    "voice id {id} is out of range (table has {} entries)", table.len()
+                )))?;
+                let Some(path) = files.get(&name.to_ascii_lowercase()) else {
+                    return Err(CutsceneError::ReadVoice { file: format!("{}.OGG", name.to_ascii_uppercase()), reason: format!("not found in TRACKS/{lang}") });
+                };
+                let filename = path.file_name().map_or_else(|| format!("{}.OGG", name.to_ascii_uppercase()), |name| name.to_string_lossy().into_owned());
+                let bytes = std::fs::read(path).map_err(|error| CutsceneError::ReadVoice { file: filename.clone(), reason: error.to_string() })?;
+                let duration_ms = ogg_duration_ms(&bytes).ok_or_else(|| CutsceneError::NotOgg(filename.clone()))?;
+                let base = filename.get(..filename.len().saturating_sub(4)).unwrap_or(&filename);
+                let subtitle = std::fs::read(text_dir.join(format!("{base}.TXT")))
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
+                let upper = base.to_ascii_uppercase();
+                let parsed = parse_voice_name(&upper);
+                if let Some((_, scene, _)) = &parsed { scenes.insert(scene.to_ascii_uppercase()); }
+                let (speaker, line) = match parsed {
+                    Some((speaker, _, line)) => (speaker.to_string(), line),
+                    None => (String::new(), u16::try_from(position + 1).unwrap_or(u16::MAX)),
+                };
+                starts.push(start_ticks * 1000 / 60);
+                lines.push(CutsceneLine { line, speaker, voice: filename, path: path.clone(), duration_ms, cues: parse_cues(&subtitle), subtitle });
+                let duration_ticks = (duration_ms.saturating_mul(60) + 999) / 1000;
+                voice_end = start_ticks.saturating_add(duration_ticks);
+                clock_ticks = start_ticks.saturating_add(1);
+                position += 1;
+            }
+            _ => {}
+        }
     }
     if !token.is_empty() && !scenes.contains(&token.to_ascii_uppercase()) { return Ok(None); }
     Cutscene::from_parts(token, lang, lines, starts).map(Some).ok_or_else(|| CutsceneError::Script("invalid script timeline".to_string()))
@@ -171,7 +170,7 @@ mod tests {
         world
     }
     #[test]
-    fn script_voice_timeline_uses_voice_ids_timers_and_blocking_durations() {
+    fn script_voice_timeline_uses_voice_ids_timers_and_concurrent_voices() {
         let dir = tempfile::tempdir().expect("temp dir");
         std::fs::write(dir.path().join("sr1.dll"), pe(&["Razorc34", "Eldorc31"])).expect("dll");
         let tracks = dir.path().join("TRACKS").join("EN");
@@ -192,12 +191,12 @@ mod tests {
         assert_eq!(scene.lines[0].cues.len(), 2);
         assert_eq!((scene.lines[1].speaker.as_str(), scene.lines[1].line, scene.lines[1].duration_ms), ("ELD", 31, 2500));
         assert_eq!(scene.line_start_ms(0), Some(3000));
-        assert_eq!(scene.line_start_ms(1), Some(7833));
-        assert_eq!(scene.total_ms(), 10_333);
+        assert_eq!(scene.line_start_ms(1), Some(6350));
+        assert_eq!(scene.total_ms(), 8850);
         assert_eq!(scene.started_line_index_at(2999), None);
         assert_eq!(scene.started_line_index_at(3000), Some(0));
-        assert_eq!(scene.started_line_index_at(7832), Some(0));
-        assert_eq!(scene.started_line_index_at(7833), Some(1));
+        assert_eq!(scene.started_line_index_at(6349), Some(0));
+        assert_eq!(scene.started_line_index_at(6350), Some(1));
         assert_eq!(scene.active_text(3000), "First.");
         assert_eq!(scene.active_text(3500), "Second.");
     }
