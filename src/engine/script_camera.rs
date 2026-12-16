@@ -33,6 +33,8 @@ pub struct ScriptCamera {
     shots: Vec<CameraShot>,
     pub start_tick: u64,
     pub freeze_tick: Option<u64>,
+    /// Camera roll angle in degrees per script tick (attrs 0x68/0x69).
+    rolls: Vec<(u64, f32)>,
 }
 
 fn u32_at(data: &[u8], at: usize) -> Option<u32> {
@@ -102,6 +104,7 @@ pub fn load(world: &World, bigfile: &Path, lang: &str) -> Result<Option<ScriptCa
     let (mut focus1, mut focus2): (Option<u16>, Option<u16>) = (None, None);
     let mut definitions: Vec<(u64, u16, u16)> = Vec::new();
     let mut freeze: Option<u64> = None;
+    let mut rolls: Vec<(u64, f32)> = Vec::new();
     for item in &scheduled {
         let action = item.action;
         let tick = item.tick;
@@ -111,6 +114,9 @@ pub fn load(world: &World, bigfile: &Path, lang: &str) -> Result<Option<ScriptCa
         match (action.attr, &action.value) {
             (0x44, Some(Value::Object(obj))) => if let ObjId::Desc(index) = obj.id { focus1 = Some(index); },
             (0x45, Some(Value::Object(obj))) => if let ObjId::Desc(index) = obj.id { focus2 = Some(index); },
+            // 0x68 sets the roll directly; 0x69 carries an inline argument the
+            // port does not model yet and assigns the angle in the value.
+            (0x68 | 0x69, Some(Value::Number(angle))) => rolls.push((tick, *angle as f32)),
             // Every mode-5 event starts a shot from its own pair of splines.
             (0x10, Some(Value::Number(5))) => if let (Some(f1), Some(f2)) = (focus1, focus2) {
                 definitions.push((tick, f1, f2));
@@ -148,7 +154,7 @@ pub fn load(world: &World, bigfile: &Path, lang: &str) -> Result<Option<ScriptCa
         return Ok(None);
     };
     let start_tick = first.start_tick;
-    Ok(Some(ScriptCamera { shots, start_tick, freeze_tick: freeze }))
+    Ok(Some(ScriptCamera { shots, start_tick, freeze_tick: freeze, rolls }))
 }
 
 impl ScriptCamera {
@@ -160,10 +166,23 @@ impl ScriptCamera {
         }
     }
 
-    /// `true` once the script has set mode 5; before that the cutscene camera
-    /// is not in charge and the caller keeps its normal camera.
+    /// `true` once the script has set mode 5 and before its restore / mode
+    /// change hands the view back to the gameplay camera.
     pub fn active(&self, tick: u64) -> bool {
-        tick >= self.start_tick
+        tick >= self.start_tick && self.freeze_tick.is_none_or(|freeze| tick < freeze)
+    }
+
+    /// The roll angle in degrees in effect at `tick` (0 before any roll).
+    pub fn roll(&self, tick: u64) -> f32 {
+        let active = self.active_tick(tick);
+        let mut roll = 0.0;
+        for &(at, angle) in &self.rolls {
+            if at > active {
+                break;
+            }
+            roll = angle;
+        }
+        roll
     }
 
     /// The shot active at `tick`: the last mode-5 event that has started.
@@ -265,7 +284,27 @@ mod tests {
             }],
             start_tick: 180,
             freeze_tick: Some(1800),
+            rolls: Vec::new(),
         }
+    }
+
+    #[test]
+    fn roll_follows_the_latest_camera_roll_action() {
+        let mut camera = camera();
+        camera.rolls = vec![(200, 20.0), (400, 90.0), (500, 0.0)];
+        assert_eq!(camera.roll(199), 0.0);
+        assert_eq!(camera.roll(200), 20.0);
+        assert_eq!(camera.roll(400), 90.0);
+        assert_eq!(camera.roll(2000), 0.0);
+    }
+
+    #[test]
+    fn active_hands_the_view_back_after_the_restore_tick() {
+        let camera = camera();
+        assert!(!camera.active(179));
+        assert!(camera.active(180));
+        assert!(camera.active(1799));
+        assert!(!camera.active(1800));
     }
 
     #[test]

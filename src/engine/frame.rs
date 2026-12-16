@@ -679,6 +679,14 @@ impl FrameState {
         }
     }
 
+    /// Point the player at `yaw_binary` (4096 units per turn), the same
+    /// facing fields the physics sets when the player turns by moving.
+    pub fn face_player(&mut self, yaw_binary: f32) {
+        self.player_yaw = Some(pose::rotation_from_binary_angles(0.0, 0.0, yaw_binary));
+        self.player_yaw_binary = Some(yaw_binary);
+        self.player_facing = Some((yaw_binary.round() as i64) & 0xfff);
+    }
+
     /// Move this frame into a different unit, preserving the player's identity.
     ///
     /// This is the one-unit half of a world swap: [`crate::engine::play::swap_unit`]

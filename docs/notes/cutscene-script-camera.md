@@ -21,8 +21,17 @@ camera mode 5 (`docs/notes/event-binding.md`). Headless mode prints one
   sample, then each 60 Hz tick moves 1/8 of the remaining distance toward the
   sample (`(T-L)>>2` scaled by `f60 = 0x800`). A static look spline (`MOVIE1`)
   equals its key exactly; a moving one lags about 7 ticks in the original.
-- `restore` or a later camera mode other than 5 freezes the camera at that tick.
+- `restore` or a later camera mode other than 5 freezes the camera at that tick
+  and the script camera is no longer active: the window hands the view back to
+  the player camera (the script camera runs on the real tick, not clamped at
+  the dialogue end). `under1` restores at tick 6007 on the voice-aware schedule
+  and frees the player camera there; the sim player keeps the last placed
+  marker, so the closing gameplay is camera-relative.
 - Positions stay in raw level coordinates.
+- Camera roll (`0x68`/`0x69`) is applied to the view up vector in degrees:
+  `0x68` sets it directly; `0x69` assigns the value angle too and its inline
+  argument is not modelled yet. `under1` rolls: 20 then 0 at tick 450 (so 0),
+  90 at 1772, 0 at 2044, 335 at 2214, 7 at 2274 and 0 from 4774 on.
 
 ## Descriptor resolution
 A focus is a type-1 object descriptor: entry `+8` gives the instance id, which
@@ -59,13 +68,16 @@ tick 1500 focus1=19 focus2=20 eye=3215,1372,169  target=79,409,842
 tick 3000 focus1=34 focus2=35 eye=-581,1261,355  target=-86,33,163
 tick 6000 focus1=48 focus2=49 eye=4860,1931,39   target=-1697,989,1509
 ```
+At tick 6010 there is no `script-camera` line: the restore handed the view
+back to the gameplay camera.
 Windowed playtest: add `--textures <TEXTURES.BIG>`, drop `--headless --ticks`.
 
 ## Limits
-- Only mode 5 is implemented; smooth, roll and tilt are ignored (`smooth` is 0
-  in the cutscene scripts; roll is nonzero in the `under1` intro and is not
-  applied to the view up vector). The period adaptation of the look-focus
-  filter and the `cam+0x408` factor multiplier are not modelled.
+- Only mode 5 is implemented; smooth (`0x43`, 0 in the cutscene scripts) and
+  camera tilt (`0x09`, 75 at the `under1` restore) are ignored. The look-focus
+  filter period adaptation and `cam+0x408` multiplier are not modelled; the
+  period clamp never binds on the 1/8 per-tick motion, so the simple 1/8
+  filter matches the moving look. `0x69`'s inline parameter is unmodelled.
 - The script camera is active only from its `mode 5` tick; voices and animate
   cues use the same script clock (`cutscene-script-voice.md`,
   `cutscene-script-animation.md`).
