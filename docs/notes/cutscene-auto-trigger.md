@@ -47,3 +47,4 @@ every unit.
   auto-played; it still needs `--cutscene`.
 - VMO enable/disable cues are recorded and logged (`script-vmo`) but there is
   no VMO renderer yet.
+- Camera restore snapshot: the player camera orbit (yaw/pitch) is saved when a cutscene opens, orbit input is ignored while the script camera is active, and the saved orbit is restored once the script camera reaches its restore tick (media-only signals at their end tick).
