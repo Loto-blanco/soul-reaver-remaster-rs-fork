@@ -74,6 +74,7 @@ mod event_script;
 mod event_vm;
 mod gallery;
 mod level;
+mod vmo;
 mod level_check;
 mod level_edit;
 mod loose;
