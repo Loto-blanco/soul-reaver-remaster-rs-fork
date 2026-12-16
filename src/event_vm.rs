@@ -98,7 +98,7 @@ pub fn run(signal_id: i16, steps: &[Step]) -> Result<EventRun, EventVmError> {
                 let (Value::Number(a), Value::Number(b)) = (a, b) else {
                     return Err(EventVmError::CompareNeedsNumbers { word });
                 };
-                let result = match *op { "==" => a == b, "<" => a < b, "!=" => a != b, "&" => (a & b) != 0, _ => false };
+                let result = match *op { "==" => a == b, "!=" => a != b, "&" => (a & b) != 0, _ => false };
                 stack.push(Value::Number(i32::from(result)));
             }
             StepOp::End => { ended = true; break; }

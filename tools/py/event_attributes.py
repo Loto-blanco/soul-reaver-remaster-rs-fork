@@ -20,11 +20,11 @@ KINDS = {1: 'Instance', 2: 'SubList', 3: 'Event', 4: 'TGroup', 5: 'Ins1', 6: 'Si
 INLINE = {('Instance', 0x7E): 1, ('Game', 0x31): 1, ('Game', 0x4A): 2, ('Game', 0x5A): 2, ('Game', 0xA2): 4,
           ('Spline', 0x1F): 2, ('Camera', 0x5D): 2, ('Camera', 0x69): 1, ('Event', 3): 1, ('TGroup', 0x2C): 2,
           ('TGroup', 0x2E): 2, ('TGroup', 0x2D): 1, ('TGroup', 0x2F): 1,
-          ('Place', 0x17): 1, ('Place', 0x18): 2, ('Place', 0x19): 3}
+          ('Sound', 0x7F): 2, ('Sound', 0x80): 2, ('Place', 0x17): 1, ('Place', 0x18): 2, ('Place', 0x19): 3}
 PARTS = {('Game', 0x42): 'Camera', ('Instance', 0x0C): 'Spline', ('Instance', 0x1D): 'Animate',
          ('Instance', 5): 'Place', ('Instance', 0x21): 'AnimateTexture', ('Instance', 0x7E): 'Sound'}
-COMPARE = {4: '==', 0xD: '<', 0x17: '!=', 0x20: '&'}
-MATH = {0xE: '-', 0xF: '*', 0x10: '/', 0x13: '>', 0x14: '>=', 0x15: '<', 0x16: '<=', 0x18: '%'}
+COMPARE = {4: '==', 0x17: '!=', 0x20: '&'}
+MATH = {0xD: '+', 0xE: '-', 0xF: '*', 0x10: '/', 0x13: '>', 0x14: '>=', 0x15: '<', 0x16: '<=', 0x18: '%'}
 
 
 class Scripts:
