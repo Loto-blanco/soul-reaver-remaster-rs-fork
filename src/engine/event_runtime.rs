@@ -1,0 +1,390 @@
+//! Live event-script runtime for one loaded unit.
+//!
+//! Positive-control signals are per-tick monitors: each slot evaluates its
+//! condition record and, when true, runs its action record. Actions supported
+//! here are the gameplay trigger subset: arming a type-3 Event target through
+//! attribute `0x1A` (`current_stream 0 -> 1`) and reading/writing its five
+//! saved `i16` variables through attribute `3`. The armed signal is reported
+//! to the caller, which starts its cutscene (if its script has a mode-5
+//! camera). See `docs/notes/event-runtime.md`.
+
+use std::path::Path;
+
+use crate::engine::frame::FrameState;
+use crate::engine::input::InputButton;
+use crate::engine::world::World;
+use crate::event_decode::{self, Kind, Step, StepOp};
+use crate::event_script::{self, EventScript};
+use crate::level;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Id {
+    Desc(u16),
+    Player,
+    Game,
+    List(u16),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Val {
+    Num(i32),
+    Vec3([i32; 3]),
+    Obj(Kind, Id),
+    Attr { target: Box<Val>, attr: u16, inline: Vec<i16> },
+}
+
+#[derive(Debug, Clone)]
+struct SignalState {
+    current_stream: u8,
+    vars: [i16; 5],
+}
+
+/// Per-unit event monitor/arm state.
+pub struct EventRuntime {
+    data: Vec<u8>,
+    script: EventScript,
+    states: Vec<SignalState>,
+    /// Authored instance id -> placed record position.
+    positions: Vec<(u32, [i32; 3])>,
+}
+
+fn read_u32(data: &[u8], at: usize) -> Option<u32> {
+    data.get(at..at.checked_add(4)?).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+fn read_i16(data: &[u8], at: usize) -> Option<i16> {
+    data.get(at..at.checked_add(2)?).map(|s| i16::from_le_bytes([s[0], s[1]]))
+}
+
+/// The P1 controller command word read by `Game attr 0x1B`, mapped from the
+/// port's held buttons. The original strips bits `0x10|0x80` only when both
+/// are set, so `== 144` can never be true.
+fn controller_word(frame: &FrameState) -> i32 {
+    let held = frame.current_input().held();
+    let mut word = 0i32;
+    let mut set = |button: InputButton, bit: i32| {
+        if held & button.bit() != 0 {
+            word |= bit;
+        }
+    };
+    set(InputButton::Action, 0x20);
+    set(InputButton::Jump, 0x80);
+    set(InputButton::Shift, 0x10);
+    set(InputButton::Crouch, 0x40);
+    set(InputButton::Forward, 0x1000);
+    set(InputButton::Back, 0x4000);
+    set(InputButton::Left, 0x8000);
+    set(InputButton::Right, 0x2000);
+    if word & 0x90 == 0x90 {
+        word &= !0x90;
+    }
+    word
+}
+
+impl EventRuntime {
+    /// Load the unit's event runtime; `None` when it has no signals.
+    pub fn load(world: &World, bigfile: &Path) -> Option<Self> {
+        let bytes = world.level.source.bytes(bigfile).ok()?;
+        let unit = level::parse_pcm_bytes(&bytes).ok()?;
+        let data = bytes.get(unit.structure.data_base..)?.to_vec();
+        let script = event_script::parse(&data).ok()?;
+        if script.signals.is_empty() {
+            return None;
+        }
+        let (_, report, _, _, _) = level::unit_world(&bytes).ok()?;
+        let mut positions = Vec::new();
+        for slot in 0..report.objects.len() {
+            if let Some(id) = level::authored_instance_id(&data, &report, slot)
+                && let Some(object) = report.objects.get(slot)
+            {
+                positions.push((id, object.position.map(i32::from)));
+            }
+        }
+        let states = script
+            .signals
+            .iter()
+            .map(|signal| {
+                let mut vars = [0i16; 5];
+                let at = signal.signal_offset as usize + 6;
+                for (index, var) in vars.iter_mut().enumerate() {
+                    if let Some(value) = read_i16(&data, at + index * 2) {
+                        *var = value;
+                    }
+                }
+                SignalState { current_stream: signal.current_stream, vars }
+            })
+            .collect();
+        Some(Self { data, script, states, positions })
+    }
+
+    /// Evaluate every positive-control monitor and return the signals newly
+    /// armed this tick (in slot order).
+    pub fn poll(&mut self, frame: &FrameState) -> Vec<usize> {
+        let word = controller_word(frame);
+        let pos = frame.player_position().unwrap_or([0; 3]);
+        let monitors: Vec<usize> = self
+            .script
+            .signals
+            .iter()
+            .enumerate()
+            .filter(|(_, signal)| signal.control > 0)
+            .map(|(index, _)| index)
+            .collect();
+        let mut armed = Vec::new();
+        for signal_index in monitors {
+            let slots = self.script.signals[signal_index].slot_count();
+            for slot in 0..slots {
+                let condition = self.script.signals[signal_index].conditions.get(slot).and_then(|r| r.as_ref()).cloned();
+                let passes = match condition {
+                    None => true,
+                    Some(record) => {
+                        let signal = self.script.signals[signal_index].clone();
+                        match event_decode::decode(&self.data, &signal, &record) {
+                            Ok(steps) => self.eval_condition(&steps, signal_index, word, pos),
+                            Err(_) => false,
+                        }
+                    }
+                };
+                if !passes {
+                    continue;
+                }
+                let action = self.script.signals[signal_index].actions.get(slot).and_then(|r| r.as_ref()).cloned();
+                let Some(record) = action else { continue; };
+                let signal = self.script.signals[signal_index].clone();
+                if let Ok(steps) = event_decode::decode(&self.data, &signal, &record) {
+                    self.exec_action(&steps, signal_index, word, pos, &mut armed);
+                }
+            }
+        }
+        armed
+    }
+
+    /// A runtime-armed signal's cutscene ended (or could not start): clear its
+    /// stream so a later monitor condition may arm it again.
+    pub fn finish(&mut self, signal_index: usize) {
+        if let Some(state) = self.states.get_mut(signal_index) {
+            state.current_stream = 0;
+        }
+    }
+
+    /// Resolve a type-3 Event descriptor of `signal_index`: the target signal
+    /// whose file `control` word matches the descriptor's `+2` value.
+    fn event_target(&self, signal_index: usize, desc: u16) -> Option<usize> {
+        let signal = &self.script.signals[signal_index];
+        let table = signal.descriptor_table as usize;
+        if table == 0 {
+            return None;
+        }
+        let entry = read_u32(&self.data, table.checked_add(usize::from(desc) * 4)?)? as usize;
+        if entry == 0 || read_i16(&self.data, entry)? != 3 {
+            return None;
+        }
+        let control = read_i16(&self.data, entry.checked_add(2)?)?;
+        self.script
+            .signals
+            .iter()
+            .position(|candidate| candidate.control == control && candidate.signal_offset != signal.signal_offset)
+            .or_else(|| self.script.signals.iter().position(|candidate| candidate.control == control))
+    }
+
+    fn instance_position(&self, signal_index: usize, desc: u16) -> Option<[i32; 3]> {
+        let signal = &self.script.signals[signal_index];
+        let table = signal.descriptor_table as usize;
+        if table == 0 {
+            return None;
+        }
+        let entry = read_u32(&self.data, table.checked_add(usize::from(desc) * 4)?)? as usize;
+        if entry == 0 || read_i16(&self.data, entry)? != 1 {
+            return None;
+        }
+        let instance = read_u32(&self.data, entry.checked_add(8)?)?;
+        self.positions.iter().find(|(id, _)| *id == instance).map(|(_, position)| *position)
+    }
+
+    fn resolve(&self, val: &Val, signal_index: usize, word: i32, player_pos: [i32; 3]) -> Option<Val> {
+        match val {
+            Val::Num(_) | Val::Vec3(_) | Val::Obj(_, _) => Some(val.clone()),
+            Val::Attr { target, attr, inline } => {
+                let base = self.resolve(target, signal_index, word, player_pos)?;
+                let Val::Obj(kind, id) = base else { return None; };
+                match (kind, *attr, id) {
+                    (Kind::Game, 0x1B, _) => Some(Val::Num(word)),
+                    (Kind::Instance, 5, Id::Player) => Some(Val::Vec3(player_pos)),
+                    (Kind::Instance, 5, Id::Desc(desc)) => self.instance_position(signal_index, desc).map(Val::Vec3),
+                    (Kind::Event, 3, Id::Desc(desc)) => {
+                        let index = usize::try_from(*inline.first()?).ok()?;
+                        if index >= 5 {
+                            return None;
+                        }
+                        let target = self.event_target(signal_index, desc)?;
+                        Some(Val::Num(i32::from(self.states[target].vars[index])))
+                    }
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    /// Evaluate a condition record: its `apply` comparisons are ANDed. Any
+    /// unsupported attribute/comparison fails closed (`false`).
+    fn eval_condition(&self, steps: &[Step], signal_index: usize, word: i32, player_pos: [i32; 3]) -> bool {
+        let mut stack: Vec<Val> = Vec::new();
+        let mut result = true;
+        for step in steps {
+            match &step.op {
+                StepOp::PushObj { index, kind } => stack.push(Val::Obj(*kind, Id::Desc(*index))),
+                StepOp::PushGame => stack.push(Val::Obj(Kind::Game, Id::Game)),
+                StepOp::PushPlayer => stack.push(Val::Obj(Kind::Instance, Id::Player)),
+                StepOp::PushList(index) => stack.push(Val::Obj(Kind::List, Id::List(*index))),
+                StepOp::PushConst(value) => stack.push(Val::Num(i32::from(*value))),
+                StepOp::Attr { attr, inline, .. } => {
+                    let Some(top) = stack.pop() else { return false; };
+                    stack.push(Val::Attr { target: Box::new(top), attr: *attr, inline: inline.clone() });
+                }
+                StepOp::Compare(op) => {
+                    let (Some(b), Some(a)) = (stack.pop(), stack.pop()) else { return false; };
+                    let (Some(a), Some(b)) = (
+                        self.resolve(&a, signal_index, word, player_pos),
+                        self.resolve(&b, signal_index, word, player_pos),
+                    ) else { return false; };
+                    let value = match (*op, a, b) {
+                        ("==", Val::Num(a), Val::Num(b)) => a == b,
+                        ("!=", Val::Num(a), Val::Num(b)) => a != b,
+                        ("<", Val::Num(a), Val::Num(b)) => a < b,
+                        ("&", Val::Num(a), Val::Num(b)) => a & b != 0,
+                        ("==", Val::Vec3(a), Val::Vec3(b)) => a == b,
+                        ("!=", Val::Vec3(a), Val::Vec3(b)) => a != b,
+                        _ => return false,
+                    };
+                    stack.push(Val::Num(i32::from(value)));
+                }
+                StepOp::Apply => {
+                    if let Some(top) = stack.pop() {
+                        match top {
+                            Val::Num(0) => result = false,
+                            Val::Num(_) => {}
+                            _ => return false,
+                        }
+                    }
+                }
+                StepOp::End => break,
+                StepOp::Nop(_) => {}
+                _ => return false,
+            }
+        }
+        result
+    }
+
+    /// Run one monitor action record: arm Event targets, write/read Event
+    /// variables. Other gameplay side effects are ignored for this slice.
+    fn exec_action(
+        &mut self,
+        steps: &[Step],
+        signal_index: usize,
+        word: i32,
+        player_pos: [i32; 3],
+        armed: &mut Vec<usize>,
+    ) {
+        let mut stack: Vec<Val> = Vec::new();
+        for step in steps {
+            match &step.op {
+                StepOp::PushObj { index, kind } => stack.push(Val::Obj(*kind, Id::Desc(*index))),
+                StepOp::PushGame => stack.push(Val::Obj(Kind::Game, Id::Game)),
+                StepOp::PushPlayer => stack.push(Val::Obj(Kind::Instance, Id::Player)),
+                StepOp::PushList(index) => stack.push(Val::Obj(Kind::List, Id::List(*index))),
+                StepOp::PushConst(value) => stack.push(Val::Num(i32::from(*value))),
+                StepOp::Attr { attr, inline, .. } => {
+                    let Some(top) = stack.pop() else { break; };
+                    stack.push(Val::Attr { target: Box::new(top), attr: *attr, inline: inline.clone() });
+                }
+                StepOp::Assign => {
+                    let (Some(value), Some(target)) = (stack.pop(), stack.pop()) else { break; };
+                    if let Val::Attr { target, attr: 3, inline } = target
+                        && let Val::Obj(Kind::Event, Id::Desc(desc)) = *target
+                        && let Some(index) = inline.first().and_then(|index| usize::try_from(*index).ok())
+                        && index < 5
+                        && let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos)
+                        && let Some(target_signal) = self.event_target(signal_index, desc)
+                    {
+                        self.states[target_signal].vars[index] = value as i16;
+                    }
+                }
+                StepOp::Apply => {
+                    let Some(top) = stack.pop() else { continue; };
+                    if let Val::Attr { target, attr: 0x1A, .. } = top
+                        && let Val::Obj(Kind::Event, Id::Desc(desc)) = *target
+                        && let Some(target_signal) = self.event_target(signal_index, desc)
+                        && self.states[target_signal].current_stream == 0
+                    {
+                        self.states[target_signal].current_stream = 1;
+                        armed.push(target_signal);
+                    }
+                }
+                StepOp::End => break,
+                StepOp::Nop(_) => {}
+                _ => break,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn runtime() -> EventRuntime {
+        let mut data = vec![0u8; 0x100];
+        data[0x20..0x24].copy_from_slice(&0x40u32.to_le_bytes());
+        data[0x40..0x42].copy_from_slice(&3i16.to_le_bytes());
+        data[0x42..0x44].copy_from_slice(&(-2i16).to_le_bytes());
+        let script = EventScript {
+            signals: vec![
+                crate::event_script::EventSignal {
+                    signal_offset: 0, control: 1, id: 2, current_stream: 0, descriptor_table: 0x20,
+                    conditions: Vec::new(), actions: Vec::new(),
+                },
+                crate::event_script::EventSignal {
+                    signal_offset: 0, control: -2, id: 6, current_stream: 0, descriptor_table: 0,
+                    conditions: Vec::new(), actions: Vec::new(),
+                },
+            ],
+        };
+        EventRuntime {
+            data,
+            script,
+            states: vec![
+                SignalState { current_stream: 0, vars: [0; 5] },
+                SignalState { current_stream: 0, vars: [7, 0, 0, 0, 0] },
+            ],
+            positions: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn event_variable_condition_and_arm_action_work() {
+        let mut rt = runtime();
+        let condition = vec![
+            Step { word: 0, op: StepOp::PushObj { index: 0, kind: Kind::Event } },
+            Step { word: 1, op: StepOp::Attr { target: Kind::Event, attr: 3, inline: vec![0] } },
+            Step { word: 2, op: StepOp::PushConst(7) },
+            Step { word: 3, op: StepOp::Compare("==") },
+            Step { word: 4, op: StepOp::Apply },
+        ];
+        assert!(rt.eval_condition(&condition, 0, 0, [0; 3]));
+        let action = vec![
+            Step { word: 0, op: StepOp::PushObj { index: 0, kind: Kind::Event } },
+            Step { word: 1, op: StepOp::Attr { target: Kind::Event, attr: 0x1A, inline: Vec::new() } },
+            Step { word: 2, op: StepOp::Apply },
+            Step { word: 3, op: StepOp::PushObj { index: 0, kind: Kind::Event } },
+            Step { word: 4, op: StepOp::Attr { target: Kind::Event, attr: 3, inline: vec![0] } },
+            Step { word: 5, op: StepOp::PushConst(9) },
+            Step { word: 6, op: StepOp::Assign },
+        ];
+        let mut armed = Vec::new();
+        rt.exec_action(&action, 0, 0, [0; 3], &mut armed);
+        assert_eq!(armed, vec![1]);
+        assert_eq!(rt.states[1].current_stream, 1);
+        assert_eq!(rt.states[1].vars[0], 9);
+    }
+}
+
