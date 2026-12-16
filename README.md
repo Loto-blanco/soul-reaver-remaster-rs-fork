@@ -26,7 +26,7 @@ game and its numbers are the same. Where something differs, the note says how.
 | Monsters: see, hear, chase, attack, dodge, be stunned, die | **mostly** | no path around obstacles, projectiles, grabs or fleeing ([notes](docs/notes/monster-combat.md)) |
 | Doors, gates and switches | **stand-in** | `E` opens what is near. The original's own conditions and movement are not read yet |
 | Level editor, Original and Plus experiences | **works** | [Level editor](#level-editor) |
-| Event scripts and puzzles | **no** | the biggest thing missing to play from start to end |
+| Event scripts and puzzles | **partial** | windowed play evaluates per-tick monitor signals and arms/plays `control < 0` cutscene signals for conditions on Event variables, player position and `Game 0x1B` ([notes](docs/notes/event-runtime.md)); full conditions/actions, timers, game flags and puzzle logic are still missing |
 | Pushing blocks, climbing walls, swimming | **no** | |
 | Finishing vampires, eating souls, the Soul Reaver, glyphs | **no** | |
 | Coming back after dying, warp gates, saving | **no** | |
