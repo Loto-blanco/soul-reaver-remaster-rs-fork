@@ -3645,6 +3645,10 @@ struct PlayApp {
     player_orbit_yaw: f32,
     /// Mouse pitch offset around the player boom, in radians. Presentation only.
     player_orbit_pitch: f32,
+    /// Player camera orbit snapshot saved when a cutscene opens, restored at
+    /// its restore tick (the original camera-mode snapshot).
+    cutscene_saved_orbit: Option<(f32, f32)>,
+    cutscene_restored: bool,
     last_frame: Instant,
     last_dt: f32,
     init_error: Option<String>,
