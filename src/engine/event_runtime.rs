@@ -239,6 +239,16 @@ impl EventRuntime {
         });
     }
 
+    /// Current camera mode recorded from script camera actions.
+    pub fn camera_mode(&self) -> i32 {
+        self.camera_mode
+    }
+
+    /// Current camera tilt angle in degrees recorded from script actions.
+    pub fn camera_tilt(&self) -> i32 {
+        self.camera_tilt
+    }
+
     /// A runtime-armed signal's cutscene ended (or could not start): clear its
     /// stream so a later monitor condition may arm it again.
     pub fn finish(&mut self, signal_index: usize) {
@@ -668,7 +678,17 @@ mod tests {
         let mut armed = Vec::new();
         assert_eq!(rt.exec_action(&set, 0, 0, 0, [0; 3], &mut armed), None);
         assert_eq!(rt.camera_mode, 5);
+        assert_eq!(rt.camera_mode(), 5);
         assert_eq!(rt.camera_saved, vec![0]);
+        let tilt = vec![
+            Step { word: 0, op: StepOp::PushGame },
+            Step { word: 1, op: StepOp::Attr { target: Kind::Game, attr: 0x42, inline: Vec::new() } },
+            Step { word: 2, op: StepOp::Attr { target: Kind::Camera, attr: 0x09, inline: Vec::new() } },
+            Step { word: 3, op: StepOp::PushConst(75) },
+            Step { word: 4, op: StepOp::Assign },
+        ];
+        assert_eq!(rt.exec_action(&tilt, 0, 0, 0, [0; 3], &mut armed), None);
+        assert_eq!(rt.camera_tilt(), 75);
         let restore = vec![
             Step { word: 0, op: StepOp::PushGame },
             Step { word: 1, op: StepOp::Attr { target: Kind::Game, attr: 0x42, inline: Vec::new() } },

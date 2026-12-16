@@ -4350,7 +4350,12 @@ impl PlayApp {
                 mvp: third_person_mvp(transform.apply(eye_world), transform.apply(target_world), aspect),
             };
         }
-        let mode = if self.cutscene.is_some() { CameraMode::Player } else { self.mode };
+        let runtime_mode = self.event_runtime.as_ref().map_or(0, |runtime| runtime.camera_mode());
+        let mode = if self.cutscene.is_some() || matches!(runtime_mode, 2 | 4 | 12 | 13 | 16) {
+            CameraMode::Player
+        } else {
+            self.mode
+        };
         match mode {
             CameraMode::Orbit => {
                 self.orbit.tick(self.last_dt);
@@ -4394,7 +4399,8 @@ impl PlayApp {
                 let transform = self.assets.transform();
                 let whole = |point: [f32; 3]| point.map(|value| value.round() as i32);
                 self.sight = Sight::Follow { player: whole(target_world), eye: whole(eye_world) };
-                let tilt = self.cutscene.as_ref().map_or(0.0, |cutscene| match &cutscene.camera {
+                let runtime_tilt = self.event_runtime.as_ref().map_or(0, |runtime| runtime.camera_tilt());
+                let tilt = self.cutscene.as_ref().map_or(runtime_tilt as f32, |cutscene| match &cutscene.camera {
                     SceneCamera::Script(script) => script.tilt(self.cutscene_tick()),
                     SceneCamera::Shots(_) | SceneCamera::Chain(_) | SceneCamera::None => 0.0,
                 });
