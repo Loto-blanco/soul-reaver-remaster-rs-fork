@@ -55,6 +55,9 @@ was just loaded: the door is open".
 Attributes `6`, `7` and `8` of a place are its x, y and z. In the scripts of the
 game these are the zones that start nearly everything.
 
+Doors and switches answer scripts and obey them (`physical-objects.md`), and so do
+the groups of faces of a level (`terrain-groups.md`).
+
 A button word equals a number when it holds all the bits of it. `0x14` and `0x15`
 of the player tell whether the world is settled in the spectral or the material
 realm. A clause may be a bare attribute, true when it is not 0. Each signal numbers

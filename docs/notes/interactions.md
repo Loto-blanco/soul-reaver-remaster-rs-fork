@@ -7,8 +7,10 @@ trigger live in `src/engine/interaction.rs`, the collision overlay in
 `src/engine/scene.rs` (`interaction_collision`) and the CLI in
 `src/engine/play.rs`.
 
-**This is not original door behaviour.** The authored door **motion** (the
-closed-to-open pose/animation) was never decoded and is **UNKNOWN**. What is
+**Doors and switches that have a record of their own work as in the original now
+(`physical-objects.md`).** This note is about the stand-in that is left for the
+others, such as doors that slide along a path. For those the authored motion is
+**UNKNOWN**. What is
 implemented here is a synthetic, deterministic interaction layer: open means the
 object is hidden and, for a `Blocking` record, stops being a barrier; closed
 means the authored placement is drawn and, for `Blocking`, blocks. `Passive`

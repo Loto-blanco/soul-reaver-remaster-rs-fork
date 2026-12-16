@@ -39,7 +39,7 @@
 //! way: the object is hidden. [`SYNTHETIC_OPEN_REPRESENTATION`] names that
 //! placeholder so no call site can mistake it for retail behaviour.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::engine::collision::CollisionMesh;
 use crate::engine::live::{LiveArena, LiveId};
@@ -66,7 +66,7 @@ pub enum InteractKind {
 /// - `Blocking`: doors and gates that stand across a passage.
 /// - `Passive`: wall-mounted switches and bell pulls that are activated, not
 ///   walked through.
-pub const INTERACTABLES: [(&str, InteractKind); 11] = [
+pub const INTERACTABLES: [(&str, InteractKind); 15] = [
     ("sudoor", InteractKind::Blocking),
     ("catdoor", InteractKind::Blocking),
     ("catdora", InteractKind::Blocking),
@@ -75,6 +75,10 @@ pub const INTERACTABLES: [(&str, InteractKind); 11] = [
     ("dblgate", InteractKind::Blocking),
     ("skgate", InteractKind::Blocking),
     ("sugate", InteractKind::Blocking),
+    ("sugatea", InteractKind::Blocking),
+    ("nitdbld", InteractKind::Blocking),
+    ("skdoor", InteractKind::Blocking),
+    ("avdoor", InteractKind::Blocking),
     ("valve", InteractKind::Passive),
     ("plswtch", InteractKind::Passive),
     ("bellsc", InteractKind::Passive),
@@ -226,6 +230,9 @@ pub struct InteractionLayer {
     /// `open` per live interactable. Presence is registration; a missing id is
     /// not an interactable.
     open: BTreeMap<LiveId, bool>,
+    /// The doors and switches that work like the original's
+    /// (`crate::engine::switches`). They open by themselves and are not hidden.
+    real: BTreeSet<LiveId>,
     /// Closed-door collision, keyed by live id. Built from the archived model.
     meshes: BTreeMap<LiveId, CollisionMesh>,
     /// Prebuilt world-space door meshes keyed by `(lowercase name, position)`, so
@@ -255,6 +262,7 @@ impl InteractionLayer {
     pub fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;
         self.open.clear();
+        self.real.clear();
         self.meshes.clear();
         self.combined = None;
         self.dirty = true;
@@ -287,6 +295,7 @@ impl InteractionLayer {
     /// caller once the new unit's placements are known.
     pub fn enter_unit(&mut self) {
         self.open.clear();
+        self.real.clear();
         self.meshes.clear();
         self.combined = None;
         self.dirty = true;
@@ -302,6 +311,20 @@ impl InteractionLayer {
 
     pub fn is_open(&self, id: LiveId) -> bool {
         self.open.get(&id).copied().unwrap_or(false)
+    }
+
+    /// Tell the layer about a real door: whether its way is free.
+    pub fn set_passable(&mut self, id: LiveId, passable: bool) {
+        self.real.insert(id);
+        if let Some(open) = self.open.get_mut(&id).filter(|open| **open != passable) {
+            *open = passable;
+            self.dirty = true;
+        }
+    }
+
+    /// Whether an open object of the stand-in is taken away.
+    pub fn hides(&self, id: LiveId) -> bool {
+        self.enabled && self.is_open(id) && !self.real.contains(&id)
     }
 
     /// Drain the activation log for console printing.
@@ -388,7 +411,7 @@ impl InteractionLayer {
                     i64::from(INTERACT_RADIUS_UNITS) * i64::from(INTERACT_RADIUS_UNITS);
                 let mut best: Option<(i64, LiveId)> = None;
                 for (id, object) in live.iter() {
-                    if !self.open.contains_key(&id) {
+                    if !self.open.contains_key(&id) || self.real.contains(&id) {
                         continue;
                     }
                     let distance = squared_distance(eye, object.position);
@@ -401,7 +424,8 @@ impl InteractionLayer {
             ActivateTarget::Id { slot, generation } => live.iter().find_map(|(id, _)| {
                 (id.index == slot
                     && generation.is_none_or(|generation| generation == id.generation)
-                    && self.open.contains_key(&id))
+                    && self.open.contains_key(&id)
+                    && !self.real.contains(&id))
                 .then_some(id)
             }),
         }
@@ -509,7 +533,8 @@ mod tests {
         assert_eq!(
             blocking,
             [
-                "catdoor", "catdora", "dblgate", "hatch", "skgate", "sudoor", "sugate", "wrpdoor",
+                "avdoor", "catdoor", "catdora", "dblgate", "hatch", "nitdbld", "skdoor", "skgate", "sudoor", "sugate",
+                "sugatea", "wrpdoor",
             ],
             "a deliberate edit must update this pinned Blocking set"
         );
@@ -526,7 +551,7 @@ mod tests {
             "a deliberate edit must update this pinned Passive set"
         );
 
-        assert_eq!(INTERACTABLES.len(), 11);
+        assert_eq!(INTERACTABLES.len(), 15);
         assert_eq!(kind_of("doorh"), None, "doorh stays outside the corrected set");
         assert!(is_blocking("sudoor"));
         assert!(!is_blocking("valve"));

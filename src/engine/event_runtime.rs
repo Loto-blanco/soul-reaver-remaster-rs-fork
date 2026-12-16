@@ -8,12 +8,15 @@
 //! to the caller, which starts its cutscene (if its script has a mode-5
 //! camera). See `docs/notes/event-runtime.md`.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::Path;
 
 use crate::engine::frame::FrameState;
 use crate::engine::input::InputButton;
 use crate::engine::realm::Plane;
+use crate::engine::switches::Order;
+use crate::switch_data::{ENABLED, ON, TURNING_OFF, TURNING_ON};
 use crate::engine::world::World;
 use crate::event_decode::{self, Kind, Step, StepOp};
 use crate::event_script::{self, EventScript};
@@ -84,6 +87,21 @@ const SHIFTED_TO_SPECTRAL: i16 = -3;
 const UNIT_LOADED: i16 = -4;
 pub const UNIT_ENTERED: i16 = -5;
 
+/// What a script reads of a door or switch: on and off once its clip is over,
+/// enabled, disabled, turning on and turning off.
+fn switch_reads(state: u16, attr: u16) -> Option<i32> {
+    let holds = match attr {
+        0x24 => state & (ON | TURNING_ON) == ON,
+        0x25 => state & (ON | TURNING_OFF) == 0,
+        0x26 => state & ENABLED != 0,
+        0x27 => state & ENABLED == 0,
+        0x8F => state & TURNING_ON != 0,
+        0x90 => state & TURNING_OFF != 0,
+        _ => return None,
+    };
+    Some(i32::from(holds))
+}
+
 /// Where the player is for a unit he is not in: near nothing.
 const NOWHERE: [i32; 3] = [i32::MIN / 2; 3];
 
@@ -126,6 +144,12 @@ pub struct EventRuntime {
     fired: Vec<u16>,
     /// The unit's terrain groups, as the scripts left them.
     terrain: Vec<TerrainGroup>,
+    /// The states of the doors and switches, and what the scripts ask of them.
+    switches: HashMap<u32, u16>,
+    /// How many times each was worked, and how many the scripts noticed. Asking
+    /// is what notices.
+    worked: HashMap<u32, (u32, Cell<u32>)>,
+    orders: Vec<([i32; 3], Order)>,
     /// How many actions the monitors started.
     actions: u64,
     /// The plane the world was settled in last.
@@ -140,6 +164,8 @@ pub struct EventRuntime {
     camera_tilt: i32,
     camera_roll: i32,
     camera_distance: i32,
+    /// The places a fixed camera stands at and looks at.
+    camera_focus: [Option<[i32; 3]>; 2],
 }
 
 /// The flags of a terrain group that an attribute stands for, and whether it is
@@ -268,7 +294,7 @@ impl EventRuntime {
         let room = read_u32(&data, 0).filter(|room| *room != 0).map(|room| room as usize).unwrap_or(0);
         let signal_table = if room == 0 { 0 } else { read_u32(&data, room + 0x50).unwrap_or(0) as usize };
         let trigger_faces = level::trigger_faces(&data).unwrap_or_default();
-        let mut runtime = Self { data, script, states, positions, pending, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), spline_values: HashMap::new(), signal_values: HashMap::new(), signal_blocks, fired: Vec::new(), terrain: world.room.groups.clone(), actions: 0, plane: None, trigger_faces, signal_table, previous_player: None, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, camera_tilt: 0, camera_roll: 0, camera_distance: 0 };
+        let mut runtime = Self { data, script, states, positions, pending, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), spline_values: HashMap::new(), signal_values: HashMap::new(), signal_blocks, fired: Vec::new(), terrain: world.room.groups.clone(), switches: HashMap::new(), worked: HashMap::new(), orders: Vec::new(), actions: 0, plane: None, trigger_faces, signal_table, previous_player: None, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, camera_tilt: 0, camera_roll: 0, camera_distance: 0, camera_focus: [None; 2] };
         runtime.signal(UNIT_LOADED);
         Some(runtime)
     }
@@ -294,6 +320,12 @@ impl EventRuntime {
         let word = controller_word(frame);
         let pos = frame.player_position().unwrap_or(NOWHERE);
         self.update_trigger_faces(pos);
+        for (id, home) in &self.positions {
+            if let Some(switch) = frame.switches().values().find(|switch| switch.home == *home) {
+                self.switches.insert(*id, switch.state());
+                self.worked.entry(*id).or_default().0 = switch.worked();
+            }
+        }
         let plane = frame.realm().settled();
         match (self.plane, plane) {
             (Some(Plane::Material), Some(Plane::Spectral)) => self.signal(SHIFTED_TO_SPECTRAL),
@@ -447,6 +479,13 @@ impl EventRuntime {
         self.camera_mode
     }
 
+    /// Where the script's fixed camera stands and what it looks at, while a
+    /// script holds one.
+    pub fn fixed_camera(&self) -> Option<[[i32; 3]; 2]> {
+        let [eye, target] = self.camera_focus;
+        (self.camera_mode == 5).then_some([eye?, target?])
+    }
+
     /// Current camera tilt angle in degrees recorded from script actions.
     pub fn camera_tilt(&self) -> i32 {
         self.camera_tilt
@@ -502,6 +541,26 @@ impl EventRuntime {
         }
     }
 
+    /// Work a door or switch from a script. A false value asks the opposite.
+    fn order(&mut self, instance: u32, attr: u16, holds: bool) {
+        let order = match (attr, holds) {
+            (0x24, true) | (0x25, false) => Order::On,
+            (0x25, true) | (0x24, false) => Order::Off,
+            (0x26, true) | (0x27, false) => Order::Enable,
+            (0x27, true) | (0x26, false) => Order::Disable,
+            _ => return,
+        };
+        let home = self.positions.iter().find(|(id, _)| *id == instance).map(|(_, home)| *home);
+        if let Some(home) = home.filter(|_| self.switches.contains_key(&instance)) {
+            self.orders.push((home, order));
+        }
+    }
+
+    /// What the scripts asked of doors and switches since the last call.
+    pub fn take_orders(&mut self) -> Vec<([i32; 3], Order)> {
+        std::mem::take(&mut self.orders)
+    }
+
     /// The numbers behind `==`: bits hold a number, everything else equals it.
     fn equal(a: &Val, b: &Val) -> Option<bool> {
         match (a, b) {
@@ -547,6 +606,12 @@ impl EventRuntime {
                     (Kind::Instance, 0x15, Id::Player) => Some(Val::Num(i32::from(self.plane == Some(Plane::Material)))),
                     (Kind::Instance, attr, id) => {
                         let key = self.instance_key(signal_index, id)?;
+                        if let (0x79, Some((worked, noticed))) = (attr, self.worked.get(&key)) {
+                            return Some(Val::Num(i32::from(noticed.replace(*worked) != *worked)));
+                        }
+                        if let Some(value) = self.switches.get(&key).and_then(|state| switch_reads(*state, attr)) {
+                            return Some(Val::Num(value));
+                        }
                         self.instance_values.get(&(key, attr, inline.clone())).map(|value| Val::Num(*value))
                     }
                     (Kind::Event, 3, Id::Desc(desc)) => {
@@ -705,6 +770,7 @@ impl EventRuntime {
                     if let Some(key) = self.instance_key(signal_index, *id)
                         && let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos)
                     {
+                        self.order(key, *attr, value != 0);
                         self.instance_values.insert((key, *attr, inline.clone()), value);
                     }
                 }
@@ -724,6 +790,11 @@ impl EventRuntime {
                 Val::Obj(Kind::Signal, Id::Desc(desc)) => {
                     if let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos) {
                         self.signal_values.insert((signal_index, *desc, *attr, inline.clone()), value);
+                    }
+                }
+                Val::Obj(Kind::Camera, _) if matches!(*attr, 0x44 | 0x45) => {
+                    if let Val::Obj(Kind::Instance, Id::Desc(desc)) = value {
+                        self.camera_focus[usize::from(*attr - 0x44)] = self.instance_position(signal_index, desc);
                     }
                 }
                 Val::Obj(Kind::Camera, _) => {
@@ -843,6 +914,7 @@ impl EventRuntime {
                                 && let Some(key) = self.instance_key(signal_index, id)
                             {
                                 let value = if attr == 0x4F { 0 } else { 1 };
+                                self.order(key, attr, true);
                                 self.instance_values.insert((key, attr, inline), value);
                             }
                         }
@@ -900,6 +972,9 @@ mod tests {
             signal_blocks: HashMap::new(),
             fired: Vec::new(),
             terrain: Vec::new(),
+            switches: HashMap::new(),
+            worked: HashMap::new(),
+            orders: Vec::new(),
             actions: 0,
             plane: None,
             trigger_faces: Vec::new(),
@@ -911,7 +986,41 @@ mod tests {
             camera_tilt: 0,
             camera_roll: 0,
             camera_distance: 0,
+            camera_focus: [None; 2],
         }
+    }
+
+    #[test]
+    fn a_script_notices_once_that_a_switch_was_worked() {
+        let mut events = runtime();
+        // Object 2 of signal 0 is the instance with id 5.
+        events.data[0x28..0x2C].copy_from_slice(&0x60u32.to_le_bytes());
+        events.data[0x60] = 1;
+        events.data[0x68] = 5;
+        let worked = Val::Attr { target: Box::new(Val::Obj(Kind::Instance, Id::Desc(2))), attr: 0x79, inline: Vec::new() };
+        let read = |events: &EventRuntime| events.resolve(&worked, 0, 0, [0; 3]);
+        events.worked.entry(5).or_default();
+        assert_eq!(read(&events), Some(Val::Num(0)));
+        events.worked.entry(5).or_default().0 = 1;
+        assert_eq!([read(&events), read(&events)], [Some(Val::Num(1)), Some(Val::Num(0))]);
+    }
+
+    #[test]
+    fn a_script_holds_a_fixed_camera_between_two_places() {
+        let mut events = runtime();
+        events.data[0x28..0x2C].copy_from_slice(&0x60u32.to_le_bytes());
+        events.data[0x60] = 1;
+        events.data[0x68] = 5;
+        events.positions = vec![(5, [1, 2, 3])];
+        let camera = |attr| Val::Attr { target: Box::new(Val::Obj(Kind::Camera, Id::Game)), attr, inline: Vec::new() };
+        for attr in [0x44, 0x45] {
+            events.assign_target(&camera(attr), Val::Obj(Kind::Instance, Id::Desc(2)), 0, 0, [0; 3]);
+        }
+        assert_eq!(events.fixed_camera(), None);
+        events.assign_target(&camera(0x10), Val::Num(5), 0, 0, [0; 3]);
+        assert_eq!(events.fixed_camera(), Some([[1, 2, 3]; 2]));
+        events.assign_target(&camera(0x10), Val::Num(13), 0, 0, [0; 3]);
+        assert_eq!(events.fixed_camera(), None);
     }
 
     #[test]

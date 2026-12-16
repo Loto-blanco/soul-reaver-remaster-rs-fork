@@ -143,6 +143,9 @@ impl PlayerClip {
     }
 }
 
+/// Nearer than this to its origin he stands in a doorway.
+const DOORWAY_DEPTH: i64 = 200;
+
 /// The fall state's clip: `36`, 4 interpolation frames, once.
 const FALL_CLIP: PlayerClip = PlayerClip::once(36, 4);
 use crate::engine::determinism::{WorldEntry, WorldState, world_state_hash_with_interactions};
@@ -150,6 +153,7 @@ use crate::engine::events::{EngineEvent, EventQueue};
 use crate::engine::input::{InputButton, InputEvent, InputFrame, InputQueue};
 use crate::engine::event_runtime::{EventRuntime, UNIT_ENTERED};
 use crate::level::TerrainGroup;
+use crate::engine::switches::{Switch, Use};
 use crate::engine::interaction::{
     ActivateTarget, InteractOutcome, InteractTrigger, InteractionLayer,
 };
@@ -379,6 +383,8 @@ pub struct DeferredSpawn {
     pub position: [i32; 3],
     /// How the record places it.
     pub rotation: [i16; 3],
+    /// What makes it a door or a switch, and where its record places it.
+    pub switch: Option<Switch>,
     /// The actor profile the loaded model carried, if any. It is copied from
     /// `ModelAsset::actor` and initialised here, **after** the class was
     /// captured; the class never comes from this profile.
@@ -516,6 +522,10 @@ pub struct FrameState {
     /// Player-driven open/closed state, closed-door collision and the activation
     /// log. See [`crate::engine::interaction`].
     interaction: InteractionLayer,
+    /// The unit's doors and switches, and the one Raziel uses.
+    switches: BTreeMap<LiveId, Switch>,
+    player_use: Option<Use>,
+    player_uses: u64,
     /// The unit's event scripts, and the signals they armed that nobody took yet.
     event_runtime: Option<EventRuntime>,
     armed_signals: Vec<usize>,
@@ -597,6 +607,9 @@ impl FrameState {
             player_stood: None,
             player_rescues: 0,
             interaction: InteractionLayer::new(true),
+            switches: BTreeMap::new(),
+            player_use: None,
+            player_uses: 0,
             event_runtime: None,
             armed_signals: Vec::new(),
             spawn_queue: Vec::new(),
@@ -748,6 +761,7 @@ impl FrameState {
         std::mem::swap(&mut self.sense_turn, &mut next.sense_turn);
         std::mem::swap(&mut self.interaction, &mut next.interaction);
         self.interaction.trade_run(&mut next.interaction);
+        std::mem::swap(&mut self.switches, &mut next.switches);
         std::mem::swap(&mut self.event_runtime, &mut next.event_runtime);
         std::mem::swap(&mut self.armed_signals, &mut next.armed_signals);
         if let Some(events) = &mut self.event_runtime {
@@ -867,6 +881,8 @@ impl FrameState {
         self.sense_turns = SenseTurns::default();
         self.sense_turn = None;
         self.interaction.enter_unit();
+        self.switches.clear();
+        self.player_use = None;
         self.set_event_runtime(None);
         self.spawn_queue.clear();
         self.despawn_queue.clear();
@@ -1042,6 +1058,10 @@ impl FrameState {
             // The crouch state's hold: clip 4, 8 interpolation frames, loop.
             return Some(PlayerClip::looped(4, 8));
         }
+        if let Some(used) = &self.player_use {
+            let (clip, interp_frames, looping) = used.clip();
+            return Some(PlayerClip { clip, interp_frames, looping, leave_frames: 3, serial: used.serial(), torso: false });
+        }
         if let Some(swing) = &self.player_swing {
             return swing.clip(&self.player_moves);
         }
@@ -1203,6 +1223,7 @@ impl FrameState {
             class,
             position,
             rotation: [0; 3],
+            switch: None,
             actor,
             anchor: None,
             monster: None,
@@ -1242,16 +1263,17 @@ impl FrameState {
             class,
             position: position.map(i32::from),
             rotation: [0; 3],
+            switch: None,
             actor,
             anchor: RealmAnchor::new(position, spectral_offset),
             monster,
         });
     }
 
-    /// How the record of the spawn queued last turns it.
-    pub fn turn_spawn(&mut self, rotation: [i16; 3]) {
+    /// How the record of the spawn queued last turns it, and what it is.
+    pub fn furnish_spawn(&mut self, rotation: [i16; 3], switch: Option<Switch>) {
         if let Some(spawn) = self.spawn_queue.last_mut() {
-            spawn.rotation = rotation;
+            (spawn.rotation, spawn.switch) = (rotation, switch);
         }
     }
 
@@ -1302,14 +1324,7 @@ impl FrameState {
         if running {
             return None;
         }
-        let facing = self.player_facing.unwrap_or(1024);
-        // The model looks along -y, Raziel's angle 0 along +x.
-        let step = perception::turned(tick.travel, facing + 0x400);
-        Some([0, 1].map(|axis| {
-            let total = self.player_carry[axis] + step[axis];
-            self.player_carry[axis] = total.rem_euclid(0x1000);
-            total.div_euclid(0x1000) as i32
-        }))
+        Some(self.carry(tick.travel))
     }
 
     pub fn set_player_body(&mut self, body: Body) {
@@ -1702,8 +1717,105 @@ impl FrameState {
         if let Some(mut events) = self.event_runtime.take() {
             self.armed_signals.extend(events.poll(self));
             self.set_terrain(events.terrain());
+            for (home, order) in events.take_orders() {
+                let switch = self.switches.iter_mut().find(|(_, switch)| switch.home == home);
+                if let Some((&id, switch)) = switch {
+                    let turn = switch.obey(order);
+                    self.turn_object(id, turn);
+                }
+            }
             self.event_runtime = Some(events);
         }
+        self.tick_switches();
+    }
+
+    /// One tick of the doors and switches.
+    fn tick_switches(&mut self) {
+        let player = self.player_position();
+        for (&id, switch) in &mut self.switches {
+            let Ok(object) = self.live.get(id) else { continue };
+            let clear = player.is_none_or(|player| perception::relative(object.position, 0, player).0 > DOORWAY_DEPTH);
+            switch.tick(clear);
+            self.interaction.set_passable(id, switch.passable());
+        }
+    }
+
+    fn turn_object(&mut self, id: LiveId, turn: i16) {
+        if let Ok(object) = self.live.get_mut(id) {
+            object.rotation[2] = object.rotation[2].wrapping_add(turn);
+        }
+    }
+
+    /// The unit's doors and switches.
+    pub fn switches(&self) -> &BTreeMap<LiveId, Switch> {
+        &self.switches
+    }
+
+    /// Doors and switches Raziel has used.
+    pub fn player_uses(&self) -> u64 {
+        self.player_uses
+    }
+
+    /// The object whose clip Raziel plays with his own body.
+    pub fn player_borrows(&self) -> Option<&str> {
+        self.player_use.as_ref().filter(|used| used.borrows()).map(|used| used.lender.as_str())
+    }
+
+    /// Raziel's use of a door or a switch (`docs/notes/physical-objects.md`).
+    /// The button uses what he has in front of him; with nothing there it is an
+    /// attack. Returns the world step of the clip while it holds him.
+    fn tick_use(&mut self, player: LiveId) -> Option<[i32; 2]> {
+        if !self.player_grounded || self.player_jump.is_some() || self.player_health.dying() {
+            self.player_use = None;
+            return None;
+        }
+        if let Some(used) = self.player_use.as_mut() {
+            let held = self.current_input.is_held(InputButton::Action);
+            let tick = used.tick(held);
+            let target = used.target();
+            if tick.lets_go && let Some(turn) = self.switches.get_mut(&target).map(Switch::work) {
+                self.turn_object(target, turn);
+            }
+            if tick.over {
+                self.player_use = None;
+            }
+            return Some(self.carry(tick.travel));
+        }
+        let pressed = self.current_input.is_pressed(InputButton::Action);
+        if !pressed || self.player_crouching || self.player_swing.is_some() {
+            return None;
+        }
+        let at = self.player_position()?;
+        // The model looks along -y, Raziel's angle 0 along +x.
+        let facing = (self.player_facing.unwrap_or(1024) + 0x400) & 0xfff;
+        let near = |(&id, switch): (&LiveId, &Switch)| {
+            let object = self.live.get(id).ok().filter(|_| !switch.busy())?;
+            Some((switch.within_reach(object.position, at, facing)?, id))
+        };
+        let (_, id) = self.switches.iter().filter_map(near).min()?;
+        let object = self.live.get(id).ok()?;
+        let (name, place, yaw) = (object.name.clone(), object.position, object.rotation[2]);
+        let switch = self.switches.get_mut(&id)?;
+        let (used, stands, facing, turn) = Use::begin(id, &name, place, yaw, switch, at, self.player_uses + 1)?;
+        (self.player_use, self.player_carry) = (Some(used), [0; 2]);
+        self.player_uses += 1;
+        self.turn_object(id, turn);
+        self.player_facing = Some((facing - 0x400) & 0xfff);
+        if let Ok(object) = self.live.get_mut(player) {
+            object.position = stands;
+        }
+        self.interaction.set_passable(id, self.switches.get(&id).is_some_and(Switch::passable));
+        Some([0; 2])
+    }
+
+    /// The world step of a clip's travel, what is left over kept for the next.
+    fn carry(&mut self, travel: [i32; 3]) -> [i32; 2] {
+        let step = perception::turned(travel, self.player_facing.unwrap_or(1024) + 0x400);
+        [0, 1].map(|axis| {
+            let total = self.player_carry[axis] + step[axis];
+            self.player_carry[axis] = total.rem_euclid(0x1000);
+            total.div_euclid(0x1000) as i32
+        })
     }
 
     /// Stage 4 - per-unit audio emitters. Documented no-op until the audio slice.
@@ -1724,7 +1836,7 @@ impl FrameState {
             let Ok(position) = self.live.get(id).map(|object| object.position) else {
                 continue;
             };
-            let hidden = self.interaction.enabled() && self.interaction.is_open(id);
+            let hidden = self.interaction.hides(id);
             let visible = within_radius(view.eye, position, view.radius) && !hidden;
             if let Ok(object) = self.live.get_mut(id) {
                 object.visible = visible;
@@ -1823,7 +1935,9 @@ impl FrameState {
             HealthEvent::None => {}
         }
 
-        let [right, forward] = self.current_input.move_axis();
+        let used = self.tick_use(player);
+        let busy = used.is_some();
+        let [right, forward] = if busy { [0; 2] } else { self.current_input.move_axis() };
         let axis_held = right != 0 || forward != 0;
         if axis_held {
             self.player_heading = [right, forward];
@@ -1844,11 +1958,12 @@ impl FrameState {
             && self.player_jump.is_none()
             && !self.player_moving
             && !axis_held
+            && !busy
             && self.current_input.is_pressed(InputButton::Crouch)
         {
             self.player_crouching = true;
         }
-        let mut jump_pressed = self.current_input.is_pressed(InputButton::Jump);
+        let mut jump_pressed = !busy && self.current_input.is_pressed(InputButton::Jump);
         let mut jump_from_swing = false;
         if let Some(swing) = self.player_swing.as_mut().filter(|swing| !swing.running()) {
             // A standing attack keeps the press until the hands are done.
@@ -1922,7 +2037,7 @@ impl FrameState {
             _ => {}
         }
         self.update_glide_request();
-        let swung = self.tick_swing(direction_angle([right, forward]));
+        let swung = if busy { used } else { self.tick_swing(direction_angle([right, forward])) };
         let planned = match self.player_jump {
             None if swung.is_some() => swung.filter(|step| *step != [0, 0]),
             Some(PlayerJump::Prepare { .. }) => None,
@@ -2298,6 +2413,7 @@ impl FrameState {
             if self.live.despawn(id).is_ok() {
                 self.anchors.remove(&id);
                 self.monsters.remove(&id);
+                self.switches.remove(&id);
                 if self.player == Some(id) {
                     self.player = None;
                 }
@@ -2326,6 +2442,9 @@ impl FrameState {
             };
             let position = object.position;
             let id = self.live.spawn(object);
+            if let Some(switch) = spawn.switch {
+                self.switches.insert(id, switch);
+            }
             if let Some(anchor) = spawn.anchor {
                 self.anchors.insert(id, anchor);
             }

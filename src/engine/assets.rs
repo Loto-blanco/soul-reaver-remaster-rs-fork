@@ -58,6 +58,8 @@ pub struct ModelAsset {
     pub monster: Option<crate::monster_data::MonsterAttributes>,
     /// The player's attacks, for Raziel's model with its `.SRA` beside it.
     pub moves: Option<crate::player_moves::PlayerMoves>,
+    /// What makes it a door or a switch.
+    pub switch: Option<std::sync::Arc<crate::switch_data::SwitchModel>>,
     /// What walls stop, from the model's collision spheres.
     pub body: Option<crate::engine::collision::Body>,
 }
@@ -182,6 +184,7 @@ impl AssetSource for ImmediateSource {
             let moves = (class == RenderClass::Raziel)
                 .then(|| crate::player_moves::PlayerMoves::load(&self.path, &bytes, &model))
                 .flatten();
+            let switch = crate::switch_data::SwitchModel::load(&self.path, &bytes, &model).map(std::sync::Arc::new);
             return Ok(AssetCompletion::Loaded(
                 request.clone(),
                 ModelAsset {
@@ -191,6 +194,7 @@ impl AssetSource for ImmediateSource {
                     actor,
                     monster,
                     moves,
+                    switch,
                     body: crate::engine::collision::Body::of(&object::body_spheres(&bytes)),
                 },
             ));
