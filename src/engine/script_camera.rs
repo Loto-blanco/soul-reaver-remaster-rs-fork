@@ -15,16 +15,24 @@ use crate::event_script::{self, EventSignal};
 use crate::event_vm::{ObjId, Value};
 use crate::level;
 
-/// The cutscene script camera: two position splines and the mode-5 window.
-pub struct ScriptCamera {
+/// One mode-5 camera shot: its eye/look splines and the tick its mode-5 event
+/// ran. Every mode-5 event in the script starts a new shot (a cut).
+#[derive(Debug, Clone)]
+pub struct CameraShot {
+    pub start_tick: u64,
     eye: Campath,
     look: Campath,
     eye_fallback: [f32; 3],
     look_fallback: [f32; 3],
-    pub start_tick: u64,
-    pub freeze_tick: Option<u64>,
     pub focus1: u16,
     pub focus2: u16,
+}
+
+/// The cutscene script camera: the sequence of mode-5 shots of the script.
+pub struct ScriptCamera {
+    shots: Vec<CameraShot>,
+    pub start_tick: u64,
+    pub freeze_tick: Option<u64>,
 }
 
 fn u32_at(data: &[u8], at: usize) -> Option<u32> {
@@ -92,7 +100,7 @@ pub fn load(world: &World, bigfile: &Path, lang: &str) -> Result<Option<ScriptCa
         return Ok(None);
     };
     let (mut focus1, mut focus2): (Option<u16>, Option<u16>) = (None, None);
-    let mut start: Option<(u64, u16, u16)> = None;
+    let mut definitions: Vec<(u64, u16, u16)> = Vec::new();
     let mut freeze: Option<u64> = None;
     for item in &scheduled {
         let action = item.action;
@@ -100,35 +108,24 @@ pub fn load(world: &World, bigfile: &Path, lang: &str) -> Result<Option<ScriptCa
         if action.target.kind != Kind::Camera {
             continue;
         }
-        if start.is_some() {
-            if action.attr == 0x48 {
+        match (action.attr, &action.value) {
+            (0x44, Some(Value::Object(obj))) => if let ObjId::Desc(index) = obj.id { focus1 = Some(index); },
+            (0x45, Some(Value::Object(obj))) => if let ObjId::Desc(index) = obj.id { focus2 = Some(index); },
+            // Every mode-5 event starts a shot from its own pair of splines.
+            (0x10, Some(Value::Number(5))) => if let (Some(f1), Some(f2)) = (focus1, focus2) {
+                definitions.push((tick, f1, f2));
+            },
+            (0x10, Some(Value::Number(_))) if !definitions.is_empty() => {
                 freeze = Some(tick);
                 break;
             }
-            if let (0x10, Some(Value::Number(mode))) = (action.attr, &action.value) {
-                if *mode != 5 {
-                    freeze = Some(tick);
-                    break;
-                }
+            (0x48, _) if !definitions.is_empty() => {
+                freeze = Some(tick);
+                break;
             }
-            continue;
-        }
-        match action.attr {
-            0x44 => if let Some(Value::Object(obj)) = &action.value {
-                if let ObjId::Desc(index) = obj.id { focus1 = Some(index); }
-            },
-            0x45 => if let Some(Value::Object(obj)) = &action.value {
-                if let ObjId::Desc(index) = obj.id { focus2 = Some(index); }
-            },
-            0x10 => if let (Some(Value::Number(5)), Some(f1), Some(f2)) = (&action.value, focus1, focus2) {
-                start = Some((tick, f1, f2));
-            },
             _ => {}
         }
     }
-    let Some((start_tick, focus1, focus2)) = start else {
-        return Ok(None);
-    };
     let resolve = |desc: u16| -> Option<(Campath, [f32; 3])> {
         let instance = descriptor_instance_id(data, signal, desc)?;
         let slot = (0..report.objects.len())
@@ -137,13 +134,21 @@ pub fn load(world: &World, bigfile: &Path, lang: &str) -> Result<Option<ScriptCa
         let campath = Campath::parse(data, placement.spline_offset).ok()?;
         Some((campath, placement.position.map(f32::from)))
     };
-    let Some((eye, eye_fallback)) = resolve(focus1) else {
+    let mut shots = Vec::with_capacity(definitions.len());
+    for (start_tick, focus1, focus2) in definitions {
+        let Some((eye, eye_fallback)) = resolve(focus1) else {
+            return Ok(None);
+        };
+        let Some((look, look_fallback)) = resolve(focus2) else {
+            return Ok(None);
+        };
+        shots.push(CameraShot { start_tick, eye, look, eye_fallback, look_fallback, focus1, focus2 });
+    }
+    let Some(first) = shots.first() else {
         return Ok(None);
     };
-    let Some((look, look_fallback)) = resolve(focus2) else {
-        return Ok(None);
-    };
-    Ok(Some(ScriptCamera { eye, look, eye_fallback, look_fallback, start_tick, freeze_tick: freeze, focus1, focus2 }))
+    let start_tick = first.start_tick;
+    Ok(Some(ScriptCamera { shots, start_tick, freeze_tick: freeze }))
 }
 
 impl ScriptCamera {
@@ -161,42 +166,58 @@ impl ScriptCamera {
         tick >= self.start_tick
     }
 
-    /// The authored spline frame at `tick`: two engine ticks per frame.
+    /// The shot active at `tick`: the last mode-5 event that has started.
+    fn shot_at(&self, tick: u64) -> &CameraShot {
+        let active = self.active_tick(tick);
+        let mut index = 0;
+        for (candidate, shot) in self.shots.iter().enumerate() {
+            if shot.start_tick <= active { index = candidate; } else { break; }
+        }
+        &self.shots[index]
+    }
+
+    /// The authored spline frame of the active shot at `tick`: two engine ticks
+    /// per frame since that shot's mode-5 event.
     pub fn frame_at(&self, tick: u64) -> u32 {
-        let local = self.active_tick(tick).saturating_sub(self.start_tick);
+        let shot = self.shot_at(tick);
+        let local = self.active_tick(tick).saturating_sub(shot.start_tick);
         u32::try_from(local / 2).unwrap_or(u32::MAX)
     }
 
     pub fn eye(&self, tick: u64) -> [f32; 3] {
-        self.eye.position_at(self.frame_at(tick)).unwrap_or(self.eye_fallback)
+        let shot = self.shot_at(tick);
+        shot.eye.position_at(self.frame_at(tick)).unwrap_or(shot.eye_fallback)
     }
 
-    /// The look-at point through the original's mode-5 look-focus filter: the
-    /// first active tick snaps to the spline's first sample, then each 60 Hz
-    /// tick moves 1/8 of the remaining distance toward the sample (`(T-L)>>2`
-    /// scaled by `f60 = 0x800`). A static look spline equals its key exactly.
+    /// The look-at point of the active shot through the original's mode-5
+    /// look-focus filter: the shot's first tick snaps to its look spline's
+    /// first sample, then each 60 Hz tick moves 1/8 of the remaining distance
+    /// toward the sample (`(T-L)>>2` scaled by `f60 = 0x800`). A static look
+    /// spline equals its key exactly.
     pub fn target(&self, tick: u64) -> [f32; 3] {
-        let first = self.look.position_at(0).unwrap_or(self.look_fallback);
-        let active = self.active_tick(tick);
-        if active <= self.start_tick {
+        let shot = self.shot_at(tick);
+        let first = shot.look.position_at(0).unwrap_or(shot.look_fallback);
+        let local = self.active_tick(tick).saturating_sub(shot.start_tick);
+        if local == 0 {
             return first;
         }
         let mut look = first;
-        for step in 1..=active - self.start_tick {
-            let wanted = self.look
+        for step in 1..=local {
+            let wanted = shot.look
                 .position_at(u32::try_from(step / 2).unwrap_or(u32::MAX))
-                .unwrap_or(self.look_fallback);
+                .unwrap_or(shot.look_fallback);
             look = [0, 1, 2].map(|axis| look[axis] + (wanted[axis] - look[axis]) / 8.0);
         }
         look
     }
 
     pub fn line(&self, tick: u64) -> String {
+        let shot = self.shot_at(tick);
         let eye = self.eye(tick);
         let target = self.target(tick);
         format!(
             "script-camera mode=5 start={} focus1={} focus2={} tick={} eye={},{},{} target={},{},{}",
-            self.start_tick, self.focus1, self.focus2, tick,
+            self.start_tick, shot.focus1, shot.focus2, tick,
             eye[0].round() as i64, eye[1].round() as i64, eye[2].round() as i64,
             target[0].round() as i64, target[1].round() as i64, target[2].round() as i64,
         )
@@ -233,14 +254,17 @@ mod tests {
         let eye_bytes = spline_bytes(EYE_AT, &[(10, [0, 0, 0]), (0, [100, 0, 0])]);
         let look_bytes = spline_bytes(LOOK_AT, &[(10, [-99, 355, -17])]);
         ScriptCamera {
-            eye: Campath::parse(&eye_bytes, EYE_AT).expect("eye spline"),
-            look: Campath::parse(&look_bytes, LOOK_AT).expect("look spline"),
-            eye_fallback: [0.0; 3],
-            look_fallback: [0.0; 3],
+            shots: vec![CameraShot {
+                start_tick: 180,
+                eye: Campath::parse(&eye_bytes, EYE_AT).expect("eye spline"),
+                look: Campath::parse(&look_bytes, LOOK_AT).expect("look spline"),
+                eye_fallback: [0.0; 3],
+                look_fallback: [0.0; 3],
+                focus1: 1,
+                focus2: 2,
+            }],
             start_tick: 180,
             freeze_tick: Some(1800),
-            focus1: 1,
-            focus2: 2,
         }
     }
 

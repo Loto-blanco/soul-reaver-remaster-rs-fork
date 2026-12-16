@@ -866,6 +866,9 @@ pub struct ActorAnimation {
     /// The actor's own animation set while a cutscene swaps in another source
     /// (the original plays the host's keylist on the player's skeleton).
     base_animation: Option<Arc<SraAnimation>>,
+    /// True while a cutscene holds this actor's forced clip; the normal player
+    /// state clips must not clear it.
+    cutscene_held: bool,
     labels: ClipLabels,
     selector: ClipSelector,
     last_position: [i32; 3],
@@ -923,14 +926,23 @@ impl ActorAnimation {
                 if !Arc::ptr_eq(&self.animation, &animation) {
                     self.animation = animation;
                 }
+                self.cutscene_held = true;
             }
             None => {
                 if let Some(base) = self.base_animation.take() {
                     self.animation = base;
                 }
                 self.forced = None;
+                self.cutscene_held = false;
             }
         }
+    }
+
+    /// Force a cutscene clip (the PuppetShow base or a host cue) and keep the
+    /// normal player state clips from clearing it until the cutscene releases it.
+    pub fn force_cutscene_clip(&mut self, tick: u64, clip: StateClip) {
+        self.cutscene_held = true;
+        self.force_clip(tick, Some(clip));
     }
 
     /// Name the records the monster's states play.
@@ -1006,6 +1018,7 @@ impl ActorAnimation {
             selector: ClipSelector::from_labels(labels, landing_ticks),
             animation,
             base_animation: None,
+            cutscene_held: false,
             labels,
             last_position: [0; 3],
             last_tick: None,
@@ -1570,7 +1583,7 @@ impl ActorAnimations {
     /// Pass the clip of the player's state on to the actor that draws him.
     pub fn follow_player(&mut self, player: Option<LiveId>, tick: u64, clip: Option<StateClip>) {
         let actor = self.resolved.iter_mut().find(|actor| Some(actor.id) == player);
-        if let Some(actor) = actor.filter(|actor| actor.has_sections()) {
+        if let Some(actor) = actor.filter(|actor| actor.has_sections() && !actor.cutscene_held) {
             actor.force_clip(tick, clip);
         }
     }
