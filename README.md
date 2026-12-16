@@ -20,13 +20,13 @@ game and its numbers are the same. Where something differs, the note says how.
 | Raziel: walk, jump, high jump, crouch, glide, fall | **like the original** | [notes](docs/notes/player-physics.md) |
 | Raziel against walls, steps and slopes | **works** | his real size, as one simple shape |
 | Animations | **like the original** for what each one already does | [how they were deciphered](docs/how-it-was-deciphered.md) |
-| Material and spectral realm, deformation | **like the original**, without the blue light | [how they were deciphered](docs/how-it-was-deciphered.md) |
+| Material and spectral realm, deformation, colours and fog | **like the original** | [how they were deciphered](docs/how-it-was-deciphered.md) |
 | Health, damage, dying | **like the original**, without coming back to life | [notes](docs/notes/player-health.md) |
 | Fighting with claws | **like the original** | combos standing and running, no held weapons ([notes](docs/notes/player-combat.md)) |
 | Monsters: see, hear, chase, attack, dodge, be stunned, die | **mostly** | no path around obstacles, projectiles, grabs or fleeing ([notes](docs/notes/monster-combat.md)) |
 | Doors, gates and switches | **stand-in** | `E` opens what is near. The original's own conditions and movement are not read yet |
 | Level editor, Original and Plus experiences | **works** | [Level editor](#level-editor) |
-| Event scripts and puzzles | **partial** | windowed play evaluates per-tick monitor signals and arms/plays `control < 0` cutscene signals for conditions on Event variables, player position and `Game 0x1B` ([notes](docs/notes/event-runtime.md)); branches/math, game flags/actions and puzzle logic are still missing |
+| Event scripts and puzzles | **partial** | the scripts of every level run inside the simulation and react to places, buttons, signals, the realm and their own variables ([notes](docs/notes/event-runtime.md)). Most of what they do to objects is not shown yet, so puzzles do not work |
 | Pushing blocks, climbing walls, swimming | **no** | |
 | Finishing vampires, eating souls, the Soul Reaver, glyphs | **no** | |
 | Coming back after dying, warp gates, saving | **no** | |
@@ -425,11 +425,9 @@ The summary is in [State of the game](#state-of-the-game).
 - **Warp gates do not work.** Walking between units does
   (`docs/notes/unit-doorways.md`); the gates are another mechanism
   (`docs/notes/unit-warp.md`).
-- **No event scripts.** Nothing in a level reacts to what Raziel did: doors open
-  with `E` without their conditions, and puzzles, scenes and bosses do not run.
-  The data-side carriers were tested and rejected, and the file-side source of
-  the parameter program is the placed `+0x30` list
-  (`docs/notes/event-system.md`).
+- **Event scripts move nothing yet.** They run and remember, but what they do to
+  objects (open, hide, slide along a path) and to groups of walls is not applied
+  (`docs/notes/event-runtime.md`).
 - **The way is not always open.** In a random walk through 326 levels Raziel fell
   out of 23 of them; he is put back where he last stood
   (`docs/notes/player-physics.md` §7). There is no water and no lava.
@@ -478,6 +476,7 @@ realm and the deformation, with a table of which clip every character plays.
 - `tools/py/player_attacks.py`: Raziel's attack combos. It imports another script, so run it inside `tools/py` without `-I`.
 - `tools/py/character_animations.py`: which animation every character plays for every action. Run it inside `tools/py` without `-I`.
 - `tools/py/unit_reach.py`, `tools/py/roam_levels.py`: which levels can be reached, and a random walk through all of them. Run them inside `tools/py` without `-I`.
+- `tools/py/event_attributes.py`: what the event scripts of every level read and do, or one level's scripts as text. Run it inside `tools/py` without `-I`.
 - `tools/py/body_spheres.py`: collision spheres of every model and the monsters' health. Run it inside `tools/py` without `-I`.
 
 The guide covers:

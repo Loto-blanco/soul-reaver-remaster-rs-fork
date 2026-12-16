@@ -43,6 +43,7 @@ use crate::engine::shot::ShotCamera;
 use crate::engine::voice::VoicePlayer;
 use crate::engine::frame::{FrameError, FrameState, PLAYER_NAME};
 use crate::engine::input::{InputButton, InputEvent};
+use crate::engine::event_runtime::EventRuntime;
 use crate::engine::interaction::{InteractAt, InteractTrigger};
 use crate::engine::live::LiveId;
 use crate::engine::render_backend::RenderBackend;
@@ -2026,6 +2027,7 @@ pub(super) fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedC
     if let Some(moves) = player_moves {
         frame.set_player_moves(moves);
     }
+    frame.set_event_runtime(EventRuntime::load(frame.world(), bigfile));
     Ok(counts)
 }
 
@@ -2691,6 +2693,9 @@ fn run_scripted(
     if frame.player_swings() > 0 {
         outln!("raziel attacks={} hits={}", frame.player_swings(), frame.player_hits());
     }
+    if let Some(events) = frame.events() {
+        outln!("scripts ran={}", events.actions());
+    }
     if frame.player_rescues() > 0 {
         outln!("raziel fell out={}", frame.player_rescues());
     }
@@ -2931,7 +2936,6 @@ fn open_window(
         cutscene_animation,
         script_puppet_started: false,
         script_puppet_ended: false,
-        event_runtime: None,
         armed_cutscene_queue: Vec::new(),
         runtime_cutscene_signal: None,
         runtime_media_end: None,
@@ -3719,7 +3723,6 @@ struct PlayApp {
     script_puppet_started: bool,
     script_puppet_ended: bool,
     /// Live gameplay event runtime of the loaded unit (windowed auto play).
-    event_runtime: Option<crate::engine::event_runtime::EventRuntime>,
     /// Signals armed by the runtime and waiting for a cutscene window.
     armed_cutscene_queue: Vec<usize>,
     /// The runtime-armed signal whose cutscene is currently playing.
@@ -3749,7 +3752,7 @@ impl PlayApp {
     /// Whether the event runtime recorded an original follow camera mode.
     fn runtime_follow_camera(&self) -> bool {
         matches!(
-            self.event_runtime.as_ref().map_or(0, |runtime| runtime.camera_mode()),
+            self.frame.events().map_or(0, |runtime| runtime.camera_mode()),
             2 | 4 | 12 | 13 | 16
         )
     }
@@ -3903,7 +3906,6 @@ impl PlayApp {
         self.clear_cutscene_window();
         self.armed_cutscene_queue.clear();
         self.runtime_cutscene_signal = None;
-        self.event_runtime = crate::engine::event_runtime::EventRuntime::load(self.frame.world(), &self.bigfile);
         let root = self.root_dir();
         if let Some(auto) = crate::engine::cutscene_auto::for_world(
             &root,
@@ -4488,7 +4490,7 @@ impl PlayApp {
                 let transform = self.assets.transform();
                 let whole = |point: [f32; 3]| point.map(|value| value.round() as i32);
                 self.sight = Sight::Follow { player: whole(target_world), eye: whole(eye_world) };
-                let runtime_tilt = self.event_runtime.as_ref().map_or(0, |runtime| runtime.camera_tilt());
+                let runtime_tilt = self.frame.events().map_or(0, |runtime| runtime.camera_tilt());
                 let tilt = self.cutscene.as_ref().map_or(runtime_tilt as f32, |cutscene| match &cutscene.camera {
                     SceneCamera::Script(script) => script.tilt(self.cutscene_tick()),
                     SceneCamera::Shots(_) | SceneCamera::Chain(_) | SceneCamera::None => 0.0,
@@ -4796,18 +4798,13 @@ impl ApplicationHandler for PlayApp {
             event_loop.exit();
             return;
         }
-        // Gameplay event monitors: evaluate per-tick conditions, arm targets
-        // and start the cutscene of newly armed signals when the view is free.
+        // The simulation runs the event monitors: start the cutscene of a
+        // signal they armed when the view is free.
         if !self.explicit_cutscene {
-            let armed = self
-                .event_runtime
-                .as_mut()
-                .map(|runtime| runtime.poll(&self.frame))
-                .unwrap_or_default();
-            self.armed_cutscene_queue.extend(armed);
+            self.armed_cutscene_queue.extend(self.frame.take_armed());
             if let Some(signal) = self.runtime_cutscene_signal
                 && self.script_camera_finished()
-                && let Some(runtime) = self.event_runtime.as_mut()
+                && let Some(runtime) = self.frame.events_mut()
             {
                 runtime.finish(signal);
                 self.runtime_cutscene_signal = None;
@@ -4818,7 +4815,7 @@ impl ApplicationHandler for PlayApp {
             {
                 let signal = self.armed_cutscene_queue.remove(0);
                 if !self.start_armed_cutscene(signal)
-                    && let Some(runtime) = self.event_runtime.as_mut()
+                    && let Some(runtime) = self.frame.events_mut()
                 {
                     runtime.finish(signal);
                 }

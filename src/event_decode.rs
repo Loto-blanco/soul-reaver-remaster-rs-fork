@@ -74,6 +74,8 @@ fn attr_cc(kind: Kind, attr: u16) -> usize {
         | (Kind::Event | Kind::SavedEvent, 3) | (Kind::TGroup, 0x2D | 0x2F) => 1,
         (Kind::Game, 0x4A | 0x5A) | (Kind::Spline, 0x1F) | (Kind::Camera, 0x5D) | (Kind::TGroup, 0x2C | 0x2E) => 2,
         (Kind::Game, 0xA2) => 4,
+        // How near counts as the same place: a radius, a cylinder or a box.
+        (Kind::Vec3, 0x17) => 1, (Kind::Vec3, 0x18) => 2, (Kind::Vec3, 0x19) => 3,
         _ => 0,
     }
 }
@@ -92,6 +94,7 @@ pub(crate) fn attr_result(kind: Kind, attr: u16) -> Option<Kind> {
             _ if numeric_instance => Some(Kind::Number), _ => Some(Kind::Instance),
         },
         Kind::Event | Kind::SavedEvent if attr == 3 => Some(Kind::ShortPtr),
+        Kind::Vec3 if matches!(attr, 6..=8) => Some(Kind::Number),
         _ => Some(kind),
     }
 }
@@ -248,6 +251,9 @@ mod tests {
         let steps = run(&[3], &[1,0, 2,3,9, 2,0x99, 7]).expect("event var attr");
         assert_eq!(steps[1].op, StepOp::Attr { target: Kind::Event, attr: 3, inline: vec![9] });
         assert_eq!(steps[2].op, StepOp::Attr { target: Kind::ShortPtr, attr: 0x99, inline: vec![] });
+        let steps = run(&[1], &[1,0, 2,5, 2,0x19, 640,1280,1280, 0x1D, 2,5, 4, 5, 7]).expect("a box around a place");
+        assert_eq!(steps[2].op, StepOp::Attr { target: Kind::Vec3, attr: 0x19, inline: vec![640, 1280, 1280] });
+        assert_eq!((&steps[5].op, steps.len()), (&StepOp::Compare("=="), 8));
         let steps = run(&[3], &[1,0, 2,0x1A, 5, 7]).expect("event arm attr");
         assert_eq!(steps[1].op, StepOp::Attr { target: Kind::Event, attr: 0x1A, inline: vec![] });
     }

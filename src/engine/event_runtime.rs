@@ -13,6 +13,7 @@ use std::path::Path;
 
 use crate::engine::frame::FrameState;
 use crate::engine::input::InputButton;
+use crate::engine::realm::Plane;
 use crate::engine::world::World;
 use crate::event_decode::{self, Kind, Step, StepOp};
 use crate::event_script::{self, EventScript};
@@ -30,9 +31,61 @@ enum Id {
 enum Val {
     Num(i32),
     Vec3([i32; 3]),
+    /// A place and how near to it counts as there.
+    Near([i32; 3], Reach),
+    /// Bits: equal to a number when they hold all of its bits.
+    Bits(i32),
     Obj(Kind, Id),
     Attr { target: Box<Val>, attr: u16, inline: Vec<i16> },
 }
+
+/// How near another place is the same one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// `0x17`: this radius.
+    Ball(i32),
+    /// `0x18`: this radius on the ground and half the height.
+    Cylinder(i32, i32),
+    /// `0x19`: half the size of a box.
+    Box([i32; 3]),
+}
+
+impl Reach {
+    /// What a place has when its script gives none.
+    const DEFAULT: Self = Self::Box([160; 3]);
+
+    fn new(attr: u16, inline: &[i16]) -> Option<Self> {
+        let size = |index: usize| inline.get(index).map(|size| i32::from(*size));
+        match attr {
+            0x17 => Some(Self::Ball(size(0)?)),
+            0x18 => Some(Self::Cylinder(size(0)?, size(1)?)),
+            0x19 => Some(Self::Box([size(0)?, size(1)?, size(2)?])),
+            _ => None,
+        }
+    }
+
+    fn holds(self, from: [i32; 3], to: [i32; 3]) -> bool {
+        let away: [i64; 3] = std::array::from_fn(|axis| i64::from(to[axis]) - i64::from(from[axis]));
+        let square = |size: i32| i64::from(size) * i64::from(size);
+        let ground = away[0] * away[0] + away[1] * away[1];
+        match self {
+            Self::Ball(radius) => ground + away[2] * away[2] < square(radius),
+            Self::Cylinder(radius, height) => ground < square(radius) && away[2].abs() < i64::from(height),
+            Self::Box(size) => (0..3).all(|axis| away[axis].abs() <= i64::from(size[axis])),
+        }
+    }
+}
+
+/// The signals the engine itself sends to a unit, by the id scripts give them,
+/// with the header field that points at their command block.
+const UNIT_SIGNALS: [(i16, usize); 4] = [(SHIFTED_TO_MATERIAL, 0xB4), (SHIFTED_TO_SPECTRAL, 0xB8), (UNIT_LOADED, 0xBC), (UNIT_ENTERED, 0xC0)];
+const SHIFTED_TO_MATERIAL: i16 = -2;
+const SHIFTED_TO_SPECTRAL: i16 = -3;
+const UNIT_LOADED: i16 = -4;
+pub const UNIT_ENTERED: i16 = -5;
+
+/// Where the player is for a unit he is not in: near nothing.
+const NOWHERE: [i32; 3] = [i32::MIN / 2; 3];
 
 #[derive(Debug, Clone)]
 struct SignalState {
@@ -50,6 +103,7 @@ struct Pending {
 }
 
 /// Per-unit event monitor/arm state.
+#[derive(Debug)]
 pub struct EventRuntime {
     data: Vec<u8>,
     script: EventScript,
@@ -61,13 +115,19 @@ pub struct EventRuntime {
     game_values: HashMap<(u16, Vec<i16>), i32>,
     /// Per-instance numeric attributes written by script actions and later
     /// readable by conditions (`Instance.attr` other than position).
-    instance_values: HashMap<(u16, u16, Vec<i16>), i32>,
+    instance_values: HashMap<(u32, u16, Vec<i16>), i32>,
     /// Per-instance spline state written/read through `Spline.attr`.
-    spline_values: HashMap<(u16, u16, Vec<i16>), i32>,
+    spline_values: HashMap<(u32, u16, Vec<i16>), i32>,
     /// Per-descriptor Signal attribute state (e.g. attr 0x32 once written).
-    signal_values: HashMap<(u16, u16, Vec<i16>), i32>,
+    signal_values: HashMap<(usize, u16, u16, Vec<i16>), i32>,
     /// Room signal command block flags (`id -> block[+6] & 1`).
     signal_blocks: HashMap<u16, i32>,
+    /// The blocks that fired: their flags last for one evaluation.
+    fired: Vec<u16>,
+    /// How many actions the monitors started.
+    actions: u64,
+    /// The plane the world was settled in last.
+    plane: Option<Plane>,
     /// Trigger-face signal offsets and triangles (room signal table byte offset).
     trigger_faces: Vec<(u16, [[i32; 3]; 3])>,
     signal_table: usize,
@@ -78,14 +138,6 @@ pub struct EventRuntime {
     camera_tilt: i32,
     camera_roll: i32,
     camera_distance: i32,
-}
-
-fn instance_key(id: Id) -> Option<u16> {
-    match id {
-        Id::Player => Some(u16::MAX),
-        Id::Desc(desc) => Some(desc),
-        _ => None,
-    }
 }
 
 /// Segment from `from` to `to` crossing the front-to-back of `face`.
@@ -202,7 +254,22 @@ impl EventRuntime {
         let room = read_u32(&data, 0).filter(|room| *room != 0).map(|room| room as usize).unwrap_or(0);
         let signal_table = if room == 0 { 0 } else { read_u32(&data, room + 0x50).unwrap_or(0) as usize };
         let trigger_faces = level::trigger_faces(&data).unwrap_or_default();
-        Some(Self { data, script, states, positions, pending, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), spline_values: HashMap::new(), signal_values: HashMap::new(), signal_blocks, trigger_faces, signal_table, previous_player: None, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, camera_tilt: 0, camera_roll: 0, camera_distance: 0 })
+        let mut runtime = Self { data, script, states, positions, pending, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), spline_values: HashMap::new(), signal_values: HashMap::new(), signal_blocks, fired: Vec::new(), actions: 0, plane: None, trigger_faces, signal_table, previous_player: None, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, camera_tilt: 0, camera_roll: 0, camera_distance: 0 };
+        runtime.signal(UNIT_LOADED);
+        Some(runtime)
+    }
+
+    /// Send the unit one of the engine's signals, when it listens to it.
+    pub fn signal(&mut self, id: i16) {
+        let field = UNIT_SIGNALS.iter().find(|(signal, _)| *signal == id).map(|(_, field)| *field);
+        if field.and_then(|field| read_u32(&self.data, field)).is_some_and(|block| block != 0) {
+            self.fire(id as u16);
+        }
+    }
+
+    fn fire(&mut self, id: u16) {
+        self.signal_blocks.insert(id, 1);
+        self.fired.push(id);
     }
 
     /// Evaluate every positive-control monitor and return the signals newly
@@ -211,8 +278,15 @@ impl EventRuntime {
         self.ticks = self.ticks.saturating_add(1);
         self.advance_splines();
         let word = controller_word(frame);
-        let pos = frame.player_position().unwrap_or([0; 3]);
+        let pos = frame.player_position().unwrap_or(NOWHERE);
         self.update_trigger_faces(pos);
+        let plane = frame.realm().settled();
+        match (self.plane, plane) {
+            (Some(Plane::Material), Some(Plane::Spectral)) => self.signal(SHIFTED_TO_SPECTRAL),
+            (Some(Plane::Spectral), Some(Plane::Material)) => self.signal(SHIFTED_TO_MATERIAL),
+            _ => {}
+        }
+        self.plane = plane.or(self.plane);
         let monitors: Vec<usize> = self
             .script
             .signals
@@ -260,6 +334,7 @@ impl EventRuntime {
                 let Some(record) = action else { continue; };
                 let signal = self.script.signals[signal_index].clone();
                 if let Ok(steps) = event_decode::decode(&self.data, &signal, &record) {
+                    self.actions += 1;
                     if let Some((delay, next_pc)) =
                         self.exec_action(&steps, 0, signal_index, word, pos, &mut armed)
                     {
@@ -268,13 +343,16 @@ impl EventRuntime {
                 }
             }
         }
+        for id in std::mem::take(&mut self.fired) {
+            self.signal_blocks.insert(id, 0);
+        }
         armed
     }
 
     /// Mark room signal blocks whose trigger face the player crossed this step.
     fn update_trigger_faces(&mut self, position: [i32; 3]) {
         let Some(previous) = self.previous_player.replace(position) else { return; };
-        if previous == position || self.trigger_faces.is_empty() {
+        if previous == position || previous == NOWHERE || position == NOWHERE || self.trigger_faces.is_empty() {
             return;
         }
         let mut hit = Vec::new();
@@ -287,7 +365,7 @@ impl EventRuntime {
             }
         }
         for id in hit {
-            self.signal_blocks.insert(id, 1);
+            self.fire(id);
         }
     }
 
@@ -295,7 +373,7 @@ impl EventRuntime {
     /// poll; script writes to `0x0F/0x28` and play/stop actions `0x10/0x2A`,
     /// `0x0D/0x29`, `0x0E` are honoured).
     fn advance_splines(&mut self) {
-        let mut playing: Vec<u16> = self
+        let mut playing: Vec<u32> = self
             .spline_values
             .iter()
             .filter(|((_, attr, inline), value)| {
@@ -317,6 +395,11 @@ impl EventRuntime {
             pc,
             wake_tick: self.ticks.saturating_add(delay),
         });
+    }
+
+    /// How many actions the monitors started.
+    pub fn actions(&self) -> u64 {
+        self.actions
     }
 
     /// Current camera mode recorded from script camera actions.
@@ -357,9 +440,10 @@ impl EventRuntime {
             .or_else(|| self.script.signals.iter().position(|candidate| candidate.control == control))
     }
 
-    fn instance_position(&self, signal_index: usize, desc: u16) -> Option<[i32; 3]> {
-        let signal = &self.script.signals[signal_index];
-        let table = signal.descriptor_table as usize;
+    /// The authored id of the object a script of this signal calls `desc`. Every
+    /// signal numbers its objects on its own.
+    fn instance_id(&self, signal_index: usize, desc: u16) -> Option<u32> {
+        let table = self.script.signals[signal_index].descriptor_table as usize;
         if table == 0 {
             return None;
         }
@@ -367,18 +451,46 @@ impl EventRuntime {
         if entry == 0 || read_i16(&self.data, entry)? != 1 {
             return None;
         }
-        let instance = read_u32(&self.data, entry.checked_add(8)?)?;
+        read_u32(&self.data, entry.checked_add(8)?)
+    }
+
+    fn instance_key(&self, signal_index: usize, id: Id) -> Option<u32> {
+        match id {
+            Id::Player => Some(u32::MAX),
+            Id::Desc(desc) => Some(self.instance_id(signal_index, desc).unwrap_or(1 << 31 | u32::from(desc))),
+            _ => None,
+        }
+    }
+
+    /// The numbers behind `==`: bits hold a number, everything else equals it.
+    fn equal(a: &Val, b: &Val) -> Option<bool> {
+        match (a, b) {
+            (Val::Num(a), Val::Num(b)) => Some(a == b),
+            (Val::Bits(a), Val::Num(b)) | (Val::Num(b), Val::Bits(a)) => Some(a & b == *b),
+            (Val::Vec3(a), Val::Vec3(b) | Val::Near(b, _)) => Some(Reach::DEFAULT.holds(*a, *b)),
+            (Val::Near(a, reach), Val::Vec3(b) | Val::Near(b, _)) => Some(reach.holds(*a, *b)),
+            _ => None,
+        }
+    }
+
+    fn instance_position(&self, signal_index: usize, desc: u16) -> Option<[i32; 3]> {
+        let instance = self.instance_id(signal_index, desc)?;
         self.positions.iter().find(|(id, _)| *id == instance).map(|(_, position)| *position)
     }
 
     fn resolve(&self, val: &Val, signal_index: usize, word: i32, player_pos: [i32; 3]) -> Option<Val> {
         match val {
-            Val::Num(_) | Val::Vec3(_) | Val::Obj(_, _) => Some(val.clone()),
+            Val::Num(_) | Val::Bits(_) | Val::Vec3(_) | Val::Near(..) | Val::Obj(_, _) => Some(val.clone()),
             Val::Attr { target, attr, inline } => {
                 let base = self.resolve(target, signal_index, word, player_pos)?;
-                let Val::Obj(kind, id) = base else { return None; };
+                let (kind, id) = match base {
+                    Val::Obj(kind, id) => (kind, id),
+                    Val::Vec3(at) | Val::Near(at, _) if matches!(attr, 6..=8) => return Some(Val::Num(at[usize::from(attr - 6)])),
+                    Val::Vec3(at) | Val::Near(at, _) => return Reach::new(*attr, inline).map(|reach| Val::Near(at, reach)),
+                    _ => return None,
+                };
                 match (kind, *attr, id) {
-                    (Kind::Game, 0x1B, _) => Some(Val::Num(word)),
+                    (Kind::Game, 0x1B, _) => Some(Val::Bits(word)),
                     (Kind::Camera, 0x10, _) => Some(Val::Num(self.camera_mode)),
                     (Kind::Camera, 0x43, _) => Some(Val::Num(self.camera_smooth)),
                     (Kind::Camera, 0x09 | 0x46, _) => Some(Val::Num(self.camera_tilt)),
@@ -390,8 +502,11 @@ impl EventRuntime {
                     }
                     (Kind::Instance, 5, Id::Player) => Some(Val::Vec3(player_pos)),
                     (Kind::Instance, 5, Id::Desc(desc)) => self.instance_position(signal_index, desc).map(Val::Vec3),
+                    // Which world he is in, when it is settled.
+                    (Kind::Instance, 0x14, Id::Player) => Some(Val::Num(i32::from(self.plane == Some(Plane::Spectral)))),
+                    (Kind::Instance, 0x15, Id::Player) => Some(Val::Num(i32::from(self.plane == Some(Plane::Material)))),
                     (Kind::Instance, attr, id) => {
-                        let key = instance_key(id)?;
+                        let key = self.instance_key(signal_index, id)?;
                         self.instance_values.get(&(key, attr, inline.clone())).map(|value| Val::Num(*value))
                     }
                     (Kind::Event, 3, Id::Desc(desc)) => {
@@ -403,11 +518,11 @@ impl EventRuntime {
                         Some(Val::Num(i32::from(self.states[target].vars[index])))
                     }
                     (Kind::Spline, attr, Id::Desc(desc)) => {
-                        let key = (desc, if attr == 0x28 { 0x0F } else { attr }, inline.clone());
+                        let key = (self.instance_key(signal_index, Id::Desc(desc))?, if attr == 0x28 { 0x0F } else { attr }, inline.clone());
                         self.spline_values.get(&key).map(|value| Val::Num(*value))
                     }
                     (Kind::Signal, 0x32, Id::Desc(desc)) => {
-                        let key = (desc, 0x32, inline.clone());
+                        let key = (signal_index, desc, 0x32, inline.clone());
                         if let Some(value) = self.signal_values.get(&key) {
                             return Some(Val::Num(*value));
                         }
@@ -421,7 +536,7 @@ impl EventRuntime {
                         self.signal_blocks.get(&id).map(|flag| Val::Num(*flag))
                     }
                     (Kind::Signal, attr, Id::Desc(desc)) => {
-                        let key = (desc, attr, inline.clone());
+                        let key = (signal_index, desc, attr, inline.clone());
                         self.signal_values.get(&key).map(|value| Val::Num(*value))
                     }
                     _ => None,
@@ -436,8 +551,11 @@ impl EventRuntime {
     fn math(&self, op: u8, a: &Val, b: &Val, signal_index: usize, word: i32, player_pos: [i32; 3]) -> Option<Val> {
         let a = self.resolve(a, signal_index, word, player_pos)?;
         let b = self.resolve(b, signal_index, word, player_pos)?;
+        if let (10 | 11, Some(equal)) = (op, Self::equal(&a, &b)) {
+            return Some(Val::Num(i32::from(equal == (op == 10))));
+        }
         match (a, b) {
-            (Val::Num(a), Val::Num(b)) => Some(Val::Num(match op {
+            (Val::Num(a) | Val::Bits(a), Val::Num(b) | Val::Bits(b)) => Some(Val::Num(match op {
                 1 => a.wrapping_add(b),
                 2 => a.wrapping_sub(b),
                 3 => a.wrapping_mul(b),
@@ -447,7 +565,6 @@ impl EventRuntime {
                 7 => i32::from(a < b),
                 8 => i32::from(a >= b),
                 9 => i32::from(a <= b),
-                10 | 11 => i32::from((a == b) == (op == 10)),
                 12 => i32::from(a & b != 0),
                 _ => return None,
             })),
@@ -486,12 +603,12 @@ impl EventRuntime {
                         self.resolve(&b, signal_index, word, player_pos),
                     ) else { return false; };
                     let value = match (*op, a, b) {
-                        ("==", Val::Num(a), Val::Num(b)) => a == b,
-                        ("!=", Val::Num(a), Val::Num(b)) => a != b,
+                        ("==" | "!=", a, b) => {
+                            let Some(equal) = Self::equal(&a, &b) else { return false; };
+                            equal == (*op == "==")
+                        }
                         ("<", Val::Num(a), Val::Num(b)) => a < b,
-                        ("&", Val::Num(a), Val::Num(b)) => a & b != 0,
-                        ("==", Val::Vec3(a), Val::Vec3(b)) => a == b,
-                        ("!=", Val::Vec3(a), Val::Vec3(b)) => a != b,
+                        ("&", Val::Num(a) | Val::Bits(a), Val::Num(b)) => a & b != 0,
                         _ => return false,
                     };
                     stack.push(Val::Num(i32::from(value)));
@@ -502,10 +619,11 @@ impl EventRuntime {
                     stack.push(value);
                 }
                 StepOp::Apply => {
+                    // A clause may be a bare attribute, such as "this signal fired".
                     if let Some(top) = stack.pop() {
-                        match top {
-                            Val::Num(0) => result = false,
-                            Val::Num(_) => {}
+                        match self.resolve(&top, signal_index, word, player_pos) {
+                            Some(Val::Num(0)) => result = false,
+                            Some(Val::Num(_)) => {}
                             _ => return false,
                         }
                     }
@@ -539,21 +657,23 @@ impl EventRuntime {
                     }
                 }
                 Val::Obj(Kind::Instance, id) => {
-                    if let Some(key) = instance_key(*id)
+                    if let Some(key) = self.instance_key(signal_index, *id)
                         && let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos)
                     {
                         self.instance_values.insert((key, *attr, inline.clone()), value);
                     }
                 }
                 Val::Obj(Kind::Spline, Id::Desc(desc)) => {
-                    if let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos) {
+                    if let Some(key) = self.instance_key(signal_index, Id::Desc(*desc))
+                        && let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos)
+                    {
                         let attr = if *attr == 0x28 { 0x0F } else { *attr };
-                        self.spline_values.insert((*desc, attr, inline.clone()), value);
+                        self.spline_values.insert((key, attr, inline.clone()), value);
                     }
                 }
                 Val::Obj(Kind::Signal, Id::Desc(desc)) => {
                     if let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos) {
-                        self.signal_values.insert((*desc, *attr, inline.clone()), value);
+                        self.signal_values.insert((signal_index, *desc, *attr, inline.clone()), value);
                     }
                 }
                 Val::Obj(Kind::Camera, _) => {
@@ -647,7 +767,9 @@ impl EventRuntime {
                             }
                         }
                         Val::Attr { target, attr, .. } if matches!(attr, 0x0D | 0x29 | 0x10 | 0x2A | 0x0E) => {
-                            if let Val::Obj(Kind::Spline, Id::Desc(desc)) = *target {
+                            if let Val::Obj(Kind::Spline, id @ Id::Desc(_)) = *target
+                                && let Some(desc) = self.instance_key(signal_index, id)
+                            {
                                 let playing = match attr {
                                     0x0E => {
                                         let current = self.spline_values.get(&(desc, 0x0D, Vec::new())).copied().unwrap_or(0);
@@ -663,7 +785,7 @@ impl EventRuntime {
                         }
                         Val::Attr { target, attr, inline } => {
                             if let Val::Obj(Kind::Instance, id) = *target
-                                && let Some(key) = instance_key(id)
+                                && let Some(key) = self.instance_key(signal_index, id)
                             {
                                 let value = if attr == 0x4F { 0 } else { 1 };
                                 self.instance_values.insert((key, attr, inline), value);
@@ -721,6 +843,9 @@ mod tests {
             spline_values: HashMap::new(),
             signal_values: HashMap::new(),
             signal_blocks: HashMap::new(),
+            fired: Vec::new(),
+            actions: 0,
+            plane: None,
             trigger_faces: Vec::new(),
             signal_table: 0,
             previous_player: None,
@@ -914,6 +1039,78 @@ mod tests {
         assert!(rt.signal_blocks.is_empty());
         rt.update_trigger_faces([110, 20, 10]);
         assert_eq!(rt.signal_blocks.get(&7), Some(&1));
+    }
+
+    #[test]
+    fn a_clause_may_be_a_bare_signal() {
+        let mut rt = runtime();
+        let fired = vec![
+            Step { word: 0, op: StepOp::PushObj { index: 1, kind: Kind::Signal } },
+            Step { word: 2, op: StepOp::Attr { target: Kind::Signal, attr: 0x32, inline: Vec::new() } },
+            Step { word: 4, op: StepOp::Apply },
+        ];
+        assert!(!rt.eval_condition(&fired, 0, 0, [0; 3]), "unknown to the unit");
+        rt.signal_blocks.insert(4, 0);
+        assert!(!rt.eval_condition(&fired, 0, 0, [0; 3]));
+        rt.fire(4);
+        assert!(rt.eval_condition(&fired, 0, 0, [0; 3]));
+    }
+
+    #[test]
+    fn the_engine_signals_only_a_unit_that_listens() {
+        let mut rt = runtime();
+        rt.signal(UNIT_LOADED);
+        assert!(rt.fired.is_empty());
+        rt.data[0xBC..0xC0].copy_from_slice(&0x18cu32.to_le_bytes());
+        rt.signal(UNIT_LOADED);
+        assert_eq!((rt.fired.clone(), rt.signal_blocks.get(&(-4i16 as u16))), (vec![0xFFFC], Some(&1)));
+    }
+
+    /// `object.05 == player.05`, with how near when it is given.
+    fn near(reach: Option<(u16, Vec<i16>)>) -> Vec<Step> {
+        let attr = |target, attr, inline| Step { word: 0, op: StepOp::Attr { target, attr, inline } };
+        let mut steps = vec![
+            Step { word: 0, op: StepOp::PushObj { index: 2, kind: Kind::Instance } },
+            attr(Kind::Instance, 5, Vec::new()),
+        ];
+        steps.extend(reach.map(|(kind, size)| attr(Kind::Vec3, kind, size)));
+        steps.extend([
+            Step { word: 0, op: StepOp::PushPlayer },
+            attr(Kind::Instance, 5, Vec::new()),
+            Step { word: 0, op: StepOp::Compare("==") },
+            Step { word: 0, op: StepOp::Apply },
+        ]);
+        steps
+    }
+
+    #[test]
+    fn a_place_is_reached_before_he_stands_on_it() {
+        let mut rt = runtime();
+        rt.data[0x28..0x2C].copy_from_slice(&0x60u32.to_le_bytes());
+        rt.data[0x60..0x62].copy_from_slice(&1i16.to_le_bytes());
+        rt.data[0x68..0x6C].copy_from_slice(&77u32.to_le_bytes());
+        rt.positions = vec![(77, [1000, 0, 0])];
+        let at = |reach, player| rt.eval_condition(&near(reach), 0, 0, player);
+        assert!(at(None, [1160, -160, 160]) && !at(None, [1161, 0, 0]));
+        assert!(at(Some((0x17, vec![500])), [1300, 300, 0]) && !at(Some((0x17, vec![500])), [1300, 400, 0]));
+        assert!(at(Some((0x18, vec![500, 50])), [1400, 0, 49]) && !at(Some((0x18, vec![500, 50])), [1400, 0, 50]));
+        assert!(at(Some((0x19, vec![10, 20, 30])), [1010, 20, -30]) && !at(Some((0x19, vec![10, 20, 30])), [1011, 0, 0]));
+        assert!(!at(Some((0x17, vec![32767])), NOWHERE));
+    }
+
+    #[test]
+    fn a_button_is_held_whatever_else_is() {
+        let mut rt = runtime();
+        let held = vec![
+            Step { word: 0, op: StepOp::PushGame },
+            Step { word: 1, op: StepOp::Attr { target: Kind::Game, attr: 0x1B, inline: Vec::new() } },
+            Step { word: 3, op: StepOp::PushConst(0x20) },
+            Step { word: 5, op: StepOp::Compare("==") },
+            Step { word: 6, op: StepOp::Apply },
+        ];
+        rt.plane = None;
+        assert!(rt.eval_condition(&held, 0, 0x1020, [0; 3]));
+        assert!(!rt.eval_condition(&held, 0, 0x1000, [0; 3]));
     }
 
     #[test]
