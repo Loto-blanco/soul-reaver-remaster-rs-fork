@@ -62,6 +62,12 @@ pub struct EventRuntime {
     /// Per-instance numeric attributes written by script actions and later
     /// readable by conditions (`Instance.attr` other than position).
     instance_values: HashMap<(u16, u16, Vec<i16>), i32>,
+    camera_mode: i32,
+    camera_saved: Vec<i32>,
+    camera_smooth: i32,
+    camera_tilt: i32,
+    camera_roll: i32,
+    camera_distance: i32,
 }
 
 fn read_u32(data: &[u8], at: usize) -> Option<u32> {
@@ -135,7 +141,7 @@ impl EventRuntime {
             .iter()
             .map(|signal| vec![None; signal.slot_count()])
             .collect();
-        Some(Self { data, script, states, positions, pending, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new() })
+        Some(Self { data, script, states, positions, pending, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, camera_tilt: 0, camera_roll: 0, camera_distance: 0 })
     }
 
     /// Evaluate every positive-control monitor and return the signals newly
@@ -260,6 +266,11 @@ impl EventRuntime {
                 let Val::Obj(kind, id) = base else { return None; };
                 match (kind, *attr, id) {
                     (Kind::Game, 0x1B, _) => Some(Val::Num(word)),
+                    (Kind::Camera, 0x10, _) => Some(Val::Num(self.camera_mode)),
+                    (Kind::Camera, 0x43, _) => Some(Val::Num(self.camera_smooth)),
+                    (Kind::Camera, 0x09 | 0x46, _) => Some(Val::Num(self.camera_tilt)),
+                    (Kind::Camera, 0x68 | 0x69, _) => Some(Val::Num(self.camera_roll)),
+                    (Kind::Camera, 0x47, _) => Some(Val::Num(self.camera_distance)),
                     (Kind::Game, attr, _) if attr != 0x42 => {
                         let key = (attr, inline.clone());
                         Some(Val::Num(self.game_values.get(&key).copied().unwrap_or(0)))
@@ -325,7 +336,13 @@ impl EventRuntime {
                 StepOp::PushConst(value) => stack.push(Val::Num(i32::from(*value))),
                 StepOp::Attr { attr, inline, .. } => {
                     let Some(top) = stack.pop() else { return false; };
-                    stack.push(Val::Attr { target: Box::new(top), attr: *attr, inline: inline.clone() });
+                    if let Val::Obj(kind, id) = top
+                        && let Some(next) = crate::event_decode::attr_kind_transform(kind, *attr)
+                    {
+                        stack.push(Val::Obj(next, id));
+                    } else {
+                        stack.push(Val::Attr { target: Box::new(top), attr: *attr, inline: inline.clone() });
+                    }
                 }
                 StepOp::Compare(op) => {
                     let (Some(b), Some(a)) = (stack.pop(), stack.pop()) else { return false; };
@@ -388,7 +405,13 @@ impl EventRuntime {
                 StepOp::PushConst(value) => stack.push(Val::Num(i32::from(*value))),
                 StepOp::Attr { attr, inline, .. } => {
                     let Some(top) = stack.pop() else { break; };
-                    stack.push(Val::Attr { target: Box::new(top), attr: *attr, inline: inline.clone() });
+                    if let Val::Obj(kind, id) = top
+                        && let Some(next) = crate::event_decode::attr_kind_transform(kind, *attr)
+                    {
+                        stack.push(Val::Obj(next, id));
+                    } else {
+                        stack.push(Val::Attr { target: Box::new(top), attr: *attr, inline: inline.clone() });
+                    }
                 }
                 StepOp::Assign => {
                     let (Some(value), Some(target)) = (stack.pop(), stack.pop()) else { break; };
@@ -413,6 +436,21 @@ impl EventRuntime {
                                 && let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos)
                             {
                                 self.instance_values.insert((desc, attr, inline), value);
+                            }
+                        }
+                        Val::Attr { target, attr, inline } if matches!(*target, Val::Obj(Kind::Camera, _)) => {
+                            if let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos) {
+                                match attr {
+                                    0x10 => {
+                                        self.camera_saved.push(self.camera_mode);
+                                        self.camera_mode = value;
+                                    }
+                                    0x43 => self.camera_smooth = value,
+                                    0x09 | 0x46 => self.camera_tilt = value,
+                                    0x68 | 0x69 => self.camera_roll = value,
+                                    0x47 => self.camera_distance = value,
+                                    _ => {}
+                                }
                             }
                         }
                         _ => {}
@@ -441,6 +479,11 @@ impl EventRuntime {
                                 && delay >= 0
                             {
                                 return Some((2 * delay as u64, pc + 1));
+                            }
+                        }
+                        Val::Attr { target, attr: 0x48, .. } => {
+                            if let Val::Obj(Kind::Camera, _) = *target {
+                                self.camera_mode = self.camera_saved.pop().unwrap_or(13);
                             }
                         }
                         _ => {}
@@ -488,6 +531,12 @@ mod tests {
             ticks: 0,
             game_values: HashMap::new(),
             instance_values: HashMap::new(),
+            camera_mode: 0,
+            camera_saved: Vec::new(),
+            camera_smooth: 0,
+            camera_tilt: 0,
+            camera_roll: 0,
+            camera_distance: 0,
         }
     }
 
@@ -542,6 +591,39 @@ mod tests {
         assert_eq!(armed, vec![1]);
         assert_eq!(rt.states[1].current_stream, 1);
         assert_eq!(rt.states[1].vars[0], 9);
+    }
+
+    #[test]
+    fn game_camera_transform_records_and_restores_modes() {
+        let mut rt = runtime();
+        let set = vec![
+            Step { word: 0, op: StepOp::PushGame },
+            Step { word: 1, op: StepOp::Attr { target: Kind::Game, attr: 0x42, inline: Vec::new() } },
+            Step { word: 2, op: StepOp::Attr { target: Kind::Camera, attr: 0x10, inline: Vec::new() } },
+            Step { word: 3, op: StepOp::PushConst(5) },
+            Step { word: 4, op: StepOp::Assign },
+        ];
+        let mut armed = Vec::new();
+        assert_eq!(rt.exec_action(&set, 0, 0, 0, [0; 3], &mut armed), None);
+        assert_eq!(rt.camera_mode, 5);
+        assert_eq!(rt.camera_saved, vec![0]);
+        let restore = vec![
+            Step { word: 0, op: StepOp::PushGame },
+            Step { word: 1, op: StepOp::Attr { target: Kind::Game, attr: 0x42, inline: Vec::new() } },
+            Step { word: 2, op: StepOp::Attr { target: Kind::Camera, attr: 0x48, inline: Vec::new() } },
+            Step { word: 3, op: StepOp::Apply },
+        ];
+        assert_eq!(rt.exec_action(&restore, 0, 0, 0, [0; 3], &mut armed), None);
+        assert_eq!(rt.camera_mode, 0);
+        let read = vec![
+            Step { word: 0, op: StepOp::PushGame },
+            Step { word: 1, op: StepOp::Attr { target: Kind::Game, attr: 0x42, inline: Vec::new() } },
+            Step { word: 2, op: StepOp::Attr { target: Kind::Camera, attr: 0x10, inline: Vec::new() } },
+            Step { word: 3, op: StepOp::PushConst(0) },
+            Step { word: 4, op: StepOp::Compare("==") },
+            Step { word: 5, op: StepOp::Apply },
+        ];
+        assert!(rt.eval_condition(&read, 0, 0, [0; 3]));
     }
 
     #[test]
