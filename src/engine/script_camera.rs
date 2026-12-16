@@ -28,13 +28,39 @@ pub struct CameraShot {
     pub focus2: u16,
 }
 
+/// One roll action: a direct set (0x68) or a slew to `degrees` over
+/// `duration` ticks (0x69, the inline argument).
+#[derive(Debug, Clone, Copy)]
+struct RollCue {
+    tick: u64,
+    degrees: f32,
+    duration: Option<u32>,
+}
+
+/// One tilt action (0x09 direct, 0x46 negated mod 360) in degrees.
+#[derive(Debug, Clone, Copy)]
+struct TiltCue {
+    tick: u64,
+    degrees: f32,
+}
+
+fn shortest_degrees(delta: f32) -> f32 {
+    let mut delta = delta % 360.0;
+    if delta > 180.0 {
+        delta -= 360.0;
+    } else if delta < -180.0 {
+        delta += 360.0;
+    }
+    delta
+}
+
 /// The cutscene script camera: the sequence of mode-5 shots of the script.
 pub struct ScriptCamera {
     shots: Vec<CameraShot>,
     pub start_tick: u64,
     pub freeze_tick: Option<u64>,
-    /// Camera roll angle in degrees per script tick (attrs 0x68/0x69).
-    rolls: Vec<(u64, f32)>,
+    rolls: Vec<RollCue>,
+    tilts: Vec<TiltCue>,
 }
 
 fn u32_at(data: &[u8], at: usize) -> Option<u32> {
@@ -104,7 +130,8 @@ pub fn load(world: &World, bigfile: &Path, lang: &str) -> Result<Option<ScriptCa
     let (mut focus1, mut focus2): (Option<u16>, Option<u16>) = (None, None);
     let mut definitions: Vec<(u64, u16, u16)> = Vec::new();
     let mut freeze: Option<u64> = None;
-    let mut rolls: Vec<(u64, f32)> = Vec::new();
+    let mut rolls: Vec<RollCue> = Vec::new();
+    let mut tilts: Vec<TiltCue> = Vec::new();
     for item in &scheduled {
         let action = item.action;
         let tick = item.tick;
@@ -114,20 +141,26 @@ pub fn load(world: &World, bigfile: &Path, lang: &str) -> Result<Option<ScriptCa
         match (action.attr, &action.value) {
             (0x44, Some(Value::Object(obj))) => if let ObjId::Desc(index) = obj.id { focus1 = Some(index); },
             (0x45, Some(Value::Object(obj))) => if let ObjId::Desc(index) = obj.id { focus2 = Some(index); },
-            // 0x68 sets the roll directly; 0x69 carries an inline argument the
-            // port does not model yet and assigns the angle in the value.
-            (0x68 | 0x69, Some(Value::Number(angle))) => rolls.push((tick, *angle as f32)),
+            // 0x68 sets the roll directly; 0x69 slews to the value angle over
+            // the inline duration in ticks (original _CAMERA_Adjust_roll).
+            (0x68, Some(Value::Number(angle))) => rolls.push(RollCue { tick, degrees: *angle as f32, duration: None }),
+            (0x69, Some(Value::Number(angle))) => {
+                let duration = action.inline.first().copied().filter(|&n| n > 0).map(|n| n as u32);
+                rolls.push(RollCue { tick, degrees: *angle as f32, duration });
+            }
+            // 0x09 sets tilt directly; 0x46 negates modulo 360. Tilt is read by
+            // the follow camera, not by the mode-5 eye/look splines.
+            (0x09, Some(Value::Number(angle))) => tilts.push(TiltCue { tick, degrees: *angle as f32 }),
+            (0x46, Some(Value::Number(angle))) => tilts.push(TiltCue { tick, degrees: (-(*angle as f32)).rem_euclid(360.0) }),
             // Every mode-5 event starts a shot from its own pair of splines.
-            (0x10, Some(Value::Number(5))) => if let (Some(f1), Some(f2)) = (focus1, focus2) {
+            (0x10, Some(Value::Number(5))) if freeze.is_none() => if let (Some(f1), Some(f2)) = (focus1, focus2) {
                 definitions.push((tick, f1, f2));
             },
             (0x10, Some(Value::Number(_))) if !definitions.is_empty() => {
-                freeze = Some(tick);
-                break;
+                freeze.get_or_insert(tick);
             }
             (0x48, _) if !definitions.is_empty() => {
-                freeze = Some(tick);
-                break;
+                freeze.get_or_insert(tick);
             }
             _ => {}
         }
@@ -154,7 +187,7 @@ pub fn load(world: &World, bigfile: &Path, lang: &str) -> Result<Option<ScriptCa
         return Ok(None);
     };
     let start_tick = first.start_tick;
-    Ok(Some(ScriptCamera { shots, start_tick, freeze_tick: freeze, rolls }))
+    Ok(Some(ScriptCamera { shots, start_tick, freeze_tick: freeze, rolls, tilts }))
 }
 
 impl ScriptCamera {
@@ -173,16 +206,60 @@ impl ScriptCamera {
     }
 
     /// The roll angle in degrees in effect at `tick` (0 before any roll).
+    /// A 0x69 action slews linearly from the current angle to its value over
+    /// its inline duration in ticks; a 0x68 action snaps directly.
     pub fn roll(&self, tick: u64) -> f32 {
         let active = self.active_tick(tick);
-        let mut roll = 0.0;
-        for &(at, angle) in &self.rolls {
-            if at > active {
+        let (mut current, mut target, mut slew) = (0.0f32, 0.0f32, 0.0f32);
+        let mut next = 0usize;
+        for now in 0..=active {
+            while let Some(cue) = self.rolls.get(next) {
+                if cue.tick > now {
+                    break;
+                }
+                next += 1;
+                match cue.duration {
+                    None => {
+                        current = cue.degrees;
+                        target = current;
+                        slew = 0.0;
+                    }
+                    Some(duration) => {
+                        target = cue.degrees;
+                        slew = shortest_degrees(target - current) / duration as f32;
+                        if slew == 0.0 {
+                            current = target;
+                        }
+                    }
+                }
+            }
+            if slew != 0.0 {
+                let delta = shortest_degrees(target - current);
+                if delta == 0.0 || delta.abs() <= slew.abs() {
+                    current = target;
+                    slew = 0.0;
+                } else if delta.signum() == slew.signum() {
+                    current += slew;
+                } else {
+                    current = target;
+                    slew = 0.0;
+                }
+            }
+        }
+        current
+    }
+
+    /// The tilt angle in degrees in effect at `tick` (0 before any tilt).
+    pub fn tilt(&self, tick: u64) -> f32 {
+        let active = self.active_tick(tick);
+        let mut degrees = 0.0;
+        for cue in &self.tilts {
+            if cue.tick > active {
                 break;
             }
-            roll = angle;
+            degrees = cue.degrees;
         }
-        roll
+        degrees
     }
 
     /// The shot active at `tick`: the last mode-5 event that has started.
@@ -285,17 +362,36 @@ mod tests {
             start_tick: 180,
             freeze_tick: Some(1800),
             rolls: Vec::new(),
+            tilts: Vec::new(),
         }
     }
 
     #[test]
-    fn roll_follows_the_latest_camera_roll_action() {
+    fn roll_slews_over_the_inline_duration_and_snaps_directly() {
         let mut camera = camera();
-        camera.rolls = vec![(200, 20.0), (400, 90.0), (500, 0.0)];
+        camera.rolls = vec![
+            RollCue { tick: 200, degrees: 20.0, duration: None },
+            RollCue { tick: 300, degrees: 80.0, duration: Some(40) },
+            RollCue { tick: 500, degrees: 0.0, duration: None },
+        ];
         assert_eq!(camera.roll(199), 0.0);
         assert_eq!(camera.roll(200), 20.0);
-        assert_eq!(camera.roll(400), 90.0);
-        assert_eq!(camera.roll(2000), 0.0);
+        assert!((camera.roll(320) - 51.5).abs() < 0.01);
+        assert!((camera.roll(340) - 80.0).abs() < 0.01);
+        assert!((camera.roll(450) - 80.0).abs() < 0.01);
+        assert_eq!(camera.roll(500), 0.0);
+    }
+
+    #[test]
+    fn tilt_follows_the_latest_tilt_action_and_0x46_negates() {
+        let mut camera = camera();
+        camera.tilts = vec![
+            TiltCue { tick: 52, degrees: 75.0 },
+            TiltCue { tick: 500, degrees: (-5.0f32).rem_euclid(360.0) },
+        ];
+        assert_eq!(camera.tilt(51), 0.0);
+        assert_eq!(camera.tilt(52), 75.0);
+        assert_eq!(camera.tilt(600), 355.0);
     }
 
     #[test]

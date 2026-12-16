@@ -43,3 +43,5 @@ every unit.
   signals armed by gameplay conditions still need the event-script runtime.
 - A cutscene without a mode-5 camera (dialogue only or animation only) is not
   auto-played; it still needs `--cutscene`.
+- VMO enable/disable cues are recorded and logged (`script-vmo`) but there is
+  no VMO renderer yet.
