@@ -7,7 +7,7 @@ use std::path::Path;
 use crate::engine::actors::ActorAnimations;
 use crate::engine::frame::FrameState;
 use crate::engine::region::{Place, Region};
-use crate::engine::scene::{SceneTransform, SourceMesh, load_room, morph_room};
+use crate::engine::scene::{RoomShown, SceneTransform, SourceMesh, load_room, morph_room};
 
 /// A part of the screen: left, top, right and bottom, `0..=65535` across it.
 pub type ScreenPart = [u16; 4];
@@ -30,7 +30,7 @@ pub enum Sight {
 #[derive(Debug)]
 pub struct Look {
     pub mesh: SourceMesh,
-    weight: Option<i32>,
+    shown: RoomShown,
     pub actors: ActorAnimations,
 }
 
@@ -56,7 +56,7 @@ impl NextRooms {
         };
         // A unit whose room cannot be drawn still shows its objects.
         let mesh = load_room(path, &unit.world().level).map(SourceMesh::from_room).unwrap_or_default();
-        self.looks.insert(name.to_string(), Look { mesh, weight: None, actors: actors(unit)? });
+        self.looks.insert(name.to_string(), Look { mesh, shown: RoomShown::default(), actors: actors(unit)? });
         Ok(true)
     }
 
@@ -76,7 +76,7 @@ impl NextRooms {
     pub fn apply_realm(&mut self, region: &Region) {
         for (name, look) in &mut self.looks {
             if let Some(unit) = region.unit(name) {
-                morph_room(&mut look.mesh, &mut look.weight, unit.world(), unit.realm());
+                morph_room(&mut look.mesh, &mut look.shown, unit.world(), unit.realm());
             }
         }
     }

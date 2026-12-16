@@ -17,7 +17,7 @@ use crate::engine::realm::Plane;
 use crate::engine::world::World;
 use crate::event_decode::{self, Kind, Step, StepOp};
 use crate::event_script::{self, EventScript};
-use crate::level;
+use crate::level::{self, TerrainGroup};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Id {
@@ -124,6 +124,8 @@ pub struct EventRuntime {
     signal_blocks: HashMap<u16, i32>,
     /// The blocks that fired: their flags last for one evaluation.
     fired: Vec<u16>,
+    /// The unit's terrain groups, as the scripts left them.
+    terrain: Vec<TerrainGroup>,
     /// How many actions the monitors started.
     actions: u64,
     /// The plane the world was settled in last.
@@ -138,6 +140,18 @@ pub struct EventRuntime {
     camera_tilt: i32,
     camera_roll: i32,
     camera_distance: i32,
+}
+
+/// The flags of a terrain group that an attribute stands for, and whether it is
+/// true when the group has all of them.
+fn group_flags(attr: u16) -> Option<(u16, bool)> {
+    match attr {
+        0x0A => Some((TerrainGroup::HIDDEN | TerrainGroup::OPEN, true)),
+        0x0B => Some((TerrainGroup::HIDDEN | TerrainGroup::OPEN, false)),
+        0x34 => Some((TerrainGroup::HIDDEN, true)),
+        0x35 => Some((TerrainGroup::OPEN, true)),
+        _ => None,
+    }
 }
 
 /// Segment from `from` to `to` crossing the front-to-back of `face`.
@@ -254,7 +268,7 @@ impl EventRuntime {
         let room = read_u32(&data, 0).filter(|room| *room != 0).map(|room| room as usize).unwrap_or(0);
         let signal_table = if room == 0 { 0 } else { read_u32(&data, room + 0x50).unwrap_or(0) as usize };
         let trigger_faces = level::trigger_faces(&data).unwrap_or_default();
-        let mut runtime = Self { data, script, states, positions, pending, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), spline_values: HashMap::new(), signal_values: HashMap::new(), signal_blocks, fired: Vec::new(), actions: 0, plane: None, trigger_faces, signal_table, previous_player: None, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, camera_tilt: 0, camera_roll: 0, camera_distance: 0 };
+        let mut runtime = Self { data, script, states, positions, pending, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), spline_values: HashMap::new(), signal_values: HashMap::new(), signal_blocks, fired: Vec::new(), terrain: world.room.groups.clone(), actions: 0, plane: None, trigger_faces, signal_table, previous_player: None, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, camera_tilt: 0, camera_roll: 0, camera_distance: 0 };
         runtime.signal(UNIT_LOADED);
         Some(runtime)
     }
@@ -397,6 +411,32 @@ impl EventRuntime {
         });
     }
 
+    /// The unit's terrain groups.
+    pub fn terrain(&self) -> &[TerrainGroup] {
+        &self.terrain
+    }
+
+    /// The place in `terrain` of the group a script of this signal calls `desc`.
+    fn terrain_group(&self, signal_index: usize, desc: u16) -> Option<usize> {
+        let table = self.script.signals[signal_index].descriptor_table as usize;
+        let entry = read_u32(&self.data, table.checked_add(usize::from(desc) * 4)?).filter(|_| table != 0)? as usize;
+        if entry == 0 || read_i16(&self.data, entry)? != 4 {
+            return None;
+        }
+        let id = read_i16(&self.data, entry.checked_add(2)?)?;
+        self.terrain.iter().position(|group| group.id == id)
+    }
+
+    /// Hide (`0x0A`) or show (`0x0B`) a terrain group, which also opens or closes
+    /// it, or do only one of both (`0x34`, `0x35`). Not true does the opposite.
+    fn set_terrain(&mut self, signal_index: usize, desc: u16, attr: u16, on: bool) {
+        let Some((flags, of)) = group_flags(attr) else { return };
+        if let Some(group) = self.terrain_group(signal_index, desc) {
+            let group = &mut self.terrain[group];
+            group.flags = if on == of { group.flags | flags } else { group.flags & !flags };
+        }
+    }
+
     /// How many actions the monitors started.
     pub fn actions(&self) -> u64 {
         self.actions
@@ -535,6 +575,11 @@ impl EventRuntime {
                         let id = read_i16(&self.data, entry.checked_add(2)?)? as u16;
                         self.signal_blocks.get(&id).map(|flag| Val::Num(*flag))
                     }
+                    (Kind::TGroup, attr, Id::Desc(desc)) => {
+                        let (flags, of) = group_flags(attr)?;
+                        let group = self.terrain[self.terrain_group(signal_index, desc)?];
+                        Some(Val::Num(i32::from((group.flags & flags == flags) == of)))
+                    }
                     (Kind::Signal, attr, Id::Desc(desc)) => {
                         let key = (signal_index, desc, attr, inline.clone());
                         self.signal_values.get(&key).map(|value| Val::Num(*value))
@@ -671,6 +716,11 @@ impl EventRuntime {
                         self.spline_values.insert((key, attr, inline.clone()), value);
                     }
                 }
+                Val::Obj(Kind::TGroup, Id::Desc(desc)) => {
+                    if let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos) {
+                        self.set_terrain(signal_index, *desc, *attr, value != 0);
+                    }
+                }
                 Val::Obj(Kind::Signal, Id::Desc(desc)) => {
                     if let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos) {
                         self.signal_values.insert((signal_index, *desc, *attr, inline.clone()), value);
@@ -783,6 +833,11 @@ impl EventRuntime {
                                 self.spline_values.insert((desc, 0x0D, Vec::new()), playing);
                             }
                         }
+                        Val::Attr { target, attr, .. } if matches!(*target, Val::Obj(Kind::TGroup, _)) => {
+                            if let Val::Obj(_, Id::Desc(desc)) = *target {
+                                self.set_terrain(signal_index, desc, attr, true);
+                            }
+                        }
                         Val::Attr { target, attr, inline } => {
                             if let Val::Obj(Kind::Instance, id) = *target
                                 && let Some(key) = self.instance_key(signal_index, id)
@@ -844,6 +899,7 @@ mod tests {
             signal_values: HashMap::new(),
             signal_blocks: HashMap::new(),
             fired: Vec::new(),
+            terrain: Vec::new(),
             actions: 0,
             plane: None,
             trigger_faces: Vec::new(),
@@ -856,6 +912,28 @@ mod tests {
             camera_roll: 0,
             camera_distance: 0,
         }
+    }
+
+    #[test]
+    fn scripts_hide_and_open_the_terrain_group_they_name() {
+        let mut events = runtime();
+        // Object 2 of signal 0 is the group with id 5.
+        events.data[0x28..0x2C].copy_from_slice(&0x60u32.to_le_bytes());
+        events.data[0x60] = 4;
+        events.data[0x62] = 5;
+        events.terrain = vec![TerrainGroup { id: 0, flags: 0 }, TerrainGroup { id: 5, flags: 0x1001 }];
+        let group = |attr| Val::Attr { target: Box::new(Val::Obj(Kind::TGroup, Id::Desc(2))), attr, inline: Vec::new() };
+        let mut flags = |attr, value| {
+            events.assign_target(&group(attr), Val::Num(value), 0, 0, [0; 3]);
+            assert_eq!(events.terrain[0].flags, 0);
+            let read = events.resolve(&group(attr), 0, 0, [0; 3]);
+            (events.terrain[1].flags, read)
+        };
+        assert_eq!(flags(0x35, 1), (0x1003, Some(Val::Num(1))), "open, and still hidden");
+        assert_eq!(flags(0x35, 0), (0x1001, Some(Val::Num(0))));
+        assert_eq!(flags(0x0B, 1), (0x1000, Some(Val::Num(1))), "shown");
+        assert_eq!(flags(0x0A, 1), (0x1003, Some(Val::Num(1))), "gone");
+        assert_eq!(flags(0x34, 0), (0x1002, Some(Val::Num(0))));
     }
 
     #[test]

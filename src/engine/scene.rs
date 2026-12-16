@@ -23,7 +23,7 @@ use crate::engine::live::{LiveArena, LiveId};
 use crate::engine::next_rooms::{NextRooms, ScreenPart};
 use crate::engine::realm::{self, Realm};
 use crate::engine::world::World;
-use crate::level::{self, LevelError};
+use crate::level::{self, LevelError, TerrainGroup};
 use crate::engine::world::LevelData;
 use crate::object::{self, ModelResolver, ObjectError};
 use crate::object_texture::{self, PageBank};
@@ -386,7 +386,7 @@ pub struct SceneAssets {
     resolver: Option<ModelResolver>,
     cache: BTreeMap<String, Option<SourceMesh>>,
     /// Morph weight the room positions were last evaluated at (`None` = never).
-    realm_weight: Option<i32>,
+    room_shown: RoomShown,
     background: [u8; 3],
     fog: Option<Fog>,
     /// Clip files already read, by path. One that does not decode is `None`.
@@ -429,7 +429,7 @@ impl SceneAssets {
                 spawn,
                 resolver: Some(resolver),
                 cache: BTreeMap::new(),
-                realm_weight: None,
+                room_shown: RoomShown::default(),
                 background: [0; 3],
                 fog: None,
                 clips: BTreeMap::new(),
@@ -459,7 +459,7 @@ impl SceneAssets {
         self.transform = SceneTransform { center, scale };
         self.spawn = spawn;
         self.cache.clear();
-        self.realm_weight = None;
+        self.room_shown = RoomShown::default();
         self.fog = None;
         if self.resolver.is_none() {
             self.resolver = Some(ModelResolver::load(path)?);
@@ -485,7 +485,7 @@ impl SceneAssets {
         self.background = realm.back_color(morph.back_color, morph.spectral_back_color);
         let [far, near] = realm.fog(morph.fog, morph.spectral_fog);
         self.fog = Fog::new(far, near);
-        morph_room(&mut self.level, &mut self.realm_weight, world, realm);
+        morph_room(&mut self.level, &mut self.room_shown, world, realm);
     }
 
     /// The clips of one `.SRA` file for a model with `slots` bones, read once.
@@ -761,7 +761,7 @@ impl SceneAssets {
             spawn: None,
             resolver: None,
             cache,
-            realm_weight: None,
+            room_shown: RoomShown::default(),
             background: [0; 3],
             fog: None,
             clips: BTreeMap::new(),
@@ -778,17 +778,24 @@ pub(crate) fn load_room(path: &Path, unit: &LevelData) -> Result<level::RoomMesh
     Ok(level::unit_room_mesh(unit.source.bytes(path)?)?)
 }
 
+/// What a room mesh was last made for.
+#[derive(Debug, Default)]
+pub(crate) struct RoomShown {
+    weight: Option<i32>,
+    groups: Vec<TerrainGroup>,
+}
+
 /// Move a room mesh to the realm's morph weight and recolor its vertices; see
 /// [`SceneAssets::apply_realm`].
 ///
-/// The weight gates both positions and colours: nothing is recomputed while
-/// `*at` already equals it. Colours are written whenever the room authors both
+/// The weight gates both positions and colours: nothing is recomputed while the
+/// mesh already has it. Faces of a hidden terrain group are left out. Colours are written whenever the room authors both
 /// colour lists, even at weight 0, because [`realm::vertex_color`] at weight 0
 /// is the original's scaled material colour. A room without colour lists keeps
 /// an empty buffer and the shader draws white.
-pub(crate) fn morph_room(mesh: &mut SourceMesh, at: &mut Option<i32>, world: &World, realm: &Realm) {
+pub(crate) fn morph_room(mesh: &mut SourceMesh, shown: &mut RoomShown, world: &World, realm: &Realm) {
     let weight = realm.vertex_weight();
-    if *at == Some(weight) {
+    if shown.weight == Some(weight) && shown.groups == world.room.groups {
         return;
     }
     let room = &world.room;
@@ -797,7 +804,16 @@ pub(crate) fn morph_room(mesh: &mut SourceMesh, at: &mut Option<i32>, world: &Wo
     if !flat && mesh.positions.len() != room.faces.len() * 3 {
         return;
     }
-    *at = Some(weight);
+    if shown.groups != world.room.groups {
+        mesh.indices = room
+            .faces_without(TerrainGroup::HIDDEN)
+            .flat_map(|(face, corners)| if flat { corners } else { [0, 1, 2].map(|corner| 3 * face as u32 + corner) })
+            .collect();
+        shown.groups.clone_from(&room.groups);
+    }
+    if shown.weight.replace(weight) == Some(weight) {
+        return;
+    }
     let source = |index: usize| if flat { index } else { room.faces[index / 3][index % 3] as usize };
 
     if morph.material_colors.len() == room.vertices.len()
@@ -945,6 +961,26 @@ mod tests {
         assert_eq!(assets.level.positions[4], [0.0, 10.0, 7.0], "face 1 corner 1 is vertex 2");
         assert_eq!(assets.level.positions[0], [0.0; 3], "unmorphed vertices are untouched");
         assert_eq!(assets.background, [4, 0x30, 0x50]);
+    }
+
+    #[test]
+    fn a_hidden_terrain_group_is_not_drawn_until_it_is_shown() {
+        use crate::level::TerrainGroup;
+        use crate::engine::realm::Realm;
+        for (points, shown, all) in [(6, vec![3, 4, 5], vec![0, 1, 2, 3, 4, 5]), (4, vec![1, 2, 3], vec![0, 1, 2, 1, 2, 3])] {
+            let mesh = SourceMesh { positions: vec![[0.0; 3]; points], indices: all.clone(), ..SourceMesh::default() };
+            let mut assets = SceneAssets::for_test(mesh, &[]);
+            let mut world = crate::engine::world::World::default();
+            world.room.vertices = vec![[0; 3]; 4];
+            world.room.faces = vec![[0, 1, 2], [1, 2, 3]];
+            world.room.groups = vec![TerrainGroup { id: 1, flags: TerrainGroup::HIDDEN }];
+            world.room.face_groups = vec![0];
+            assets.apply_realm(&world, &Realm::default());
+            assert_eq!(assets.level.indices, shown);
+            world.room.groups[0].flags = 0;
+            assets.apply_realm(&world, &Realm::default());
+            assert_eq!(assets.level.indices, all);
+        }
     }
 
     #[test]
