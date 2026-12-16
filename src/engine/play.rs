@@ -3724,8 +3724,16 @@ impl PlayApp {
 
     /// The camera/control mode the window is actually in: a cutscene owns the
     /// player camera even when `--camera` defaulted to Fly.
+    /// Whether the event runtime recorded an original follow camera mode.
+    fn runtime_follow_camera(&self) -> bool {
+        matches!(
+            self.event_runtime.as_ref().map_or(0, |runtime| runtime.camera_mode()),
+            2 | 4 | 12 | 13 | 16
+        )
+    }
+
     fn control_mode(&self) -> CameraMode {
-        if self.cutscene.is_some() {
+        if self.cutscene.is_some() || self.runtime_follow_camera() {
             CameraMode::Player
         } else {
             self.mode
@@ -4350,8 +4358,7 @@ impl PlayApp {
                 mvp: third_person_mvp(transform.apply(eye_world), transform.apply(target_world), aspect),
             };
         }
-        let runtime_mode = self.event_runtime.as_ref().map_or(0, |runtime| runtime.camera_mode());
-        let mode = if self.cutscene.is_some() || matches!(runtime_mode, 2 | 4 | 12 | 13 | 16) {
+        let mode = if self.cutscene.is_some() || self.runtime_follow_camera() {
             CameraMode::Player
         } else {
             self.mode
