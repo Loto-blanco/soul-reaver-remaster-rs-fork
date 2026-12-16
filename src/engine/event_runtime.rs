@@ -376,6 +376,7 @@ impl EventRuntime {
                     }
                 }
                 StepOp::End => break,
+                StepOp::Block => return false,
                 StepOp::Nop(_) => {}
                 _ => return false,
             }
@@ -490,6 +491,7 @@ impl EventRuntime {
                     }
                 }
                 StepOp::End => break,
+                StepOp::Block => break,
                 StepOp::Nop(_) => {}
                 _ => break,
             }
@@ -646,6 +648,31 @@ mod tests {
         let mut armed = Vec::new();
         assert_eq!(rt.exec_action(&write, 0, 0, 0, [0; 3], &mut armed), None);
         assert!(rt.eval_condition(&read(0x24), 0, 0, [0; 3]));
+    }
+
+    #[test]
+    fn block_stops_an_action_and_fails_a_condition_closed() {
+        let mut rt = runtime();
+        let action = vec![
+            Step { word: 0, op: StepOp::PushGame },
+            Step { word: 1, op: StepOp::Attr { target: Kind::Game, attr: 0xA8, inline: Vec::new() } },
+            Step { word: 2, op: StepOp::PushConst(7) },
+            Step { word: 3, op: StepOp::Assign },
+            Step { word: 4, op: StepOp::Block },
+            Step { word: 5, op: StepOp::PushGame },
+            Step { word: 6, op: StepOp::Attr { target: Kind::Game, attr: 0xA8, inline: Vec::new() } },
+            Step { word: 7, op: StepOp::PushConst(9) },
+            Step { word: 8, op: StepOp::Assign },
+        ];
+        let mut armed = Vec::new();
+        assert_eq!(rt.exec_action(&action, 0, 0, 0, [0; 3], &mut armed), None);
+        assert_eq!(rt.game_values.get(&(0xA8, Vec::new())), Some(&7));
+        let condition = vec![
+            Step { word: 0, op: StepOp::PushConst(1) },
+            Step { word: 1, op: StepOp::Apply },
+            Step { word: 2, op: StepOp::Block },
+        ];
+        assert!(!rt.eval_condition(&condition, 0, 0, [0; 3]));
     }
 
     #[test]
