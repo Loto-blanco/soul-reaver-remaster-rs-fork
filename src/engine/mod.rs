@@ -26,6 +26,9 @@ pub mod collision;
 // The shipped voice timeline behind `--cutscene` (`docs/notes/cutscene-player.md`).
 #[allow(dead_code)]
 pub mod cutscene;
+/// Automatic cutscene trigger for a unit's primary `control == -1` script.
+#[allow(dead_code)]
+pub mod cutscene_auto;
 #[allow(dead_code)]
 pub mod determinism;
 #[allow(dead_code)]
