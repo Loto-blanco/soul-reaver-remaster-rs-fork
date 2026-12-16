@@ -26,6 +26,12 @@ pub mod collision;
 // The shipped voice timeline behind `--cutscene` (`docs/notes/cutscene-player.md`).
 #[allow(dead_code)]
 pub mod cutscene;
+/// Automatic cutscene trigger for a unit's primary `control == -1` script.
+#[allow(dead_code)]
+pub mod cutscene_auto;
+/// Live area event monitors and armed-signal trigger runtime.
+#[allow(dead_code)]
+pub mod event_runtime;
 #[allow(dead_code)]
 pub mod determinism;
 #[allow(dead_code)]
@@ -60,6 +66,17 @@ pub mod region;
 pub mod render_backend;
 #[allow(dead_code)]
 pub mod scene;
+#[allow(dead_code)]
+pub mod script_camera;
+pub mod script_clock;
+/// The host animation cues of the unit's armed script.
+#[allow(dead_code)]
+pub mod script_anim;
+/// The unit's armed script voices behind the `--cutscene` timeline.
+#[allow(dead_code)]
+pub mod script_voice;
+#[allow(dead_code)]
+pub mod shot;
 #[allow(dead_code)]
 pub mod spawn;
 #[allow(dead_code)]
