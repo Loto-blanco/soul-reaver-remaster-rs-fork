@@ -863,6 +863,12 @@ pub struct ActorAnimation {
     name: String,
     sra_file: String,
     animation: Arc<SraAnimation>,
+    /// The actor's own animation set while a cutscene swaps in another source
+    /// (the original plays the host's keylist on the player's skeleton).
+    base_animation: Option<Arc<SraAnimation>>,
+    /// True while a cutscene holds this actor's forced clip; the normal player
+    /// state clips must not clear it.
+    cutscene_held: bool,
     labels: ClipLabels,
     selector: ClipSelector,
     last_position: [i32; 3],
@@ -906,6 +912,37 @@ impl ActorAnimation {
             (_, Some(next)) => Some((next, tick)),
             (_, None) => None,
         };
+    }
+
+    /// Swap this actor onto another animation set for a cutscene: the original
+    /// plays the host's keylist on the player's skeleton. The first swap keeps
+    /// the actor's own set; `None` restores it and clears the forced clip.
+    pub fn use_cutscene_animation(&mut self, animation: Option<Arc<SraAnimation>>) {
+        match animation {
+            Some(animation) => {
+                if self.base_animation.is_none() {
+                    self.base_animation = Some(self.animation.clone());
+                }
+                if !Arc::ptr_eq(&self.animation, &animation) {
+                    self.animation = animation;
+                }
+                self.cutscene_held = true;
+            }
+            None => {
+                if let Some(base) = self.base_animation.take() {
+                    self.animation = base;
+                }
+                self.forced = None;
+                self.cutscene_held = false;
+            }
+        }
+    }
+
+    /// Force a cutscene clip (the PuppetShow base or a host cue) and keep the
+    /// normal player state clips from clearing it until the cutscene releases it.
+    pub fn force_cutscene_clip(&mut self, tick: u64, clip: StateClip) {
+        self.cutscene_held = true;
+        self.force_clip(tick, Some(clip));
     }
 
     /// Name the records the monster's states play.
@@ -980,6 +1017,8 @@ impl ActorAnimation {
             sra_file,
             selector: ClipSelector::from_labels(labels, landing_ticks),
             animation,
+            base_animation: None,
+            cutscene_held: false,
             labels,
             last_position: [0; 3],
             last_tick: None,
@@ -1355,8 +1394,13 @@ impl ActorAnimations {
             // two classes whose tick hook is the actor path. The carrier is the
             // data key; the class keeps the player (whose block is attached
             // after load) in the set even when its model profile is absent.
+            // A placed object that has its own `.SRA` in the directory is an
+            // actor too: cutscene speakers such as `undhost` are plain placed
+            // objects with an animation file, and they perform with the rest.
+            let directory_has = directory.resolve(&object.name).is_some();
             let is_actor = object.actor.is_some()
-                || matches!(object.class, RenderClass::Raziel | RenderClass::Monster);
+                || matches!(object.class, RenderClass::Raziel | RenderClass::Monster)
+                || directory_has;
             if !is_actor {
                 continue;
             }
@@ -1389,6 +1433,11 @@ impl ActorAnimations {
                 continue;
             };
             let mut labels = store.for_sra(file_name);
+            // An actor whose labels were never measured still has an animation:
+            // its first clip plays as the idle instead of leaving it in rest.
+            if labels.idle.is_none() {
+                labels.idle = Some(0);
+            }
             // A monster's idle and walk come from its own animation tables, the
             // data the original's idle and wander states play; they replace any
             // stored visual guess (`docs/notes/monster-animation.md`).
@@ -1460,6 +1509,11 @@ impl ActorAnimations {
         &self.resolved
     }
 
+    /// The resolved actor for `id`, for cutscene animation overrides.
+    pub fn actor_mut(&mut self, id: LiveId) -> Option<&mut ActorAnimation> {
+        self.resolved.iter_mut().find(|actor| actor.id == id)
+    }
+
     pub fn unresolved(&self) -> &[UnresolvedActor] {
         &self.unresolved
     }
@@ -1513,10 +1567,23 @@ impl ActorAnimations {
         }
     }
 
+    /// Force `clip` on every resolved actor whose placed name matches `name`
+    /// (case-insensitive). Returns true when at least one actor matched.
+    pub fn force_clip_by_name(&mut self, name: &str, tick: u64, clip: Option<StateClip>) -> bool {
+        let mut matched = false;
+        for actor in &mut self.resolved {
+            if actor.name().eq_ignore_ascii_case(name) {
+                matched = true;
+                actor.force_clip(tick, clip);
+            }
+        }
+        matched
+    }
+
     /// Pass the clip of the player's state on to the actor that draws him.
     pub fn follow_player(&mut self, player: Option<LiveId>, tick: u64, clip: Option<StateClip>) {
         let actor = self.resolved.iter_mut().find(|actor| Some(actor.id) == player);
-        if let Some(actor) = actor.filter(|actor| actor.has_sections()) {
+        if let Some(actor) = actor.filter(|actor| actor.has_sections() && !actor.cutscene_held) {
             actor.force_clip(tick, clip);
         }
     }
@@ -1553,6 +1620,7 @@ impl ActorAnimations {
                     yaw_binary: yaw,
                     animation,
                     events: std::mem::take(&mut actor.fired),
+                    position: None,
                 });
             }
         }
@@ -1598,6 +1666,7 @@ impl ActorAnimations {
                 },
                 animation,
                 events: Vec::new(),
+                position: None,
             });
         }
         poses
@@ -2513,6 +2582,35 @@ mod tests {
         assert_eq!(actor.forced, None, "a clip outside the file is ignored");
         actor.poses(10, fps, loop_);
         assert_eq!(actor.playing.map(|(clip, _)| clip), Some(55), "back on the map");
+    }
+
+    #[test]
+    fn a_forced_clip_can_target_an_actor_by_placed_name() {
+        let actor = |name: &str, index: u32| {
+            ActorAnimation::new(
+                LiveId { index, generation: 0 },
+                name.to_string(),
+                format!("{}.SRA", name.to_ascii_uppercase()),
+                multi_clip_animation(&[(2, 100); 4]),
+                ClipLabels::NONE,
+            )
+        };
+        let mut actors = super::ActorAnimations {
+            resolved: vec![actor("undhost", 0), actor("other", 1)],
+            unresolved: Vec::new(),
+        };
+        let clip = super::StateClip {
+            clip: 2,
+            interp_frames: 0,
+            mode: crate::sra::PlaybackLoop::Once,
+            leave_frames: 0,
+            serial: 1,
+            torso: false,
+        };
+        assert!(actors.force_clip_by_name("UNDHOST", 5, Some(clip)));
+        assert_eq!(actors.resolved()[0].forced, Some((clip, 5)));
+        assert_eq!(actors.resolved()[1].forced, None);
+        assert!(!actors.force_clip_by_name("missing", 5, Some(clip)));
     }
 
     #[test]

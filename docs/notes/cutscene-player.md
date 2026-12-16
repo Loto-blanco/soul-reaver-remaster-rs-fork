@@ -74,6 +74,10 @@ The dialogue clock is the cutscene clock. A line owns
 `[start, start + duration)`, so the exact boundary millisecond is the next
 line's first millisecond. Past the last line the cutscene ends.
 
+A scene with a measured shot list (`docs/notes/cutscene-shots.md`; today
+`under1` / `UND`) runs those shots instead of the campath chain, and its
+placed actors that have an `.SRA` animate from that file (`undhost` included).
+
 ## What is ours
 
 **The mapping of the dialogue clock onto the campath chain is our own
@@ -83,6 +87,11 @@ continuous camera move (`campath-playback.md`). Nothing in the level data links
 a campath to a voice line or to a moment in the scene
 (`campath-format.md` section 5); the original sequencing lives in native code
 with no level data (`spline-animation.md` section 6, `event-system.md`).
+
+> Update: the original sequencing is the armed event script of the area unit
+> (`event-binding.md`), decoded read-only by `--event-decode` and dry-run by
+> `--event-run`. The dialogue clock and campath chain described here remain the
+> playback stand-in until an engine slice wires the script in.
 
 So the engine advances both clocks from the same 60 Hz engine tick:
 

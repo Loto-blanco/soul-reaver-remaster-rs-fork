@@ -38,6 +38,91 @@ PROBE = r"""
   let emitted = 0;
   let matrixHooked = false;
   let resolveTries = 0;
+  let lastEye = null;
+  let lastMat = null;
+  let lastStack = null;
+  let lastScan = null;
+  let lastDraw = 0;
+  let scans = 0;
+
+  function hex(bytes) {
+    let out = '';
+    for (let i = 0; i < bytes.length; i += 1) {
+      out += (i ? ' ' : '') + ('0' + bytes[i].toString(16)).slice(-2);
+    }
+    return out;
+  }
+
+  function patternF32(eye) {
+    const buf = new ArrayBuffer(12);
+    const dv = new DataView(buf);
+    for (let i = 0; i < 3; i += 1) dv.setFloat32(i * 4, eye[i], true);
+    return hex(new Uint8Array(buf));
+  }
+
+  function patternI16(eye) {
+    const buf = new ArrayBuffer(6);
+    const dv = new DataView(buf);
+    for (let i = 0; i < 3; i += 1) {
+      let v = Math.round(eye[i]);
+      if (v < -32768) v = -32768;
+      if (v > 32767) v = 32767;
+      dv.setInt16(i * 2, v, true);
+    }
+    return hex(new Uint8Array(buf));
+  }
+
+  // Find where the engine keeps this camera position: scan the writable ranges
+  // for the eye as float32 and as int16. Runs only on the first few cameras so
+  // the cost stays bounded.
+  function scanEye(eye) {
+    if (scans >= 6) return null;
+    scans += 1;
+    const found = [];
+    try {
+      const patterns = [['f32', patternF32(eye)], ['i16', patternI16(eye)]];
+      const ranges = Process.enumerateRanges('rw-');
+      for (let i = 0; i < ranges.length && found.length < 24; i += 1) {
+        const r = ranges[i];
+        if (r.size > 0x4000000) continue;
+        let mod = null;
+        try { mod = Process.findModuleByAddress(r.base); } catch (e) { }
+        for (let p = 0; p < patterns.length; p += 1) {
+          let hits = [];
+          try { hits = Memory.scanSync(r.base, r.size, patterns[p][1]); } catch (e) { continue; }
+          for (let h = 0; h < hits.length && h < 4; h += 1) {
+            const a = hits[h].address;
+            found.push(patterns[p][0] + '@' + (mod ? mod.name + '|' + a.sub(mod.base).toString() : a.toString()));
+          }
+        }
+      }
+    } catch (e) { found.push('scan error: ' + e); }
+    return found;
+  }
+
+  // The view matrix is uploaded by a generic renderer wrapper, so the caller
+  // just above it is the game code that built the camera. Symbolize the stack
+  // to module + offset so it can be decompiled at a known address.
+  function describeStack(ctx) {
+    try {
+      const frames = Thread.backtrace(ctx, Backtracer.ACCURATE);
+      const out = [];
+      for (let i = 0; i < frames.length && i < 18; i += 1) {
+        try {
+          const a = frames[i];
+          let label = '';
+          try { const s = DebugSymbol.fromAddress(a); if (s && s.name) label = s.name; } catch (e) { }
+          const mod = Process.findModuleByAddress(a);
+          if (mod) {
+            out.push(mod.name + '|' + a.sub(mod.base).toString() + '|' + label);
+          } else {
+            out.push('?' + a.toString());
+          }
+        } catch (e) { out.push(frames[i].toString()); }
+      }
+      return out;
+    } catch (e) { return ['stack error: ' + e]; }
+  }
 
   function eyeOf(v) {
     const length = (a) => Math.hypot(v[a], v[a + 1], v[a + 2]);
@@ -49,6 +134,12 @@ PROBE = r"""
     if (Math.abs(dot(0, 8)) > 0.01) return null;
     if (Math.abs(dot(4, 8)) > 0.01) return null;
     if (Math.abs(v[15] - 1) > 0.001) return null;
+    // A camera is never axis-aligned with the identity: the 2D/UI pass is, and
+    // it is the one that otherwise dominates the stream.
+    const dev = Math.abs(v[0] - 1) + Math.abs(v[5] - 1) + Math.abs(v[10] - 1)
+      + Math.abs(v[1]) + Math.abs(v[2]) + Math.abs(v[4]) + Math.abs(v[6])
+      + Math.abs(v[8]) + Math.abs(v[9]);
+    if (dev < 0.05) return null;
     const tx = v[12], ty = v[13], tz = v[14];
     return [
       -(v[0] * tx + v[1] * ty + v[2] * tz),
@@ -70,8 +161,19 @@ PROBE = r"""
           for (let i = 0; i < 16; i += 1) v.push(base.add(i * 4).readFloat());
           const eye = eyeOf(v);
           if (eye === null) return;
-          emitted += 1;
-          report({ n: emitted, t: Date.now(), eye: eye });
+          if (eye[0] === 0 && eye[1] === 0 && eye[2] === 0) return;
+          const same = lastEye !== null && eye[0] === lastEye[0] && eye[1] === lastEye[1] && eye[2] === lastEye[2];
+          if (same) return;
+          if (lastEye !== null) {
+            emitted += 1;
+            report({ n: emitted, t: Date.now(), eye: lastEye, m: lastMat, life: draws - lastDraw,
+                     stack: lastStack, scan: lastScan });
+          }
+          lastEye = eye;
+          lastMat = v;
+          lastStack = describeStack(this.context);
+          lastScan = scanEye(eye);
+          lastDraw = draws;
         } catch (e) { }
       },
     });
@@ -165,10 +267,17 @@ def main():
         eye = payload.get("eye")
         if not eye:
             return
-        sample = {"n": payload.get("n"), "t": payload.get("t"), "eye": eye}
+        sample = {"n": payload.get("n"), "t": payload.get("t"), "eye": eye, "m": payload.get("m"),
+                  "life": payload.get("life", 0), "stack": payload.get("stack"),
+                  "scan": payload.get("scan")}
         samples.append(sample)
         print("%5d  %10d  %10.1f %10.1f %10.1f"
               % (sample["n"], sample["t"], eye[0], eye[1], eye[2]))
+        if sample["stack"] and len(samples) <= 3:
+            for frame in sample["stack"]:
+                print("      %s" % frame)
+        if sample["scan"]:
+            print("      scan: %s" % ", ".join(sample["scan"][:8]))
 
     script = session.create_script(PROBE)
     script.on("message", on_message)

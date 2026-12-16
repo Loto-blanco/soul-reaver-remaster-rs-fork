@@ -53,6 +53,7 @@ mod bigfile;
 #[allow(dead_code)]
 mod bone_hierarchy;
 mod campath;
+mod cinematic_header;
 mod cli_argv;
 mod cli_catalog;
 mod cli_out;
@@ -67,8 +68,13 @@ mod launcher_cli;
 mod dds;
 mod editor;
 mod engine;
+mod event_arm;
+mod event_decode;
+mod event_script;
+mod event_vm;
 mod gallery;
 mod level;
+mod vmo;
 mod level_check;
 mod level_edit;
 mod loose;
@@ -114,6 +120,7 @@ mod sra;
 mod snd;
 mod textures;
 mod textures_object;
+mod voice_table;
 mod wav;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -262,6 +269,21 @@ fn dispatch(args: &[String]) -> ExitCode {
     if args.first().is_some_and(|a| a == "--srl-info") {
         return run_srl_info(&args[1..]);
     }
+    if args.first().is_some_and(|a| a == "--cine-census") {
+        return run_cine_census(&args[1..]);
+    }
+    if args.first().is_some_and(|a| a == "--event-census") {
+        return run_event_census(&args[1..]);
+    }
+    if args.first().is_some_and(|a| a == "--event-decode") {
+        return run_event_decode(&args[1..]);
+    }
+    if args.first().is_some_and(|a| a == "--event-run") {
+        return run_event_run(&args[1..]);
+    }
+    if args.first().is_some_and(|a| a == "--voice-table") {
+        return run_voice_table(&args[1..]);
+    }
     if args.first().is_some_and(|a| a == "--object-mesh") {
         return run_object_mesh(&args[1..]);
     }
@@ -311,6 +333,11 @@ fn dispatch(args: &[String]) -> ExitCode {
         eprintln!("   or: soul-reaver-remaster-rs --clip-metrics --sra <FILE.SRA> [--slots <N>] [--bigfile <DAT> --entry <INDEX>] [--top <N>] [--validate]");
         eprintln!("   or: soul-reaver-remaster-rs --clip-metrics --sra-dir <DIR> [--slots <N>] [--top <N>] [--validate]");
         eprintln!("   or: soul-reaver-remaster-rs --srl-info <FILE.SRL>");
+        eprintln!("   or: soul-reaver-remaster-rs --cine-census <AREA_DIR>");
+        eprintln!("   or: soul-reaver-remaster-rs --event-census <AREA_DIR>");
+        eprintln!("   or: soul-reaver-remaster-rs --event-decode <FILE.PCM>");
+        eprintln!("   or: soul-reaver-remaster-rs --event-run <FILE.PCM>");
+        eprintln!("   or: soul-reaver-remaster-rs --voice-table <SR1_DLL> [--id <N>]");
         eprintln!("`--textures ... --tlist` lists slot classes; `--tshow <entry>` shows");
         eprintln!("one slot's raw 256x256 A1R5G5B5 image.");
         eprintln!("Opens a window showing one .DDS texture file, or browses a");
@@ -3822,6 +3849,223 @@ fn run_srl_info(args: &[String]) -> ExitCode {
             ExitCode::from(error.exit_code())
         }
     }
+}
+
+/// `--cine-census <AREA_DIR>`: read-only header census over
+/// `<AREA_DIR>/<FAMILY>/BIN/*.PCM`, counts only.
+fn run_cine_census(args: &[String]) -> ExitCode {
+    if args.len() != 1 {
+        eprintln!("usage: soul-reaver-remaster-rs --cine-census <AREA_DIR>");
+        return ExitCode::from(1);
+    }
+    let dir = Path::new(&args[0]);
+    let census = match cinematic_header::scan(dir) {
+        Ok(census) => census,
+        Err(error) => {
+            eprintln!("error: cannot read AREA directory {}: {error}", file_label(dir));
+            return ExitCode::from(1);
+        }
+    };
+    for line in census.lines() {
+        outln!("{line}");
+    }
+    if census.units == 0 {
+        eprintln!("error: no .PCM units found under {}", file_label(dir));
+        return ExitCode::from(1);
+    }
+    if census.failed == 0 && census.names_ok == census.magic_ok {
+        ExitCode::SUCCESS
+    } else {
+        eprintln!(
+            "error: cine census failed: failed={} names_ok={} magic_ok={}",
+            census.failed, census.names_ok, census.magic_ok
+        );
+        ExitCode::from(1)
+    }
+}
+
+/// `--event-census <AREA_DIR>`: read-only event-script container census over
+/// `<AREA_DIR>/<FAMILY>/BIN/*.PCM`, counts only.
+fn run_event_census(args: &[String]) -> ExitCode {
+    if args.len() != 1 {
+        eprintln!("usage: soul-reaver-remaster-rs --event-census <AREA_DIR>");
+        return ExitCode::from(1);
+    }
+    let dir = Path::new(&args[0]);
+    let census = match event_script::scan(dir) {
+        Ok(census) => census,
+        Err(error) => {
+            eprintln!("error: cannot read AREA directory {}: {error}", file_label(dir));
+            return ExitCode::from(1);
+        }
+    };
+    for line in census.lines() {
+        outln!("{line}");
+    }
+    if census.units == 0 {
+        eprintln!("error: no .PCM units found under {}", file_label(dir));
+        return ExitCode::from(1);
+    }
+    if census.failed == 0 {
+        ExitCode::SUCCESS
+    } else {
+        eprintln!("error: event census failed: failed={}", census.failed);
+        ExitCode::from(1)
+    }
+}
+
+/// `--event-decode <FILE.PCM>`: read-only decoder for the unit's event bytecode.
+fn run_event_decode(args: &[String]) -> ExitCode {
+    if args.len() != 1 {
+        eprintln!("usage: soul-reaver-remaster-rs --event-decode <FILE.PCM>");
+        return ExitCode::from(1);
+    }
+    let path = Path::new(&args[0]);
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            eprintln!("error: cannot read {}: {error}", file_label(path));
+            return ExitCode::from(1);
+        }
+    };
+    let header = match cinematic_header::parse(&bytes) {
+        Ok(header) => header,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(error.exit_code());
+        }
+    };
+    let data = &bytes[header.base..];
+    let script = match event_script::parse(data) {
+        Ok(script) => script,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(error.exit_code());
+        }
+    };
+    let stem = path.file_stem().map_or_else(|| "?".to_string(), |s| s.to_string_lossy().into_owned());
+    let (lines, decoded, failed) = event_decode::render(&stem, data, &script);
+    for line in &lines {
+        outln!("{line}");
+    }
+    if failed == 0 {
+        ExitCode::SUCCESS
+    } else {
+        eprintln!("error: event decode failed: failed={failed} decoded={decoded}");
+        ExitCode::from(1)
+    }
+}
+
+/// `--event-run <FILE.PCM>`: dry-run evaluator for armed event-script action records.
+fn run_event_run(args: &[String]) -> ExitCode {
+    if args.len() != 1 {
+        eprintln!("usage: soul-reaver-remaster-rs --event-run <FILE.PCM>");
+        return ExitCode::from(1);
+    }
+    let path = Path::new(&args[0]);
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            eprintln!("error: cannot read {}: {error}", file_label(path));
+            return ExitCode::from(1);
+        }
+    };
+    let header = match cinematic_header::parse(&bytes) {
+        Ok(header) => header,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(error.exit_code());
+        }
+    };
+    let data = &bytes[header.base..];
+    let script = match event_script::parse(data) {
+        Ok(script) => script,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(error.exit_code());
+        }
+    };
+    let stem = path.file_stem().map_or_else(|| "?".to_string(), |s| s.to_string_lossy().into_owned());
+    let armed = script.signals.iter().filter(|signal| signal.is_armed()).count();
+    outln!("event run: file={stem} signals={} armed={armed}", script.signals.len());
+    let (mut records, mut actions, mut ticks, mut failed) = (0usize, 0usize, 0u64, 0usize);
+    for (si, signal) in script.signals.iter().enumerate() {
+        if !signal.is_armed() {
+            continue;
+        }
+        for record in signal.actions.iter().flatten() {
+            records += 1;
+            outln!("signal={si} id={} ctrl={} record=0x{:X} words={}", signal.id, signal.control, record.record_offset, record.length_words);
+            match event_decode::decode(data, signal, record) {
+                Ok(steps) => match event_vm::run(signal.id, &steps) {
+                    Ok(run) => {
+                        for action in &run.actions {
+                            outln!("  tick={} {}", action.tick, event_vm::action_line(action));
+                        }
+                        actions += run.actions.len();
+                        ticks = ticks.max(run.ticks);
+                    }
+                    Err(error) => {
+                        failed += 1;
+                        outln!("  error: {error}");
+                    }
+                },
+                Err(error) => {
+                    failed += 1;
+                    outln!("  error: {error}");
+                }
+            }
+        }
+    }
+    outln!("run: records={records} actions={actions} ticks={ticks} failed={failed}");
+    if failed == 0 {
+        ExitCode::SUCCESS
+    } else {
+        eprintln!("error: event run failed: failed={failed} records={records} actions={actions}");
+        ExitCode::from(1)
+    }
+}
+
+/// `--voice-table <SR1_DLL> [--id <N>]`: read-only runtime voice-name table resolver.
+fn run_voice_table(args: &[String]) -> ExitCode {
+    let usage = "usage: soul-reaver-remaster-rs --voice-table <SR1_DLL> [--id <N>]";
+    let Some(path) = args.first() else {
+        eprintln!("{usage}");
+        return ExitCode::from(1);
+    };
+    let id = match &args[1..] {
+        [] => None,
+        [flag, value] if flag == "--id" => match value.parse::<i64>() {
+            Ok(id) => Some(id),
+            Err(_) => {
+                eprintln!("{usage}");
+                return ExitCode::from(1);
+            }
+        },
+        _ => {
+            eprintln!("{usage}");
+            return ExitCode::from(1);
+        }
+    };
+    let table = match voice_table::VoiceTable::from_dll(Path::new(path)) {
+        Ok(table) => table,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(error.exit_code());
+        }
+    };
+    let unique: BTreeSet<&str> = table.names().iter().map(String::as_str).collect();
+    outln!("voice table: entries={} unique={}", table.len(), unique.len());
+    if let Some(id) = id {
+        match table.name(id) {
+            Some(name) => outln!("voice id {id} = {}", name.to_ascii_uppercase()),
+            None => {
+                eprintln!("error: voice id {id} is out of range (entries={})", table.len());
+                return ExitCode::from(1);
+            }
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 fn object_info_input<'a>(args: &'a [String], usage: &'static str) -> Result<(&'a str, usize, bool), object::ObjectError> {
