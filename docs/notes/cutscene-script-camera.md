@@ -47,6 +47,9 @@ tick 2000 eye=230,-678,325  target=-99,355,-17
 
 Mode 5 starts at tick 180 and `restore` is at tick 1806; tick 181 is frame 0
 (the eye spline's first key) and tick 2000 holds the frozen restore value.
+The game-start intro, `--unit under1 --cutscene EGL --ticks 60`, gives
+`script-camera mode=5 start=0 focus1=1 focus2=2 tick=60 eye=-20,-435,403
+target=-52,-10,287` (mode 5 at tick 0 from under1's primary `-1` signal).
 Windowed playtest: add `--textures <TEXTURES.BIG>`, drop `--headless --ticks`.
 
 ## Limits

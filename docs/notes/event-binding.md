@@ -70,11 +70,27 @@ exactly `-1`. So in the remaster the `control == -1` signal of `MOVIE1`..`MOVIE6
 starts on load (e.g. `MOVIE1` sig0, `MOVIE2` sig2, `MOVIE3` sig1); the `-2`
 and `-3` signals are armed only by a monitor or another trigger.
 
-The port follows the remaster: for a movie unit (`movie<digits>`) it picks the
-first `control == -1` signal with an action record; for other units it picks
-the target a monitor arms (`Event attr 0x1A`), falling back to the first armed
-signal (`src/event_arm.rs`). `--cutscene <TOKEN>` starts that signal
-explicitly; the monitor script itself is not run.
+The port picks the primary signal first: the first `control == -1` signal with
+an action record, for every unit (remaster movie loader rule; `under1`'s `-1`
+signal is the game-start intro, `MOVIE*`'s is the cutscene). Without one it
+picks the target a monitor arms (`Event attr 0x1A`), falling back to the
+first armed signal (`src/event_arm.rs`). An armed signal's non-null action
+records run in slot order (one slot per tick), so the port reads all of them as
+one action stream. `--cutscene <TOKEN>` starts that signal explicitly; the
+monitor script itself is not run.
+
+`under1` (the game start in the Underworld) has 18 signals: 16 armed ones with
+`control` -16..-1 (tutorial hint scenes; each requests one voice such as
+`ELDHNT10`, `ELDTMB22`, `ELDCAT21`, `ELDRZC20`, `ELDSKN22`), one primary
+`control == -1` signal (id 52, 1722 words) and a 16-slot monitor (id 22,
+`control 2`) that arms the stages. The `-1` signal is the opening narration:
+camera mode 5 on three campath focus pairs, the player PuppetShow with the
+`undhost` host, and eight `EGL` lines in order: `ELDEGL01`, `RAZEGL01`,
+`ELDEGL02`, `RAZEGL02`, `ELDEGL03`, `RAZEGL07`, `ELDEGL04`, `ELDEGL05`
+("I know you, Raziel. You are worthy." ... "You are reborn."). The intro token
+is therefore `EGL` (`--unit under1 --cutscene EGL`). `UND` is not the intro:
+those voices belong to other scenes (e.g. `train2`'s `-1` signal requests
+`ELDUND02`, `RAZUND03`, `ELDUND03`).
 
 ## Scene tokens are voice-asset abbreviations
 
@@ -83,10 +99,10 @@ Scene tokens (`ORC`, `PIL`, `UND`, `TMB`, `MOR`, ...) are not unit names: no
 asset names (`RAZ`/`ELD`/`KAN`/`MCL` + scene + line number). A token therefore
 maps to the set of armed signals whose scripts request those voice ids; `ORC`
 spans `MOVIE1` sig0 and `MOVIE2`/`MOVIE3`/`MOVIE4`/`MOVIE5`/`MOVIE6` armed
-signals. The `UND` voice assets are not requested by any shipped cutscene
-script. The script itself decides the whole shot order through timers and
-voice waits; how an armed signal gets started is in "How an armed signal
-starts" below.
+signals. `train2`'s primary signal requests `ELDUND02`, `RAZUND03`,
+`ELDUND03`; the `under1` opening narration uses the `EGL` token instead. The
+script itself decides the whole shot order through timers and voice waits; how
+an armed signal gets started is in "How an armed signal starts" below.
 
 ## Voice id -> OGG
 

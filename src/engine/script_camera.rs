@@ -1,4 +1,4 @@
-//! Cutscene camera driven by the unit's armed event script (mode 5).
+﻿//! Cutscene camera driven by the unit's armed event script (mode 5).
 //!
 //! The script sets `focus1` and `focus2` to type-1 descriptor objects, then
 //! `mode 5`. In mode 5 the `focus1` spline is the eye path and the `focus2`
@@ -10,9 +10,9 @@ use std::path::Path;
 
 use crate::campath::Campath;
 use crate::engine::world::World;
-use crate::event_decode::{self, Kind};
+use crate::event_decode::Kind;
 use crate::event_script::{self, EventSignal};
-use crate::event_vm::{self, ObjId, Value};
+use crate::event_vm::{ObjId, Value};
 use crate::level;
 
 /// The cutscene script camera: two position splines and the mode-5 window.
@@ -65,13 +65,10 @@ pub fn load(world: &World, bigfile: &Path, lang: &str) -> Result<Option<ScriptCa
         Ok(script) => script,
         Err(_) => return Ok(None),
     };
-    let Some((signal, record)) = crate::event_arm::armed_action(data, &script, &world.level.name) else {
+    let Some((signal, _record)) = crate::event_arm::armed_action(data, &script) else {
         return Ok(None);
     };
-    let Ok(steps) = event_decode::decode(data, signal, record) else {
-        return Ok(None);
-    };
-    let Ok(run) = event_vm::run(signal.id, &steps) else {
+    let Some(actions) = crate::event_arm::armed_actions(data, signal) else {
         return Ok(None);
     };
     let root = bigfile.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
@@ -89,8 +86,8 @@ pub fn load(world: &World, bigfile: &Path, lang: &str) -> Result<Option<ScriptCa
         let ms = crate::engine::cutscene::ogg_duration_ms(&bytes)?;
         Some((ms.saturating_mul(60) + 999) / 1000)
     };
-    let Some(scheduled) = crate::engine::script_clock::schedule(&run.actions, &mut voice_ticks)
-        .or_else(|| crate::engine::script_clock::schedule(&run.actions, |_| Some(0)))
+    let Some(scheduled) = crate::engine::script_clock::schedule(&actions, &mut voice_ticks)
+        .or_else(|| crate::engine::script_clock::schedule(&actions, |_| Some(0)))
     else {
         return Ok(None);
     };

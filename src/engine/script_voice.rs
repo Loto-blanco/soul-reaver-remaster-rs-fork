@@ -1,13 +1,13 @@
-//! Cutscene dialogue timeline driven by the unit's armed event script:
+﻿//! Cutscene dialogue timeline driven by the unit's armed event script:
 //! voice ids resolve through the runtime voice table and timers/durations pace
 //! the lines. See `docs/notes/cutscene-script-voice.md`.
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use crate::engine::cutscene::{Cutscene, CutsceneError, CutsceneLine, ogg_duration_ms, parse_cues, parse_voice_name};
 use crate::engine::world::World;
-use crate::event_decode::{self, Kind};
+use crate::event_decode::Kind;
 use crate::event_script;
-use crate::event_vm::{self, Value};
+use crate::event_vm::Value;
 use crate::level;
 use crate::voice_table::VoiceTable;
 pub(crate) fn voice_files(voice_dir: &Path) -> Result<BTreeMap<String, PathBuf>, CutsceneError> {
@@ -40,10 +40,9 @@ pub fn load(
     let Ok(unit) = level::parse_pcm_bytes(&bytes) else { return Ok(None); };
     let data = &bytes[unit.structure.data_base..];
     let Ok(script) = event_script::parse(data) else { return Ok(None); };
-    let Some((signal, record)) = crate::event_arm::armed_action(data, &script, &world.level.name) else { return Ok(None); };
-    let Ok(steps) = event_decode::decode(data, signal, record) else { return Ok(None); };
-    let Ok(run) = event_vm::run(signal.id, &steps) else { return Ok(None); };
-    let has_voice = run.actions.iter().any(|action| {
+    let Some((signal, _record)) = crate::event_arm::armed_action(data, &script) else { return Ok(None); };
+    let Some(actions) = crate::event_arm::armed_actions(data, signal) else { return Ok(None); };
+    let has_voice = actions.iter().any(|action| {
         action.target.kind == Kind::Game && action.attr == 0x76 && matches!(action.value, Some(Value::Number(_)))
     });
     if !has_voice { return Ok(None); }
@@ -53,7 +52,7 @@ pub fn load(
     let (mut lines, mut starts) = (Vec::new(), Vec::new());
     let (mut clock_ticks, mut voice_end, mut position) = (0u64, 0u64, 0usize);
     let mut scenes = BTreeSet::new();
-    for action in &run.actions {
+    for action in &actions {
         if action.target.kind != Kind::Game { continue; }
         match (action.attr, &action.value) {
             (0x31, _) => if let Some(&delay) = action.inline.first() && delay >= 0 {

@@ -1,4 +1,4 @@
-//! Cutscene host animation cues driven by the unit's armed event script.
+﻿//! Cutscene host animation cues driven by the unit's armed event script.
 //!
 //! The script sets an animate host (a type-1 placed descriptor), clip index,
 //! end frame and play mode. In the original the host is the animation
@@ -12,9 +12,9 @@ use crate::engine::cutscene::{ogg_duration_ms, parse_voice_name};
 use crate::engine::script_camera::descriptor_instance_id;
 use crate::engine::script_voice::voice_files;
 use crate::engine::world::World;
-use crate::event_decode::{self, Kind};
+use crate::event_decode::Kind;
 use crate::event_script::{self, EventSignal};
-use crate::event_vm::{self, EventAction, ObjId, Value};
+use crate::event_vm::{EventAction, ObjId, Value};
 use crate::level::{self, ObjectReport};
 use crate::voice_table::VoiceTable;
 
@@ -114,11 +114,10 @@ pub fn load(root: &Path, world: &World, bigfile: &Path, token: &str, lang: &str)
     let Ok(unit) = level::parse_pcm_bytes(&bytes) else { return Ok(None); };
     let data = &bytes[unit.structure.data_base..];
     let Ok(script) = event_script::parse(data) else { return Ok(None); };
-    let Some((signal, record)) = crate::event_arm::armed_action(data, &script, &world.level.name) else { return Ok(None); };
-    let Ok(steps) = event_decode::decode(data, signal, record) else { return Ok(None); };
-    let Ok(run) = event_vm::run(signal.id, &steps) else { return Ok(None); };
+    let Some((signal, _record)) = crate::event_arm::armed_action(data, &script) else { return Ok(None); };
+    let Some(actions) = crate::event_arm::armed_actions(data, signal) else { return Ok(None); };
     let mut voice_info = None;
-    let Some(schedule) = schedule(&run.actions, |id| -> Option<u64> {
+    let Some(schedule) = schedule(&actions, |id| -> Option<u64> {
         if voice_info.is_none() {
             let table = VoiceTable::from_dll(&root.join("sr1.dll")).ok()?;
             let files = voice_files(&root.join("TRACKS").join(lang)).ok()?;

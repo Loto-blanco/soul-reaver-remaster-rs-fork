@@ -6,7 +6,8 @@
 - Iterate the VM actions in order, clock starting at 0 engine ticks.
 - `game 0x31` timer: `clock_ticks += 2 * n` (one authored frame is two ticks).
 - `game 0x76` voice id: the line starts at `max(clock_ticks, previous_voice_end_ticks)`
-  ticks. The id resolves through the runtime voice table (`sr1.dll`) to a name such as
+  ticks. An armed signal's non-null action records run in slot order; their
+  actions form one stream after `script_clock` concatenates them. The id resolves through the runtime voice table (`sr1.dll`) to a name such as
   `Razorc34`; the file is the case-insensitive `<NAME>.OGG` match under `TRACKS/<lang>`
   and its duration is the Ogg duration. A voice statement blocks only one tick to
   confirm playback starts (`clock_ticks = start + 1`): timers and following actions
@@ -35,6 +36,11 @@ MOVIE1 requests ids 284 (`RAZORC34`) and 290 (`ELDORC31`) with timers 90 and 100
 before the first voice: 2 lines, total 23049 ms, starts at ticks 380 (6333 ms)
 and 981 (16350 ms). Headless `--unit movie1 --cutscene ORC --ticks N` prints
 `lines=2 total=23049` and its digest matches the run without `--cutscene`.
+The game-start intro, `--unit under1 --cutscene EGL`, uses under1's primary
+`-1` signal: 8 lines, total 98565 ms, starts at ticks 80 (1333 ms), 336, 1085,
+1620, 1821, 2094, 2265, 2446. `--unit train2 --cutscene UND` concatenates that
+signal's two action records (slot 0 then slot 1): 3 lines, total 27736 ms,
+starts at ticks 80, 232, 517.
 Windowed playtest: `--play --bigfile <BIGFILE.DAT> --textures <TEXTURES.BIG> --unit movie1 --cutscene ORC`.
 
 ## Limits

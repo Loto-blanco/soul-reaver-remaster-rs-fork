@@ -23,6 +23,14 @@ the script's host as the animation source (`UNDHOST.SRA` on Raziel's skeleton).
   `token` (case-insensitive) -> `None`. A script with cues and no voices is
   accepted. Any parse, table, file or host failure -> `None`.
 
+## Game-start intro (`under1`, token `EGL`)
+`--unit under1 --cutscene EGL` uses under1's primary `control == -1` signal:
+host descriptor 3 -> `undhost`, with cues at ticks 0 (clip 2, once, end 0),
+337 (3, end 0), 497 (0, end 20), 1460 (0, loop, end 0), 1641 (5), 2095 (1, end
+12), 2239 (12, loop, end 3), 2847 (6), 3747 (7), 4387 (8). The same signal
+carries the player PuppetShow (`P 0x4E` / `P 0x20 = 3` / `P 0x4F`) and the
+marker placement (`P 0x4C/0x4D`).
+
 ## MOVIE1 (signal 0, host descriptor 3 -> placed `undhost`)
 Headless `--unit movie1 --cutscene ORC --ticks 4000` prints:
 - `tick=380 clip=2 mode=once end_frame=12` (timers 90 + 100)
