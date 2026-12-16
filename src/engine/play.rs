@@ -4803,6 +4803,8 @@ impl ApplicationHandler for PlayApp {
                 self.player_orbit_yaw = yaw;
                 self.player_orbit_pitch = pitch;
             }
+            self.cutscene = None;
+            self.mode = CameraMode::Player;
             self.cutscene_restored = true;
         }
         self.apply_script_anim();
