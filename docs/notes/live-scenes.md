@@ -47,6 +47,22 @@ He has arrived when he is within two frames of the place. The camera looks at a
 place that follows the real one by an eighth each tick; without `45` it watches
 352 over the feet of the player, or 512 over another object.
 
+## How the picture orders work (read, not built yet)
+
+- `game.4A(10, n)` is a fade of |n| frames. With n < 0 the picture goes to black
+  and stays black; with n > 0 it comes back from black. The grey level is
+  subtracted from the picture, not blended with it.
+- `game.4A(11, n)` draws nothing in this version: n < 0 hides the health display
+  and forbids the pause, n > 0 allows them. It takes the place of a fade that
+  runs, so it also ends a black picture.
+- `game.42.5D(a, b)` shakes the eye for a frames: b percent of one of 16 random
+  offsets (-128 to 127 on each axis), the next one each time. A second order
+  while it shakes keeps the longer time and the larger strength. The offsets are
+  made at random when the game starts.
+- `game.42.43 = n` is the speed of the camera to the next shot. With 0 it cuts.
+  Otherwise the eye and the look travel from where they are, at most n a frame,
+  and the paths of the shot start when both are within 8 on each axis.
+
 ## Checked
 
 Every one of the 156 scenes was started by itself. 155 come to their end;
@@ -57,7 +73,7 @@ gives them back (`huba4`), or because the level's own scene runs at the same tim
 
 ## Limits
 
-- Not done: fades and black bars (`game.4A`), camera shake (`5D`) and smoothing
+- Not done: fades (`game.4A`), camera shake (`5D`) and smoothing
   (`43`), the angle of the camera afterwards (`09`), the first frame of a clip
   (`28`), turning the head (`53`/`54`), sounds, and everything that other
   characters do (`obj.1D`, `4C`, `4D`, `4E`, `4F`).
