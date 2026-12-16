@@ -29,6 +29,9 @@ pub mod cutscene;
 /// Automatic cutscene trigger for a unit's primary `control == -1` script.
 #[allow(dead_code)]
 pub mod cutscene_auto;
+/// Live area event monitors and armed-signal trigger runtime.
+#[allow(dead_code)]
+pub mod event_runtime;
 #[allow(dead_code)]
 pub mod determinism;
 #[allow(dead_code)]

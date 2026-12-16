@@ -1,0 +1,38 @@
+# event-runtime - live monitors and armed-signal cutscene trigger
+
+`src/engine/event_runtime.rs` runs the loaded unit's event script during
+windowed play. It covers the gameplay trigger subset without a full VM.
+
+## Model
+- Every positive-control signal (`control > 0`) is a per-tick monitor. For
+  each slot in order: a null condition passes; otherwise the condition record
+  is decoded and evaluated as ANDed comparisons (`apply` of a false compare
+  fails the slot). When the condition passes, the slot's action record runs.
+- Supported condition/action values: numeric literals, `Event.attr 3 idx`
+  (target signal's saved `i16` variable, written on assignment), `Game.attr
+  0x1B` (P1 controller command word derived from the held buttons; the
+  original `0x90` mask is applied), `Instance.attr 5` position for the player
+  and placed type-1 descriptors (`==`/`!=` on vectors and numbers, `<`, `&`).
+  Unsupported attributes or comparisons fail closed (condition false).
+- Action `Event.attr 0x1A` on a type-3 Event descriptor arms the target signal
+  (`current_stream 0 -> 1`). Targets resolve by the descriptor's control word
+  against the unit's signals; held probe vars are read/written at signal
+  `+6 .. +0xF`. Monitor timers (`Game 0x31`) are parsed but not counted yet.
+- Newly armed signals are returned by `poll`; `PlayApp` queues them and starts
+  the cutscene of the first one whose per-signal loaders produce a mode-5
+  camera. On restore the signal is finished (`current_stream = 0`).
+
+## Per-signal loaders
+`script_camera::load_for_signal`, `script_voice::load_for_signal`,
+`script_anim::load_for_signal` and `cutscene_auto::for_signal` build the same
+cutscene pieces from one explicit signal index instead of the primary
+`armed_action` choice, so a monitor-armed `control < 0` signal plays exactly
+like the primary scene.
+
+## Limits
+- This is the monitor/arm subset, not the full event VM: branch/block steps,
+  math, timers inside monitors, game flags (`0x4A/0x42/0xA8`), player/scene
+  actions and monitor conditions on unsupported instance/group attributes are
+  not executed yet. Those monitors fail closed and do not arm.
+- Armed non-cutscene scripts (hints without a mode-5 camera) are finished
+  immediately; only scenes with a mode-5 camera open the cutscene window.
