@@ -1,4 +1,4 @@
-﻿# vmo-table - the room VMO object table
+# vmo-table - the room VMO object table
 
 Parser: `src/vmo.rs` (`vmo::parse(unit_data)`), clean-room over the
 base-relative unit data slice.
@@ -26,4 +26,12 @@ names are `vmounder04`, `vmounder03`, `vmounder02` (kind 1).
   names and awaits a renderer that consumes this table.
 - Hook: `PlayApp` reloads the unit's `VmoTable` on open/warp/door change, matches each applied `script-vmo` cue name and logs `script-vmo entry object=<name> kind=<k> parameter=<p> blob=0x<off>`; `active_vmo_entries()` returns table entries with `vmo_active` state for the renderer. Geometry placement from the dword 9 blob is still unknown, so nothing is drawn yet.
 
-## Blob dword 9 observations (UNDER1)`n- Records `vmounder04/03/02` (kind 1) share `blob_offset=0x225DC` and dword10 `21/20/10`.`nn- At `0x225DC`: dword `75`, dword `0`, then a 3-byte pattern growing with a constant step (`00 08 04 | 00 10 08 | 00 18 0c | 00 20 10 ...`; as u24 little-endian the step is `0x040800`).`nn- Dword 8 (`+0x20`) points to a pointer list of names (`0x200C0`), not geometry.`nn- The consumer of this blob has not been located in the original; the per-kind stride/entries remain UNKNOWN. Do not guess positions from it yet.`n
+## Blob dword 9 observations (UNDER1)
+- Records `vmounder04/03/02` (kind 1) share `blob_offset=0x225DC` and dword10 `21/20/10`.
+
+- At `0x225DC`: dword `75`, dword `0`, then a 3-byte pattern growing with a constant step (`00 08 04 | 00 10 08 | 00 18 0c | 00 20 10 ...`; as u24 little-endian the step is `0x040800`).
+
+- Dword 8 (`+0x20`) points to a pointer list of names (`0x200C0`), not geometry.
+
+- The consumer of this blob has not been located in the original; the per-kind stride/entries remain UNKNOWN. Do not guess positions from it yet.
+
