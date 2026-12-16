@@ -271,6 +271,33 @@ impl EventRuntime {
         }
     }
 
+    /// Binary stack math (operation ids from the original handler: 1 add,
+    /// 2 sub, 3 mul, 4 div, 5 mod, 6 gt, 7 lt, 8 ge, 9 le, 10 eq, 11 ne,
+    /// 12 bit-and).
+    fn math(&self, op: u8, a: &Val, b: &Val, signal_index: usize, word: i32, player_pos: [i32; 3]) -> Option<Val> {
+        let a = self.resolve(a, signal_index, word, player_pos)?;
+        let b = self.resolve(b, signal_index, word, player_pos)?;
+        match (a, b) {
+            (Val::Num(a), Val::Num(b)) => Some(Val::Num(match op {
+                1 => a.wrapping_add(b),
+                2 => a.wrapping_sub(b),
+                3 => a.wrapping_mul(b),
+                4 => if b == 0 { 0 } else { a / b },
+                5 => if b == 0 { 0 } else { a.rem_euclid(b) },
+                6 => i32::from(a > b),
+                7 => i32::from(a < b),
+                8 => i32::from(a >= b),
+                9 => i32::from(a <= b),
+                10 | 11 => i32::from((a == b) == (op == 10)),
+                12 => i32::from(a & b != 0),
+                _ => return None,
+            })),
+            (Val::Vec3(a), Val::Vec3(b)) if op == 1 => Some(Val::Vec3([0, 1, 2].map(|i| a[i].wrapping_add(b[i])))),
+            (Val::Vec3(a), Val::Vec3(b)) if op == 2 => Some(Val::Vec3([0, 1, 2].map(|i| a[i].wrapping_sub(b[i])))),
+            _ => None,
+        }
+    }
+
     /// Evaluate a condition record: its `apply` comparisons are ANDed. Any
     /// unsupported attribute/comparison fails closed (`false`).
     fn eval_condition(&self, steps: &[Step], signal_index: usize, word: i32, player_pos: [i32; 3]) -> bool {
@@ -303,6 +330,11 @@ impl EventRuntime {
                         _ => return false,
                     };
                     stack.push(Val::Num(i32::from(value)));
+                }
+                StepOp::Math { op } => {
+                    let (Some(b), Some(a)) = (stack.pop(), stack.pop()) else { return false; };
+                    let Some(value) = self.math(*op, &a, &b, signal_index, word, player_pos) else { return false; };
+                    stack.push(value);
                 }
                 StepOp::Apply => {
                     if let Some(top) = stack.pop() {
@@ -351,11 +383,17 @@ impl EventRuntime {
                         && let Val::Obj(Kind::Event, Id::Desc(desc)) = *target
                         && let Some(index) = inline.first().and_then(|index| usize::try_from(*index).ok())
                         && index < 5
-                        && let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos)
+                        && let Some(value) = self.resolve(&value, signal_index, word, player_pos)
+                        && let Some(Val::Num(value)) = (match value { Val::Num(n) => Some(Val::Num(n)), _ => None })
                         && let Some(target_signal) = self.event_target(signal_index, desc)
                     {
                         self.states[target_signal].vars[index] = value as i16;
                     }
+                }
+                StepOp::Math { op } => {
+                    let (Some(b), Some(a)) = (stack.pop(), stack.pop()) else { break; };
+                    let Some(value) = self.math(*op, &a, &b, signal_index, word, player_pos) else { break; };
+                    stack.push(value);
                 }
                 StepOp::Apply => {
                     let Some(top) = stack.pop() else { continue; };
@@ -421,6 +459,32 @@ mod tests {
             pending: vec![vec![None; 1], vec![None; 1]],
             ticks: 0,
         }
+    }
+
+    #[test]
+    fn numeric_math_feeds_conditions_and_variables() {
+        let mut rt = runtime();
+        let condition = vec![
+            Step { word: 0, op: StepOp::PushConst(7) },
+            Step { word: 1, op: StepOp::PushConst(4) },
+            Step { word: 2, op: StepOp::Math { op: 2 } },
+            Step { word: 3, op: StepOp::PushConst(3) },
+            Step { word: 4, op: StepOp::Compare("==") },
+            Step { word: 5, op: StepOp::Apply },
+        ];
+        assert!(rt.eval_condition(&condition, 0, 0, [0; 3]));
+        let action = vec![
+            Step { word: 0, op: StepOp::PushObj { index: 0, kind: Kind::Event } },
+            Step { word: 1, op: StepOp::Attr { target: Kind::Event, attr: 3, inline: vec![0] } },
+            Step { word: 2, op: StepOp::PushObj { index: 0, kind: Kind::Event } },
+            Step { word: 3, op: StepOp::Attr { target: Kind::Event, attr: 3, inline: vec![0] } },
+            Step { word: 4, op: StepOp::PushConst(4) },
+            Step { word: 5, op: StepOp::Math { op: 3 } },
+            Step { word: 6, op: StepOp::Assign },
+        ];
+        let mut armed = Vec::new();
+        assert_eq!(rt.exec_action(&action, 0, 0, 0, [0; 3], &mut armed), None);
+        assert_eq!(rt.states[1].vars[0], 28);
     }
 
     #[test]
