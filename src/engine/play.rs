@@ -44,6 +44,8 @@ use crate::engine::voice::VoicePlayer;
 use crate::engine::frame::{FrameError, FrameState, PLAYER_NAME};
 use crate::engine::input::{InputButton, InputEvent};
 use crate::engine::event_runtime::EventRuntime;
+use crate::engine::switches::Switch;
+use crate::switch_data::{RAZIEL_SLOTS, SwitchModel};
 use crate::engine::interaction::{InteractAt, InteractTrigger};
 use crate::engine::live::LiveId;
 use crate::engine::render_backend::RenderBackend;
@@ -1928,9 +1930,9 @@ pub(super) fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedC
     let mut player_moves = None;
     let mut player_facing = None;
     let mut counts = SeedCounts::default();
-    type Resolved = (bool, Option<ActorProfile>, RenderClass, Option<MonsterAttributes>);
+    type Resolved = (bool, Option<ActorProfile>, RenderClass, Option<MonsterAttributes>, Option<Arc<SwitchModel>>);
     let mut resolved: BTreeMap<String, Resolved> = BTreeMap::new();
-    let mut spawns: Vec<(String, RenderClass, [i16; 3], [i16; 3], [i16; 3], Option<ActorProfile>, Option<MonsterSetup>)> =
+    let mut spawns: Vec<(String, RenderClass, [i16; 3], [i16; 3], [i16; 3], Option<ActorProfile>, Option<MonsterSetup>, Option<Arc<SwitchModel>>)> =
         Vec::new();
 
     let records = frame.world().placed.records_for_boot();
@@ -1974,10 +1976,8 @@ pub(super) fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedC
             continue;
         }
 
-        let (loaded, actor, class, monster) = match resolved.get(name) {
-            Some((loaded, actor, class, monster)) => {
-                (*loaded, actor.clone(), *class, monster.clone())
-            }
+        let (loaded, actor, class, monster, switch) = match resolved.get(name) {
+            Some(known) => known.clone(),
             None => {
                 let completion = assets
                     .load(AssetRequest::for_name(name))
@@ -1993,8 +1993,10 @@ pub(super) fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedC
                 if !loaded {
                     counts.unresolved += 1;
                 }
-                resolved.insert(name.clone(), (loaded, actor.clone(), class, monster.clone()));
-                (loaded, actor, class, monster)
+                let switch = asset.and_then(|asset| asset.switch.clone());
+                let known = (loaded, actor, class, monster, switch);
+                resolved.insert(name.clone(), known.clone());
+                known
             }
         };
         // A monster model's settings combine its variant record with this
@@ -2011,13 +2013,14 @@ pub(super) fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedC
                 record.spectral_offset,
                 actor,
                 monster,
+                switch,
             ));
         }
     }
 
-    for (name, class, position, rotation, offset, actor, monster) in spawns {
+    for (name, class, position, rotation, offset, actor, monster, switch) in spawns {
         frame.queue_spawn_monster(name, Some(class), position, offset, actor, monster);
-        frame.turn_spawn(rotation);
+        frame.furnish_spawn(rotation, switch.map(|model| Switch::new(model, position.map(i32::from))));
     }
     if let (Some(player), Some(profile)) = (player, player_profile) {
         let _ = frame.attach_actor(player, profile);
@@ -2702,6 +2705,9 @@ fn run_scripted(
     }
     if let Some(events) = frame.events() {
         outln!("scripts ran={}", events.actions());
+    }
+    if frame.player_uses() > 0 {
+        outln!("raziel used={}", frame.player_uses());
     }
     if frame.player_rescues() > 0 {
         outln!("raziel fell out={}", frame.player_rescues());
@@ -3765,7 +3771,7 @@ impl PlayApp {
     fn runtime_follow_camera(&self) -> bool {
         matches!(
             self.frame.events().map_or(0, |runtime| runtime.camera_mode()),
-            2 | 4 | 12 | 13 | 16
+            2 | 4 | 5 | 12 | 13 | 16
         )
     }
 
@@ -4045,6 +4051,7 @@ impl PlayApp {
             return Vec::new();
         };
         look.actors.follow_monsters(unit.monsters());
+        look.actors.follow_switches(unit.switches());
         let ticks = self.frame.ticks();
         let mut poses = look.actors.poses(unit.live(), ticks, self.anim_fps, self.anim_policy, None, None);
         turn_monsters(&mut poses, unit);
@@ -4249,6 +4256,13 @@ impl PlayApp {
         }
     }
 
+    /// The animations of the door or switch Raziel uses, for his own body.
+    fn borrowed_animation(&mut self) -> Option<Arc<crate::sra::SraAnimation>> {
+        let lender = self.frame.player_borrows()?;
+        let (_, path) = self.actor_sources.as_ref()?.directory().resolve(lender)?;
+        self.assets.clips(path, RAZIEL_SLOTS)
+    }
+
     /// Every live actor's pose for this frame.
     ///
     /// Per-actor animations from `--sra-dir` are observed first; the legacy
@@ -4272,6 +4286,9 @@ impl PlayApp {
             );
         }
         self.actors.follow_monsters(self.frame.monsters());
+        self.actors.follow_switches(self.frame.switches());
+        let borrowed = self.borrowed_animation();
+        self.actors.lend_player(player, borrowed);
         self.actors.follow_player(player, tick, self.frame.player_clip().map(Into::into));
         let mut poses = self.actors.poses(
             self.frame.live(),
@@ -4426,6 +4443,12 @@ impl PlayApp {
                 };
             }
         }
+        if let Some(view) = self.frame.events().and_then(EventRuntime::fixed_camera) {
+            let transform = self.assets.transform();
+            let [eye, target] = view.map(|point| transform.apply(point.map(|value| value as f32)));
+            self.sight = Sight::Free;
+            return CameraView { mvp: third_person_mvp(eye, target, aspect) };
+        }
         if let Some(cinematic) = &self.cinematic {
             let tick = self.frame.ticks();
             let eye_world = cinematic.eye(tick);
@@ -4565,7 +4588,6 @@ impl PlayApp {
                     // him, Raziel attacks.
                     if self.frame.activate_nearest(InteractTrigger::Key).is_none() {
                         self.frame.queue_input(InputEvent::press(InputButton::Action));
-                        self.frame.queue_input(InputEvent::release(InputButton::Action));
                     }
                 }
                 _ => {}
@@ -4575,6 +4597,12 @@ impl PlayApp {
             && !self.script_camera_active()
             && !event.repeat
         {
+            // The press of `E` was dealt with above: it may open the stand-in.
+            let lets_go = event.state == ElementState::Released
+                && matches!(&event.logical_key, Key::Character(text) if text.eq_ignore_ascii_case("e"));
+            if lets_go {
+                self.frame.queue_input(InputEvent::release(InputButton::Action));
+            }
             if let Some(button) = player_button(&event.logical_key) {
                 let input = if event.state == ElementState::Pressed {
                     InputEvent::press(button)

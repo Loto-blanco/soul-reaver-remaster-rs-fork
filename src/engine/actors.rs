@@ -22,6 +22,7 @@ use std::sync::Arc;
 use crate::engine::class::RenderClass;
 use crate::engine::frame::{FrameState, PlayerClip};
 use crate::engine::live::{LiveArena, LiveId};
+use crate::engine::switches::Switch;
 use crate::engine::monster::MonsterBrain;
 use crate::engine::monster_fight::Shown;
 use crate::engine::scene::{ActorPose, SceneAssets};
@@ -895,6 +896,8 @@ pub struct ActorAnimation {
     records: Vec<Option<([usize; 3], MonsterAnim)>>,
     /// The clip this monster's state plays, which overrides everything else.
     acting: Option<Shown>,
+    /// The clip and the time a door or switch is at.
+    held: Option<(usize, u64)>,
     /// Where this monster faces (`0` along the model's `-y`).
     facing: Option<f32>,
 }
@@ -934,6 +937,26 @@ impl ActorAnimation {
                 }
                 self.forced = None;
                 self.cutscene_held = false;
+            }
+        }
+    }
+
+    /// Play another object's clips with this body, as long as a state of the
+    /// player asks for it. A cutscene goes first.
+    fn lend(&mut self, animation: Option<Arc<SraAnimation>>) {
+        if self.cutscene_held {
+            return;
+        }
+        match animation {
+            Some(animation) if !Arc::ptr_eq(&self.animation, &animation) => {
+                let own = std::mem::replace(&mut self.animation, animation);
+                self.base_animation.get_or_insert(own);
+            }
+            Some(_) => {}
+            None => {
+                if let Some(own) = self.base_animation.take() {
+                    self.animation = own;
+                }
             }
         }
     }
@@ -1032,6 +1055,7 @@ impl ActorAnimation {
             forced: None,
             records: Vec::new(),
             acting: None,
+            held: None,
             facing: None,
             event_clock: None,
             fired: Vec::new(),
@@ -1117,6 +1141,9 @@ impl ActorAnimation {
     pub fn poses(&mut self, tick: u64, fps: u32, policy: PlaybackLoop) -> Option<Vec<SlotPose>> {
         if let Some(poses) = self.acting_pose(fps) {
             return Some(poses);
+        }
+        if let Some((clip, time)) = self.held {
+            return self.clip_poses(clip, time, PlaybackLoop::Once);
         }
         if let Some((state, start)) = self.forced {
             if state.torso {
@@ -1339,6 +1366,10 @@ pub struct ActorSources {
 }
 
 impl ActorSources {
+    pub fn directory(&self) -> &SraDirectory {
+        &self.directory
+    }
+
     pub fn read(sra_dir: &Path, labels_stores: &[PathBuf]) -> Result<Self, String> {
         let directory = SraDirectory::load(sra_dir)?;
         let store = labels_stores.iter().try_fold(LabelStore::default(), |store, path| {
@@ -1578,6 +1609,23 @@ impl ActorAnimations {
             }
         }
         matched
+    }
+
+    /// Pass the doors' and switches' clips on to the actors that draw them.
+    pub fn follow_switches(&mut self, switches: &BTreeMap<LiveId, Switch>) {
+        for actor in &mut self.resolved {
+            actor.held = switches.get(&actor.id).map(|switch| {
+                let (clip, time) = switch.shown();
+                (clip, time.max(0) as u64)
+            });
+        }
+    }
+
+    /// Let the player play another object's clips.
+    pub fn lend_player(&mut self, player: Option<LiveId>, animation: Option<Arc<SraAnimation>>) {
+        if let Some(actor) = self.resolved.iter_mut().find(|actor| Some(actor.id) == player) {
+            actor.lend(animation);
+        }
     }
 
     /// Pass the clip of the player's state on to the actor that draws him.

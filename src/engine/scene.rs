@@ -390,7 +390,7 @@ pub struct SceneAssets {
     background: [u8; 3],
     fog: Option<Fog>,
     /// Clip files already read, by path. One that does not decode is `None`.
-    clips: BTreeMap<PathBuf, Option<Arc<SraAnimation>>>,
+    clips: BTreeMap<(PathBuf, usize), Option<Arc<SraAnimation>>>,
 }
 
 impl SceneAssets {
@@ -494,7 +494,7 @@ impl SceneAssets {
             let bytes = std::fs::read(path).ok()?;
             SraAnimation::load_beside(path, bytes, slots).ok().map(Arc::new)
         };
-        self.clips.entry(path.to_path_buf()).or_insert_with(read).clone()
+        self.clips.entry((path.to_path_buf(), slots)).or_insert_with(read).clone()
     }
 
     /// Bone count of `name`'s archived model, when it resolves.

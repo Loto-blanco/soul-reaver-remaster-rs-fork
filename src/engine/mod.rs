@@ -32,6 +32,8 @@ pub mod cutscene_auto;
 /// Live area event monitors and armed-signal trigger runtime.
 #[allow(dead_code)]
 pub mod event_runtime;
+/// Doors and switches, and Raziel while he uses one.
+pub mod switches;
 #[allow(dead_code)]
 pub mod determinism;
 #[allow(dead_code)]

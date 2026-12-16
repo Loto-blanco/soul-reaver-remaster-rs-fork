@@ -24,7 +24,7 @@ game and its numbers are the same. Where something differs, the note says how.
 | Health, damage, dying | **like the original**, without coming back to life | [notes](docs/notes/player-health.md) |
 | Fighting with claws | **like the original** | combos standing and running, no held weapons ([notes](docs/notes/player-combat.md)) |
 | Monsters: see, hear, chase, attack, dodge, be stunned, die | **mostly** | no path around obstacles, projectiles, grabs or fleeing ([notes](docs/notes/monster-combat.md)) |
-| Doors, gates and switches | **stand-in** | `E` opens what is near. The original's own conditions and movement are not read yet |
+| Doors, gates and switches | **partial** | doors, gates, hatches, cranks, valves and levers work as in the original, with Raziel's gesture, the scripts' conditions and their camera ([notes](docs/notes/physical-objects.md)). Those that slide along a path and the pushed blocks do not yet |
 | Level editor, Original and Plus experiences | **works** | [Level editor](#level-editor) |
 | Event scripts and puzzles | **partial** | the scripts of every level run inside the simulation and react to places, buttons, signals, the realm and their own variables ([notes](docs/notes/event-runtime.md)). They hide, show and open parts of the level ([notes](docs/notes/terrain-groups.md)). Most of what they do to objects is not shown yet, so puzzles do not work |
 | Pushing blocks, climbing walls, swimming | **no** | |
@@ -476,6 +476,7 @@ realm and the deformation, with a table of which clip every character plays.
 - `tools/py/player_attacks.py`: Raziel's attack combos. It imports another script, so run it inside `tools/py` without `-I`.
 - `tools/py/character_animations.py`: which animation every character plays for every action. Run it inside `tools/py` without `-I`.
 - `tools/py/unit_reach.py`, `tools/py/roam_levels.py`: which levels can be reached, and a random walk through all of them. Run them inside `tools/py` without `-I`.
+- `tools/py/physical_objects.py`: the records that make an object a door, a switch or a block. Run it inside `tools/py` without `-I`.
 - `tools/py/doors_in_walls.py`: whether doors, turned as their records say, fit their walls. Run it inside `tools/py` without `-I`.
 - `tools/py/terrain_groups.py`: the groups of faces that scripts hide and open, per level, and which one closes each door. Run it inside `tools/py` without `-I`.
 - `tools/py/event_attributes.py`: what the event scripts of every level read and do, or one level's scripts as text. Run it inside `tools/py` without `-I`.
