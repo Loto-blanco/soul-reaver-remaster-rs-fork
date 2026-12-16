@@ -59,6 +59,9 @@ pub struct EventRuntime {
     pending: Vec<Vec<Option<Pending>>>,
     ticks: u64,
     game_values: HashMap<(u16, Vec<i16>), i32>,
+    /// Per-instance numeric attributes written by script actions and later
+    /// readable by conditions (`Instance.attr` other than position).
+    instance_values: HashMap<(u16, u16, Vec<i16>), i32>,
 }
 
 fn read_u32(data: &[u8], at: usize) -> Option<u32> {
@@ -132,7 +135,7 @@ impl EventRuntime {
             .iter()
             .map(|signal| vec![None; signal.slot_count()])
             .collect();
-        Some(Self { data, script, states, positions, pending, ticks: 0, game_values: HashMap::new() })
+        Some(Self { data, script, states, positions, pending, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new() })
     }
 
     /// Evaluate every positive-control monitor and return the signals newly
@@ -263,6 +266,10 @@ impl EventRuntime {
                     }
                     (Kind::Instance, 5, Id::Player) => Some(Val::Vec3(player_pos)),
                     (Kind::Instance, 5, Id::Desc(desc)) => self.instance_position(signal_index, desc).map(Val::Vec3),
+                    (Kind::Instance, attr, Id::Desc(desc)) => {
+                        let key = (desc, attr, inline.clone());
+                        self.instance_values.get(&key).map(|value| Val::Num(*value))
+                    }
                     (Kind::Event, 3, Id::Desc(desc)) => {
                         let index = usize::try_from(*inline.first()?).ok()?;
                         if index >= 5 {
@@ -401,6 +408,13 @@ impl EventRuntime {
                                 self.game_values.insert((attr, inline), value);
                             }
                         }
+                        Val::Attr { target, attr, inline } if matches!(*target, Val::Obj(Kind::Instance, Id::Desc(_))) => {
+                            if let Val::Obj(Kind::Instance, Id::Desc(desc)) = *target
+                                && let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos)
+                            {
+                                self.instance_values.insert((desc, attr, inline), value);
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -473,6 +487,7 @@ mod tests {
             pending: vec![vec![None; 1], vec![None; 1]],
             ticks: 0,
             game_values: HashMap::new(),
+            instance_values: HashMap::new(),
         }
     }
 
@@ -527,6 +542,28 @@ mod tests {
         assert_eq!(armed, vec![1]);
         assert_eq!(rt.states[1].current_stream, 1);
         assert_eq!(rt.states[1].vars[0], 9);
+    }
+
+    #[test]
+    fn instance_numeric_attributes_fail_closed_until_written() {
+        let mut rt = runtime();
+        let read = |attr| vec![
+            Step { word: 0, op: StepOp::PushObj { index: 1, kind: Kind::Instance } },
+            Step { word: 1, op: StepOp::Attr { target: Kind::Instance, attr, inline: Vec::new() } },
+            Step { word: 2, op: StepOp::PushConst(1) },
+            Step { word: 3, op: StepOp::Compare("==") },
+            Step { word: 4, op: StepOp::Apply },
+        ];
+        assert!(!rt.eval_condition(&read(0x24), 0, 0, [0; 3]));
+        let write = vec![
+            Step { word: 0, op: StepOp::PushObj { index: 1, kind: Kind::Instance } },
+            Step { word: 1, op: StepOp::Attr { target: Kind::Instance, attr: 0x24, inline: Vec::new() } },
+            Step { word: 2, op: StepOp::PushConst(1) },
+            Step { word: 3, op: StepOp::Assign },
+        ];
+        let mut armed = Vec::new();
+        assert_eq!(rt.exec_action(&write, 0, 0, 0, [0; 3], &mut armed), None);
+        assert!(rt.eval_condition(&read(0x24), 0, 0, [0; 3]));
     }
 
     #[test]
