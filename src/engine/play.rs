@@ -4165,6 +4165,7 @@ impl PlayApp {
                     self.script_puppet_ended = true;
                     actor.use_cutscene_animation(None);
                 }
+                self.actors.force_clip_by_name(&host, tick, None);
             }
         }
         loop {
@@ -4185,6 +4186,7 @@ impl PlayApp {
                 torso: false,
             };
             actor.force_clip(tick, Some(clip));
+            self.actors.force_clip_by_name(&host, tick, Some(clip));
             outln!("script-anim applied actor=raziel host={host} tick={tick} clip={}", cue.clip);
             self.script_anim_cursor += 1;
         }
