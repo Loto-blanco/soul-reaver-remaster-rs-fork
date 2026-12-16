@@ -1595,6 +1595,14 @@ impl SceneCamera {
         }
     }
 
+    /// The camera roll angle in degrees at `tick` (0 when not scripted).
+    fn roll(&self, tick: u64) -> f32 {
+        match self {
+            Self::Script(script) => script.roll(tick),
+            Self::Shots(_) | Self::Chain(_) => 0.0,
+        }
+    }
+
     /// The point the camera looks at. A shot keeps its authored direction for
     /// the whole window, including a still one; the script camera reads its
     /// look spline; the chain looks at its next sample and freezes the eye
@@ -2901,6 +2909,7 @@ fn open_window(
         cutscene,
         script_anim,
         script_anim_cursor: 0,
+        script_place_cursor: 0,
         cutscene_animation,
         script_puppet_started: false,
         script_puppet_ended: false,
@@ -3028,6 +3037,12 @@ pub const PLAYER_ORBIT_PITCH_LIMIT: f32 = 1.2;
 /// the target. This is presentation only: it never reads or writes simulation
 /// state, so determinism is unaffected.
 fn third_person_mvp(eye: [f32; 3], target: [f32; 3], aspect: f32) -> [[f32; 4]; 4] {
+    third_person_mvp_roll(eye, target, aspect, 0.0)
+}
+
+/// The same view builder banked by `roll_degrees` around the view direction
+/// (the script camera's roll actions, attrs 0x68/0x69).
+fn third_person_mvp_roll(eye: [f32; 3], target: [f32; 3], aspect: f32, roll_degrees: f32) -> [[f32; 4]; 4] {
     let dir = [
         target[0] - eye[0],
         target[1] - eye[1],
@@ -3051,6 +3066,15 @@ fn third_person_mvp(eye: [f32; 3], target: [f32; 3], aspect: f32) -> [[f32; 4]; 
         right[2] * forward[0] - right[0] * forward[2],
         right[0] * forward[1] - right[1] * forward[0],
     ];
+    let (right, up) = if roll_degrees == 0.0 {
+        (right, up)
+    } else {
+        let (sin, cos) = roll_degrees.to_radians().sin_cos();
+        (
+            [0, 1, 2].map(|axis| right[axis] * cos + up[axis] * sin),
+            [0, 1, 2].map(|axis| up[axis] * cos - right[axis] * sin),
+        )
+    };
     render::view_proj(eye, (right, up), forward, 0.02, 100.0, aspect)
 }
 
@@ -3621,6 +3645,8 @@ struct PlayApp {
     script_anim: Option<ScriptAnim>,
     /// The next cue of `script_anim` still to apply.
     script_anim_cursor: usize,
+    /// The next player placement cue (`P 0x4C/0x4D`) still to apply.
+    script_place_cursor: usize,
     /// The host animation set loaded on the player's skeleton for a cutscene.
     cutscene_animation: Option<std::sync::Arc<crate::sra::SraAnimation>>,
     /// Whether the PuppetShow base clip started / ended.
@@ -3812,6 +3838,21 @@ impl PlayApp {
             let Some(anim) = self.script_anim.as_ref() else { return; };
             (anim.host.clone(), anim.puppet)
         };
+        if let Some(anim) = self.script_anim.as_ref() {
+            while let Some(cue) = anim.place.get(self.script_place_cursor).copied() {
+                if cue.tick > tick {
+                    break;
+                }
+                self.script_place_cursor += 1;
+                if let Some(position) = cue.position {
+                    let position = [0, 1, 2].map(|axis| i32::from(position[axis]));
+                    self.frame.place_player(position);
+                }
+                if let Some(yaw) = cue.yaw {
+                    self.frame.face_player(f32::from(yaw));
+                }
+            }
+        }
         if let Some(puppet) = puppet {
             if !self.script_puppet_started && tick >= puppet.start_tick {
                 if let Some(actor) = self.actors.actor_mut(player) {
@@ -3900,37 +3941,6 @@ impl PlayApp {
                 events: Vec::new(),
                 position: None,
             });
-        }
-        if let Some(anim) = &self.script_anim
-            && !anim.place.is_empty()
-            && let Some(puppet) = anim.puppet
-        {
-            let tick = self.frame.ticks();
-            if tick >= puppet.start_tick
-                && puppet.end_tick.is_none_or(|end| tick < end)
-                && let Some(id) = player
-            {
-                let (mut position, mut yaw) = (None, None);
-                for cue in &anim.place {
-                    if cue.tick > tick { break; }
-                    if let Some(value) = cue.position { position = Some(value); }
-                    if let Some(value) = cue.yaw { yaw = Some(value); }
-                }
-                let position = position.map(|position| [0, 1, 2].map(|axis| i32::from(position[axis])));
-                let yaw_binary = yaw.map(|yaw| player_model_yaw(Some(f32::from(yaw))));
-                if let Some(pose) = poses.iter_mut().find(|pose| pose.actor == id) {
-                    if let Some(position) = position { pose.position = Some(position); }
-                    if let Some(yaw_binary) = yaw_binary { pose.yaw_binary = yaw_binary; }
-                } else if let Some(position) = position {
-                    poses.push(ActorPose {
-                        actor: id,
-                        yaw_binary: yaw_binary.unwrap_or_else(|| player_model_yaw(None)),
-                        animation: None,
-                        events: Vec::new(),
-                        position: Some(position),
-                    });
-                }
-            }
         }
         poses
     }
@@ -4035,24 +4045,32 @@ impl PlayApp {
 
     fn camera_view(&mut self, aspect: f32) -> CameraView {
         if let Some(cutscene) = &self.cutscene {
-            let tick = cutscene.camera_tick(self.frame.ticks());
-            // Before the script sets camera mode 5 the cutscene camera is not in
+            let real_tick = self.frame.ticks();
+            // The script camera runs on the real clock past the dialogue end
+            // and hands the view back to the player camera at its restore tick;
+            // the measured/chain cameras hold the dialogue-end tick.
+            let tick = if matches!(&cutscene.camera, SceneCamera::Script(_)) {
+                real_tick
+            } else {
+                cutscene.camera_tick(real_tick)
+            };
+            // Before mode 5 / after the restore the cutscene camera is not in
             // charge: keep the normal camera (the player camera below).
             if cutscene.camera.active(tick) {
                 let eye_world = cutscene.camera.eye(tick);
                 // A shot keeps its authored look direction for the whole window; the
                 // chain looks at its next sample and holds the eye once the scene has
                 // ended.
-                let target_world = cutscene
-                    .camera
-                    .target(tick, cutscene.ended(self.frame.ticks()));
+                let target_world = cutscene.camera.target(tick, cutscene.ended(real_tick));
+                let roll = cutscene.camera.roll(tick);
                 let transform = self.assets.transform();
                 self.sight = Sight::Free;
                 return CameraView {
-                    mvp: third_person_mvp(
+                    mvp: third_person_mvp_roll(
                         transform.apply(eye_world),
                         transform.apply(target_world),
                         aspect,
+                        roll,
                     ),
                 };
             }

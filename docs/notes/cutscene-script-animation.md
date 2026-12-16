@@ -50,11 +50,11 @@ The script's host is the animation **source**; the cues play on **Raziel**:
   clip; `P 0x4F` restores the player's own animation and the normal idle
   (clip 55).
 - `P 0x4C = desc.pos` / `P 0x4D = desc.rot` are **timed placement updates**:
-  each writes the marker's position or facing when its statement runs (the
-  `under1` intro moves Raziel between markers several times). They are applied
-  as render-only pose overrides during the PuppetShow window
-  (`ActorPose.position` / yaw, scene draw world); the simulation digest does
-  not change.
+  each writes the marker's position (or facing) to the **simulation** player
+  when its statement runs (`FrameState::place_player` / `face_player`). The
+  placement persists into gameplay and physics grounds the player, so the
+  render position and the player camera agree. Headless mode never applies
+  them, so the headless digest does not change.
 
 ## Applying cues
 - Headless prints `script-anim host=<host> tick=<tick> clip=<clip> mode=<once|loop> end_frame=<end_frame>`
@@ -87,10 +87,11 @@ The script's host is the animation **source**; the cues play on **Raziel**:
   2 = 151/150; 3 = 61/300; 12 = 49/150.
 
 ## Limits
-- The player is placed by a render-only override (simulation position and
-  digest unchanged); the section count/range machinery (`host+0x194`/+0x1B8)
-  is not ported; a nonzero script `start` (none in the cutscene scripts) is
-  not applied.
+- Placement updates go to the simulation in windowed play (the player camera
+  follows them from the restore tick and Raziel walks camera-relative after
+  the intro); the section count/range machinery (`host+0x194`/+0x1B8) is not
+  ported; a nonzero script `start` (none in the cutscene scripts) is not
+  applied.
 - Camera/voices are unchanged; `undhost` itself is no longer animated by the
   script; windowed diagnostics print `script-anim applied actor=raziel
   host=<h> tick=<t> clip=<c>` when a cue is forced (first MOVIE1 cue at tick
