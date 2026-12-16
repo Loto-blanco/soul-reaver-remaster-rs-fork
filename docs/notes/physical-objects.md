@@ -72,8 +72,8 @@ button: 110 tries.
 
 - Doors on the edge between two levels (those of `out3`, `cathy67`, `cathy69`,
   `htotun1` and `stone14`) can be used only from the level that has them.
-- Objects that move along a path (`srdoor`, `nodoora`, bridges) and those of class
-  3 are not read. They keep the stand-in of `interactions.md`.
+- Objects of class 3 are not read. Those that move along a path are in
+  `object-paths.md`.
 - Pushed blocks (class 0) are not read.
 - The fixed camera stands at the place of its object and does not travel along its
   path, and it cuts where the original glides.

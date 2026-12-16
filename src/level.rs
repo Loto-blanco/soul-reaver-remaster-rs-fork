@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::bigfile;
+use crate::object_path::ObjectPath;
 
 pub const MAX_RECORDS: u32 = 1 << 20;
 pub const MAX_SEGMENTS: u16 = 1 << 10;
@@ -1478,6 +1479,15 @@ pub fn unit_world(
     let morph = room_morph(data)?;
     let doorways = crate::engine::doorway::doorways(data)?;
     Ok((unit.name, objects, triangles, morph, doorways))
+}
+
+/// The paths of the placed objects that move, by their place in the report. A
+/// camera's path is not one of them.
+pub fn object_paths(bytes: &[u8], report: &ObjectReport) -> BTreeMap<usize, Arc<ObjectPath>> {
+    const STANDS: u32 = 0x1_0100;
+    let data = parse_pcm_bytes(bytes).ok().and_then(|unit| bytes.get(unit.structure.data_base..)).unwrap_or_default();
+    let moving = report.objects.iter().enumerate().filter(|(_, object)| object.flags & STANDS == 0);
+    moving.filter_map(|(slot, object)| Some((slot, Arc::new(ObjectPath::parse(data, object.spline_offset)?)))).collect()
 }
 
 /// Everything a validity check needs from one unit's bytes.

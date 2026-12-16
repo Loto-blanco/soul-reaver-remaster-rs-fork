@@ -331,6 +331,61 @@ pub fn body_spheres(bytes: &[u8]) -> Vec<([i32; 3], i32)> {
     spheres(bytes).iter().filter(|sphere| sphere.id == BODY_SPHERE).filter_map(place).collect()
 }
 
+/// The flags at the start of an object's header.
+pub fn header_flags(bytes: &[u8]) -> u32 {
+    object_view(bytes).and_then(|(data, _)| read_u32(data, 0)).unwrap_or(0)
+}
+
+/// The triangles an object is solid with at rest: the faces of its bones' own
+/// shapes and the sides of their boxes (`docs/notes/object-paths.md`).
+pub fn solid_triangles(bytes: &[u8]) -> Vec<[[i32; 3]; 3]> {
+    let (Some((data, _)), Ok(model)) = (object_view(bytes), parse_object(bytes)) else { return Vec::new() };
+    if header_flags(bytes) & SOLID == 0 || model.class_flags & PORTAL != 0 {
+        return Vec::new();
+    }
+    let word = |at: usize| read_u32(data, at).map(|word| word as usize);
+    let half = |at: usize| data.get(at..at + 2).map(|half| i32::from(i16::from_le_bytes([half[0], half[1]])));
+    let points: Vec<[i32; 3]> = rest_positions(&model).iter().map(|point| point.map(|axis| axis.round() as i32)).collect();
+    let mut found = Vec::new();
+    let table = word(0x0C).and_then(word).and_then(|model| word(model + 0x1C));
+    for bone in 0..model.bones.len().min(MAX_SPHERE_BONES) {
+        let shapes = table.and_then(|table| word(table + bone * BONE_STRIDE + 0x14)).filter(|&shapes| shapes != 0);
+        let (Some(shapes), Some(origin)) = (shapes, bone_rest_position(&model, bone)) else { continue };
+        let list = |at: usize, size: usize| {
+            let (count, start) = (word(shapes + at).unwrap_or(0), word(shapes + at + 4).unwrap_or(0));
+            (0..count.min(MAX_BONE_SOLIDS)).map(move |index| start + index * size)
+        };
+        for at in list(0, SOLID_FACE) {
+            let corner = |slot: usize| points.get(half(at + 2 * slot)? as usize).copied();
+            if let (Some(a), Some(b), Some(c)) = (corner(0), corner(1), corner(2)) {
+                found.push([a, b, c]);
+            }
+        }
+        for at in list(16, SOLID_BOX) {
+            let side = |slot: usize| half(at + 4 + 2 * slot);
+            if let (Some(a), Some(b), Some(c), Some(d), Some(e), Some(f)) = (side(0), side(1), side(2), side(3), side(4), side(5)) {
+                found.extend(box_triangles([a, b, c], [d, e, f]).map(|face| face.map(|point| [0, 1, 2].map(|axis| point[axis] + origin[axis]))));
+            }
+        }
+    }
+    found
+}
+
+/// The header flags of an object that stops others, and the class flag of a
+/// warp gate, whose shape only tells who goes through.
+const SOLID: u32 = 0x50;
+const PORTAL: u32 = 0x0100_0000;
+const MAX_BONE_SOLIDS: usize = 256;
+const SOLID_FACE: usize = 12;
+const SOLID_BOX: usize = 28;
+
+/// The twelve triangles of a box, seen from outside.
+fn box_triangles(low: [i32; 3], high: [i32; 3]) -> [[[i32; 3]; 3]; 12] {
+    let corner = |bits: usize| std::array::from_fn(|axis| if bits >> axis & 1 == 0 { low[axis] } else { high[axis] });
+    [[0, 4, 6], [0, 6, 2], [1, 3, 7], [1, 7, 5], [0, 1, 5], [0, 5, 4], [2, 6, 7], [2, 7, 3], [0, 2, 3], [0, 3, 1], [4, 5, 7], [4, 7, 6]]
+        .map(|face| face.map(corner))
+}
+
 const BODY_SPHERE: u8 = 8;
 const MAX_SPHERE_BONES: usize = 256;
 const MAX_BONE_SPHERES: usize = 16;

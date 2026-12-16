@@ -85,6 +85,7 @@ mod monster_data;
 // Attacks, combat distances and clip travel (`docs/notes/monster-combat.md`).
 mod monster_moves;
 mod player_moves;
+mod object_path;
 mod switch_data;
 mod object;
 mod object_texture;

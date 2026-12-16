@@ -6,6 +6,7 @@
 //! duplicated here. The placed database is built once; the tick loop (T4+)
 //! queries it and never iterates it.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
@@ -15,6 +16,7 @@ use crate::engine::doorway::Doorway;
 use crate::engine::placed::{PlacedDb, PlacedObject};
 use crate::level::{self, GroupWorldRoom, LevelError, RoomMorph, RoomTriangles};
 use crate::level_edit::{self, Experience, UnitSource};
+use crate::object_path::ObjectPath;
 
 /// Loaded unit identity. `rooms` is 1 for a single unit and the number of
 /// family members for a `--group` load.
@@ -50,6 +52,8 @@ pub struct World {
     /// Every placed `campath` record, in placed order. The camera path flag
     /// selects one of them; the world never parses a spline by itself.
     pub campaths: Vec<level::CampathPlacement>,
+    /// The paths of the placed objects that move, by their slot in `placed`.
+    pub paths: BTreeMap<usize, Arc<ObjectPath>>,
 }
 
 /// Why a world could not be built.
@@ -96,7 +100,8 @@ impl World {
         let Some(source) = level_edit::resolve(dat, name, experience.as_deref()) else {
             return Err(WorldError::UnitNotFound { name: name.to_string() });
         };
-        let (unit_name, report, triangles, morph, doorways) = level::unit_world(&source.bytes(dat)?)?;
+        let bytes = source.bytes(dat)?;
+        let (unit_name, report, triangles, morph, doorways) = level::unit_world(&bytes)?;
         let mut world = Self::from_report(unit_name, source.entry, &report);
         (world.level.source, world.level.experience) = (source, experience);
         world.collision =
@@ -104,6 +109,7 @@ impl World {
         world.room = triangles;
         world.morph = morph;
         world.doorways = doorways;
+        world.paths = level::object_paths(&bytes, &report);
         Ok(world)
     }
 
@@ -130,6 +136,7 @@ impl World {
             morph: RoomMorph::default(),
             doorways: Vec::new(),
             campaths,
+            paths: BTreeMap::new(),
         }
     }
 
@@ -199,6 +206,7 @@ impl World {
             morph: RoomMorph::default(),
             doorways: Vec::new(),
             campaths,
+            paths: BTreeMap::new(),
         }
     }
 }

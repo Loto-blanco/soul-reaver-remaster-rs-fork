@@ -1,0 +1,72 @@
+# Objects that move along a path
+
+Lifts, bridges, sliding doors, swings, gears and dials move along a path that the
+level stores for each one. 355 placed objects have one. Scripts start, stop and
+send them.
+
+## Path
+
+`+0x38` of the placed record points at four offsets: position, rotation, scale and
+an extra channel. Each leads to 8 bytes: the offset of its keys, how many (`u16`),
+whether they are turns (`u8`) and how it repeats (`u8`). An object without one uses
+the `+0x2C` of its first model, but none of the placed ones does.
+
+| Key | Fields |
+|---|---|
+| Position, 32 bytes | frames to the next (`i16`), x, y, z (`i16`), the way it leaves and the way it arrives (3 `i32` each) |
+| Rotation, 10 bytes | frames to the next (`i16`), quaternion x, y, z, w (`i16`, 4096 = 1) |
+
+A frame is 1/30 s. Positions are in the level's own coordinates and replace the
+place of the record. Rotations come on top of the record's rotation.
+
+Placed record flags: `0x10000` is a camera path, `0x100` never moves.
+
+## At the end
+
+Repeat bits: 1 goes back and forth, 2 and 4 start again. Without 4 it also turns
+round at the end, so the next order to play brings it back.
+
+Object header flags, at `+0x00`:
+
+| Flag | Meaning |
+|---|---|
+| `0x01000800` | stands still until a script starts it |
+| `0x01001000` | stops at the end |
+| `0x10002000` | stops at the end for good |
+| `0x50` | its own shapes stop Raziel |
+
+## Scripts
+
+The path is attribute `0x0C` of an object.
+
+| Attribute | Reads | Does |
+|---|---|---|
+| `0x0D`, `0x29` | it is moving | start, or stop with 0 |
+| `0x0E` | it is not moving | the opposite |
+| `0x0F`, `0x28` | frame | be at that frame and stay |
+| `0x10` | how it repeats | 1 back and forth, others from the start again |
+| `0x11` | direction, 1 or -1 | backwards when less than 1 |
+| `0x16` | length | |
+| `0x1C` | | go to that frame |
+| `0x1F` a, b | | stay between two frames; -1, -1 ends that |
+| `0x22`, `0x23` | | after `0x1C`: go there over the end, forwards or backwards |
+
+## Solid objects
+
+A bone's shapes (`+0x14` of its record) are three lists of a count and an offset:
+faces (`+0x00`, 12 bytes: three vertex numbers first), spheres (`+0x08`) and boxes
+(`+0x10`, 28 bytes: lowest corner at `+4`, highest at `+10`). 62 of the moving
+objects have faces or boxes. Bridges have none: the script closes a terrain group
+under them (`terrain-groups.md`).
+
+Raziel is carried by what he stands on, and turns with it.
+
+Code: `src/object_path.rs` reads the path, `src/engine/movers.rs` moves along it.
+`tools/py/object_paths.py` lists them all.
+
+## Limits
+
+- Scale keys (11 objects) are not applied.
+- A moving object does not push Raziel or crush him. It only stops him.
+- Monsters are not stopped or carried.
+- What an object does after its end for other header flags is not read.

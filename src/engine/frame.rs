@@ -153,6 +153,7 @@ use crate::engine::events::{EngineEvent, EventQueue};
 use crate::engine::input::{InputButton, InputEvent, InputFrame, InputQueue};
 use crate::engine::event_runtime::{EventRuntime, UNIT_ENTERED};
 use crate::level::TerrainGroup;
+use crate::engine::movers::Mover;
 use crate::engine::switches::{Switch, Use};
 use crate::engine::interaction::{
     ActivateTarget, InteractOutcome, InteractTrigger, InteractionLayer,
@@ -385,6 +386,8 @@ pub struct DeferredSpawn {
     pub rotation: [i16; 3],
     /// What makes it a door or a switch, and where its record places it.
     pub switch: Option<Switch>,
+    /// The path it moves along.
+    pub mover: Option<Mover>,
     /// The actor profile the loaded model carried, if any. It is copied from
     /// `ModelAsset::actor` and initialised here, **after** the class was
     /// captured; the class never comes from this profile.
@@ -526,6 +529,11 @@ pub struct FrameState {
     switches: BTreeMap<LiveId, Switch>,
     player_use: Option<Use>,
     player_uses: u64,
+    /// The objects that move along a path, what they are solid with where they
+    /// are now, and the one Raziel stands on.
+    movers: BTreeMap<LiveId, Mover>,
+    solids: BTreeMap<LiveId, CollisionMesh>,
+    player_rides: Option<LiveId>,
     /// The unit's event scripts, and the signals they armed that nobody took yet.
     event_runtime: Option<EventRuntime>,
     armed_signals: Vec<usize>,
@@ -608,6 +616,9 @@ impl FrameState {
             player_rescues: 0,
             interaction: InteractionLayer::new(true),
             switches: BTreeMap::new(),
+            movers: BTreeMap::new(),
+            solids: BTreeMap::new(),
+            player_rides: None,
             player_use: None,
             player_uses: 0,
             event_runtime: None,
@@ -762,6 +773,9 @@ impl FrameState {
         std::mem::swap(&mut self.interaction, &mut next.interaction);
         self.interaction.trade_run(&mut next.interaction);
         std::mem::swap(&mut self.switches, &mut next.switches);
+        std::mem::swap(&mut self.movers, &mut next.movers);
+        std::mem::swap(&mut self.solids, &mut next.solids);
+        self.player_rides = None;
         std::mem::swap(&mut self.event_runtime, &mut next.event_runtime);
         std::mem::swap(&mut self.armed_signals, &mut next.armed_signals);
         if let Some(events) = &mut self.event_runtime {
@@ -882,7 +896,9 @@ impl FrameState {
         self.sense_turn = None;
         self.interaction.enter_unit();
         self.switches.clear();
-        self.player_use = None;
+        self.movers.clear();
+        self.solids.clear();
+        (self.player_use, self.player_rides) = (None, None);
         self.set_event_runtime(None);
         self.spawn_queue.clear();
         self.despawn_queue.clear();
@@ -1224,6 +1240,7 @@ impl FrameState {
             position,
             rotation: [0; 3],
             switch: None,
+            mover: None,
             actor,
             anchor: None,
             monster: None,
@@ -1264,6 +1281,7 @@ impl FrameState {
             position: position.map(i32::from),
             rotation: [0; 3],
             switch: None,
+            mover: None,
             actor,
             anchor: RealmAnchor::new(position, spectral_offset),
             monster,
@@ -1271,9 +1289,9 @@ impl FrameState {
     }
 
     /// How the record of the spawn queued last turns it, and what it is.
-    pub fn furnish_spawn(&mut self, rotation: [i16; 3], switch: Option<Switch>) {
+    pub fn furnish_spawn(&mut self, rotation: [i16; 3], switch: Option<Switch>, mover: Option<Mover>) {
         if let Some(spawn) = self.spawn_queue.last_mut() {
-            (spawn.rotation, spawn.switch) = (rotation, switch);
+            (spawn.rotation, spawn.switch, spawn.mover) = (rotation, switch, mover);
         }
     }
 
@@ -1724,9 +1742,60 @@ impl FrameState {
                     self.turn_object(id, turn);
                 }
             }
+            for (home, order) in events.take_path_orders() {
+                let mover = self.movers.iter_mut().find(|(_, mover)| mover.home == home);
+                if let Some((&id, mover)) = mover
+                    && mover.obey(order)
+                {
+                    self.follow_path(id);
+                }
+            }
             self.event_runtime = Some(events);
         }
         self.tick_switches();
+        self.tick_movers();
+    }
+
+    /// One tick of the objects that move along a path.
+    fn tick_movers(&mut self) {
+        let moved: Vec<LiveId> = self.movers.iter_mut().filter_map(|(&id, mover)| mover.tick(i64::from(TICK_TIME_MULT)).then_some(id)).collect();
+        for id in moved {
+            self.follow_path(id);
+        }
+    }
+
+    /// Put an object where its path has it, and Raziel with it when he stands
+    /// on it.
+    fn follow_path(&mut self, id: LiveId) {
+        let Some((at, rotation)) = self.movers.get(&id).map(Mover::place) else { return };
+        let Ok(object) = self.live.get_mut(id) else { return };
+        let (was_at, was_turned) = (object.position, object.rotation);
+        (object.position, object.rotation) = (at, rotation);
+        self.set_solid(id);
+        if self.player_rides != Some(id) {
+            return;
+        }
+        let turn = i64::from(rotation[2]) - i64::from(was_turned[2]);
+        if let Some(player) = self.player.and_then(|player| self.live.get_mut(player).ok()) {
+            let away = [0, 1, 2].map(|axis| player.position[axis] - was_at[axis]);
+            let away = perception::turned(away, turn).map(|axis| ((axis + 0x800) >> 12) as i32);
+            player.position = [at[0] + away[0], at[1] + away[1], player.position[UP] + at[UP] - was_at[UP]];
+        }
+        self.player_facing = self.player_facing.map(|facing| (facing + turn) & 0xfff);
+    }
+
+    /// What an object on a path is solid with, where it is now.
+    fn set_solid(&mut self, id: LiveId) {
+        if let (Some(mover), Ok(object)) = (self.movers.get(&id), self.live.get(id))
+            && !mover.shape.is_empty()
+        {
+            self.solids.insert(id, mover.solid(object.position, object.rotation));
+        }
+    }
+
+    /// The objects that move along a path.
+    pub fn movers(&self) -> &BTreeMap<LiveId, Mover> {
+        &self.movers
     }
 
     /// One tick of the doors and switches.
@@ -2082,6 +2151,13 @@ impl FrameState {
                 .unwrap_or(&self.world.collision);
             let before = self.live.get(player).map_or([0; 3], |object| object.position);
             let mut after = collision.sweep(before, delta, self.player_body);
+            for solid in self.solids.values() {
+                let free = after;
+                after = solid.sweep(before, [0, 1, 2].map(|axis| after[axis] - before[axis]), self.player_body);
+                if after != free {
+                    after = collision.sweep(before, [0, 1, 2].map(|axis| after[axis] - before[axis]), self.player_body);
+                }
+            }
             if self.body_in_the_way(before, after) {
                 after = before;
             }
@@ -2129,11 +2205,20 @@ impl FrameState {
             GroundProbe { up: self.player_sight_point[UP].max(MAX_STEP_UP_UNITS), down: PLAYER_PROBE_DOWN }
         };
         let velocity = self.player_vertical_velocity;
-        let step = if self.world.is_shaft() {
+        let mut step = if self.world.is_shaft() {
             CollisionMesh::free_step(position, velocity, acceleration)
         } else {
             self.world.collision.vertical_step_with(position, velocity, acceleration, probe, self.player_body.to)
         };
+        self.player_rides = None;
+        for (&id, solid) in &self.solids {
+            let on = solid.vertical_step_with(position, velocity, acceleration, probe, self.player_body.to);
+            if on.grounded && (!step.grounded || on.vertical > step.vertical) {
+                (step, self.player_rides) = (on, Some(id));
+            } else if !on.grounded && !step.grounded && on.vertical < step.vertical {
+                step = on;
+            }
+        }
         self.player_vertical_velocity = step.velocity;
         self.player_grounded = step.grounded;
         if step.grounded
@@ -2414,6 +2499,8 @@ impl FrameState {
                 self.anchors.remove(&id);
                 self.monsters.remove(&id);
                 self.switches.remove(&id);
+                self.movers.remove(&id);
+                self.solids.remove(&id);
                 if self.player == Some(id) {
                     self.player = None;
                 }
@@ -2444,6 +2531,10 @@ impl FrameState {
             let id = self.live.spawn(object);
             if let Some(switch) = spawn.switch {
                 self.switches.insert(id, switch);
+            }
+            if let Some(mover) = spawn.mover {
+                self.movers.insert(id, mover);
+                self.set_solid(id);
             }
             if let Some(anchor) = spawn.anchor {
                 self.anchors.insert(id, anchor);
@@ -2783,6 +2874,30 @@ mod tests {
             &[[0, 1, 2]],
         );
         assert_eq!(frame.world().collision, spectral);
+    }
+
+    #[test]
+    fn a_lift_stops_raziel_and_carries_him() {
+        use crate::engine::movers::{PathOrder, tests::mover};
+        // A plate at 7,8 that rises from 100 to 300 and turns a quarter.
+        let plate = [[[-300, -300, 0], [300, -300, 0], [300, 300, 0]], [[-300, -300, 0], [300, 300, 0], [-300, 300, 0]]];
+        let mut frame = FrameState::new(world_with_floor(-1000, 1100));
+        let player = frame.player().unwrap();
+        frame.live.get_mut(player).unwrap().position = [107, 8, 100];
+        frame.queue_spawn_with_class("lift", None, [7, 8, 100], None);
+        frame.furnish_spawn([0, 0, 512], None, Some(mover(0x0100_0000, 1, &plate)));
+        let run = |frame: &mut FrameState, ticks: u64| {
+            for _ in 0..ticks {
+                frame.frame(Duration::from_nanos(16_666_667)).unwrap();
+            }
+            frame.player_position().unwrap()
+        };
+        assert_eq!(run(&mut frame, 20), [107, 8, 100], "he stands on the plate, not on the floor");
+        let id = *frame.movers.keys().next().unwrap();
+        frame.movers.get_mut(&id).unwrap().obey(PathOrder::Play(true));
+        let carried = run(&mut frame, 40);
+        let off = [7, 108, 300].iter().zip(carried).map(|(goal, at)| (goal - at).abs()).max();
+        assert!(off <= Some(2), "up with it, and round with it: {carried:?}");
     }
 
     #[test]

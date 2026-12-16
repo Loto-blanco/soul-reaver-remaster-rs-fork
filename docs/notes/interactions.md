@@ -9,8 +9,8 @@ trigger live in `src/engine/interaction.rs`, the collision overlay in
 
 **Doors and switches that have a record of their own work as in the original now
 (`physical-objects.md`).** This note is about the stand-in that is left for the
-others, such as doors that slide along a path. For those the authored motion is
-**UNKNOWN**. What is
+others. Doors that slide move along a path (`object-paths.md`). For the rest the
+authored motion is **UNKNOWN**. What is
 implemented here is a synthetic, deterministic interaction layer: open means the
 object is hidden and, for a `Blocking` record, stops being a barrier; closed
 means the authored placement is drawn and, for `Blocking`, blocks. `Passive`
