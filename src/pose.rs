@@ -316,6 +316,19 @@ pub fn rotation_from_binary_angles(a: f32, b: f32, c: f32) -> Mat3 {
     mat3_mul(mat3_mul(rz, ry), rx)
 }
 
+/// Turn model points as a placed record says (`docs/notes/object-rotation-field.md`).
+pub fn turn_placed<'a>(points: impl Iterator<Item = &'a mut [f32; 3]>, rotation: [i16; 3]) {
+    if rotation == [0; 3] {
+        return;
+    }
+    let [a, b, c] = rotation.map(f32::from);
+    let turn = rotation_from_binary_angles(a, b, c);
+    for point in points {
+        let from = *point;
+        *point = std::array::from_fn(|row| (0..3).map(|column| turn[row][column] * from[column]).sum());
+    }
+}
+
 /// The binary yaw (`4096` units per turn) that faces a world XY direction.
 ///
 /// The world is **Z-up** (`docs/notes/up-axis.md`), so the horizontal plane is
@@ -1107,6 +1120,16 @@ mod tests {
         let turn = binary_angle_to_radians(4096.0);
         assert!((turn - std::f32::consts::TAU).abs() < 1e-5, "{turn}");
         assert!((binary_angle_to_radians(-4096.0) + std::f32::consts::TAU).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_placed_model_turns_about_its_own_origin() {
+        let mut points = [[100.0, 0.0, 7.0]];
+        turn_placed(points.iter_mut(), [0; 3]);
+        assert_eq!(points, [[100.0, 0.0, 7.0]]);
+        turn_placed(points.iter_mut(), [0, 0, 1024]);
+        let [x, y, z] = points[0];
+        assert!(x.abs() < 1e-3 && (y - 100.0).abs() < 1e-3 && z == 7.0, "{points:?}");
     }
 
     #[test]

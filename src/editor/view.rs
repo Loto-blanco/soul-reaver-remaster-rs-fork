@@ -464,12 +464,7 @@ pub(super) fn solid(object: &ObjectRecord, models: &mut ModelResolver) -> Option
 /// The model turned as the record says, or a box.
 fn shown(object: &ObjectRecord, model: Option<&SourceMesh>) -> Shown {
     let mut mesh = model.cloned().unwrap_or_else(marker);
-    let [a, b, c] = object.rotation.map(f32::from);
-    let turn = pose::rotation_from_binary_angles(a, b, c);
-    for position in &mut mesh.positions {
-        let point = *position;
-        *position = std::array::from_fn(|row| (0..3).map(|column| turn[row][column] * point[column]).sum());
-    }
+    pose::turn_placed(mesh.positions.iter_mut(), object.rotation);
     let edge = |pick: fn(f32, f32) -> f32, from: f32| -> [f32; 3] {
         std::array::from_fn(|axis| mesh.positions.iter().map(|position| position[axis]).fold(from, pick))
     };

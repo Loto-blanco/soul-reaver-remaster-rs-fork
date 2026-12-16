@@ -476,6 +476,7 @@ realm and the deformation, with a table of which clip every character plays.
 - `tools/py/player_attacks.py`: Raziel's attack combos. It imports another script, so run it inside `tools/py` without `-I`.
 - `tools/py/character_animations.py`: which animation every character plays for every action. Run it inside `tools/py` without `-I`.
 - `tools/py/unit_reach.py`, `tools/py/roam_levels.py`: which levels can be reached, and a random walk through all of them. Run them inside `tools/py` without `-I`.
+- `tools/py/doors_in_walls.py`: whether doors, turned as their records say, fit their walls. Run it inside `tools/py` without `-I`.
 - `tools/py/event_attributes.py`: what the event scripts of every level read and do, or one level's scripts as text. Run it inside `tools/py` without `-I`.
 - `tools/py/body_spheres.py`: collision spheres of every model and the monsters' health. Run it inside `tools/py` without `-I`.
 

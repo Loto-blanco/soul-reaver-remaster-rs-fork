@@ -379,6 +379,7 @@ mod tests {
             name: "monster_wallcr".to_string(),
             class: RenderClass::Monster,
             position: [0, 0, 0],
+            rotation: [0; 3],
             visible: true,
             slot: None,
             anim_index: 0,

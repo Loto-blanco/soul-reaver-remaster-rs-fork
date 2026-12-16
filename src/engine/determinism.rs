@@ -784,6 +784,7 @@ mod tests {
             name: name.to_string(),
             class: RenderClass::Unclassified,
             position: [0, 0, 0],
+            rotation: [0; 3],
             visible: true,
             slot: None,
             anim_index: 0,

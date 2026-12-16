@@ -1070,8 +1070,8 @@ fn append_markers(mesh: &mut RoomMesh, objects: &[ObjectRecord]) -> Result<(), L
 }
 
 /// Append one real model per placed object and a cube for every name that does
-/// not resolve. Model vertices are translated by the record's world position;
-/// the record's rotation is not applied yet, and it carries no scale.
+/// not resolve. Model vertices are turned by the record's rotation and
+/// moved to its position; it carries no scale.
 fn append_objects(
     mesh: &mut RoomMesh,
     objects: &[ObjectRecord],
@@ -1084,12 +1084,13 @@ fn append_objects(
     };
     let mut markers = Vec::new();
     for object in objects {
-        let Some((vertices, indices)) = models(&object.name) else {
+        let Some((mut vertices, indices)) = models(&object.name) else {
             markers.push(object.clone());
             continue;
         };
         let base = mesh.vertices.len() as u32;
         let offset = object.position.map(f32::from);
+        crate::pose::turn_placed(vertices.iter_mut(), object.rotation);
         mesh.vertices.extend(vertices.iter().map(|v| {
             [v[0] + offset[0], v[1] + offset[1], v[2] + offset[2]]
         }));
@@ -1125,12 +1126,13 @@ fn append_objects_textured(
 ) -> Result<(), LevelError> {
     let mut markers = Vec::new();
     for object in objects {
-        let Some(model) = models(&object.name) else {
+        let Some(mut model) = models(&object.name) else {
             markers.push(object.clone());
             continue;
         };
         let base = mesh.vertices.len() as u32;
         let offset = object.position.map(f32::from);
+        crate::pose::turn_placed(model.positions.iter_mut(), object.rotation);
         for index in 0..model.positions.len() {
             let position = model.positions[index];
             mesh.vertices.push([

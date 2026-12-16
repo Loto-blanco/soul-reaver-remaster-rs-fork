@@ -553,6 +553,8 @@ impl SceneAssets {
             let Some(mesh) = self.object_mesh(&name) else {
                 continue;
             };
+            let mut mesh = mesh;
+            crate::pose::turn_placed(mesh.positions.iter_mut(), record.rotation);
             let vertices: Vec<[i32; 3]> = mesh
                 .positions
                 .iter()
@@ -589,9 +591,8 @@ impl SceneAssets {
     ///
     /// Only the live object named by [`PlayerFacing::player`] is re-skinned with
     /// a root yaw (through the same [`crate::pose::skin_positions_hierarchical`]
-    /// path the hierarchy viewer uses). Every other object keeps the authored
-    /// rest mesh: the level's placed-object record carries **no rotation**
-    /// field, so applying one would invent data the level does not hold.
+    /// path the hierarchy viewer uses). Every other object is the rest mesh,
+    /// turned as its record places it.
     ///
     /// Passing `None`, an unresolved model or a non-player id is the rest mesh,
     /// so the same state always builds the same scene.
@@ -662,7 +663,7 @@ impl SceneAssets {
             items.push(DrawItem { mesh, world: unit.shift, visible: true, class, part: Some(unit.part) });
         }
 
-        let mut handles: BTreeMap<String, MeshHandle> = BTreeMap::new();
+        let mut handles: BTreeMap<(String, [i16; 3]), MeshHandle> = BTreeMap::new();
         let here = (live, poses, [0; 3], None);
         let around = beside.iter().map(|unit| (unit.live, unit.poses, unit.shift, Some(unit.part)));
         for (live, poses, shift, part) in std::iter::once(here).chain(around) {
@@ -673,18 +674,28 @@ impl SceneAssets {
                 if part.is_some() && !object.visible {
                     continue;
                 }
-                let posed = posed_by_id.get(&id).and_then(|pose| {
+                // Raziel and the monsters are posed facing where they look.
+                let turns = matches!(object.class, RenderClass::Raziel | RenderClass::Monster);
+                let mut posed = posed_by_id.get(&id).and_then(|pose| {
                     self.posed_mesh(&object.name, pose.yaw_binary, pose.animation.as_deref())
                 });
                 let placed = posed_by_id.get(&id).and_then(|pose| pose.position).unwrap_or(object.position);
-                let known = if posed.is_none() { handles.get(&object.name).copied() } else { None };
+                if let Some(mesh) = posed.as_mut().filter(|_| !turns) {
+                    crate::pose::turn_placed(mesh.positions.iter_mut(), object.rotation);
+                }
+                let key = (object.name.clone(), object.rotation);
+                let known = if posed.is_none() { handles.get(&key).copied() } else { None };
                 let handle = known.unwrap_or_else(|| {
                     let handle = MeshHandle(meshes.len() as u32);
                     let data = match &posed {
                         Some(mesh) => remap_mesh(mesh, &mut material_pages, &mut page_indices),
                         None => {
-                            handles.insert(object.name.clone(), handle);
+                            handles.insert(key, handle);
                             self.object_mesh(&object.name)
+                                .map(|mut mesh| {
+                                    crate::pose::turn_placed(mesh.positions.iter_mut(), object.rotation);
+                                    mesh
+                                })
                                 .map(|mesh| remap_mesh(&mesh, &mut material_pages, &mut page_indices))
                                 .unwrap_or_default()
                         }
@@ -893,6 +904,7 @@ mod tests {
             name: name.to_string(),
             class: classify(name),
             position,
+            rotation: [0; 3],
             visible: true,
             slot: None,
             anim_index: 0,
@@ -1089,6 +1101,20 @@ mod tests {
             vec![1, 1, 1, 4],
             "the third page seen becomes global material 4"
         );
+    }
+
+    #[test]
+    fn objects_are_drawn_the_way_they_were_placed() {
+        let plank = SourceMesh { positions: vec![[100.0, 0.0, 0.0]], ..SourceMesh::default() };
+        let mut assets = SceneAssets::for_test(SourceMesh::default(), &[("plank", plank)]);
+        let mut live = LiveArena::new();
+        for facing in [0, 1024, 1024] {
+            live.spawn(LiveObject { rotation: [0, 0, facing], ..object("plank", [0; 3]) });
+        }
+        let camera = CameraView { mvp: [[0.0; 4]; 4] };
+        let scene = assets.build(&live, camera);
+        let meshes: Vec<_> = scene.items[1..].iter().map(|item| item.mesh).collect();
+        assert_eq!(meshes, [MeshHandle(1), MeshHandle(2), MeshHandle(2)], "same way, same mesh");
     }
 
     #[test]

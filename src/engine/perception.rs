@@ -258,6 +258,7 @@ pub(crate) mod tests {
                 class: crate::engine::class::RenderClass::Unclassified,
                 name: "ronin".to_string(),
                 position: [0; 3],
+                rotation: [0; 3],
                 visible: true,
                 slot: None,
                 anim_index: 0,

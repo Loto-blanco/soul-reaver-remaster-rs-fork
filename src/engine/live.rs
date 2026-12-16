@@ -43,6 +43,9 @@ pub struct LiveObject {
     pub name: String,
     pub class: RenderClass,
     pub position: [i32; 3],
+    /// How it was placed, about x, y and z, 4096 per turn. Raziel and the
+    /// monsters turn by themselves instead.
+    pub rotation: [i16; 3],
     pub visible: bool,
     pub slot: Option<usize>,
     pub anim_index: u16,
@@ -211,6 +214,7 @@ mod tests {
             name: name.to_string(),
             class: RenderClass::Unclassified,
             position: [0, 0, 0],
+            rotation: [0; 3],
             visible: true,
             slot: None,
             anim_index: 0,
