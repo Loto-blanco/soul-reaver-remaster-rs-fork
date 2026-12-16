@@ -64,6 +64,8 @@ pub struct EventRuntime {
     instance_values: HashMap<(u16, u16, Vec<i16>), i32>,
     /// Per-instance spline state written/read through `Spline.attr`.
     spline_values: HashMap<(u16, u16, Vec<i16>), i32>,
+    /// Per-descriptor Signal attribute state (e.g. attr 0x32 once written).
+    signal_values: HashMap<(u16, u16, Vec<i16>), i32>,
     camera_mode: i32,
     camera_saved: Vec<i32>,
     camera_smooth: i32,
@@ -143,7 +145,7 @@ impl EventRuntime {
             .iter()
             .map(|signal| vec![None; signal.slot_count()])
             .collect();
-        Some(Self { data, script, states, positions, pending, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), spline_values: HashMap::new(), camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, camera_tilt: 0, camera_roll: 0, camera_distance: 0 })
+        Some(Self { data, script, states, positions, pending, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), spline_values: HashMap::new(), signal_values: HashMap::new(), camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, camera_tilt: 0, camera_roll: 0, camera_distance: 0 })
     }
 
     /// Evaluate every positive-control monitor and return the signals newly
@@ -326,6 +328,10 @@ impl EventRuntime {
                         let key = (desc, if attr == 0x28 { 0x0F } else { attr }, inline.clone());
                         self.spline_values.get(&key).map(|value| Val::Num(*value))
                     }
+                    (Kind::Signal, attr, Id::Desc(desc)) => {
+                        let key = (desc, attr, inline.clone());
+                        self.signal_values.get(&key).map(|value| Val::Num(*value))
+                    }
                     _ => None,
                 }
             }
@@ -449,6 +455,11 @@ impl EventRuntime {
                     if let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos) {
                         let attr = if *attr == 0x28 { 0x0F } else { *attr };
                         self.spline_values.insert((*desc, attr, inline.clone()), value);
+                    }
+                }
+                Val::Obj(Kind::Signal, Id::Desc(desc)) => {
+                    if let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos) {
+                        self.signal_values.insert((*desc, *attr, inline.clone()), value);
                     }
                 }
                 Val::Obj(Kind::Camera, _) => {
@@ -603,6 +614,7 @@ mod tests {
             game_values: HashMap::new(),
             instance_values: HashMap::new(),
             spline_values: HashMap::new(),
+            signal_values: HashMap::new(),
             camera_mode: 0,
             camera_saved: Vec::new(),
             camera_smooth: 0,
@@ -753,6 +765,28 @@ mod tests {
             Step { word: 2, op: StepOp::Block },
         ];
         assert!(!rt.eval_condition(&condition, 0, 0, [0; 3]));
+    }
+
+    #[test]
+    fn signal_attributes_round_trip_after_assignment() {
+        let mut rt = runtime();
+        let read = vec![
+            Step { word: 0, op: StepOp::PushObj { index: 0, kind: Kind::Signal } },
+            Step { word: 1, op: StepOp::Attr { target: Kind::Signal, attr: 0x32, inline: Vec::new() } },
+            Step { word: 2, op: StepOp::PushConst(1) },
+            Step { word: 3, op: StepOp::Compare("==") },
+            Step { word: 4, op: StepOp::Apply },
+        ];
+        assert!(!rt.eval_condition(&read, 0, 0, [0; 3]));
+        let write = vec![
+            Step { word: 0, op: StepOp::PushObj { index: 0, kind: Kind::Signal } },
+            Step { word: 1, op: StepOp::Attr { target: Kind::Signal, attr: 0x32, inline: Vec::new() } },
+            Step { word: 2, op: StepOp::PushConst(1) },
+            Step { word: 3, op: StepOp::Assign },
+        ];
+        let mut armed = Vec::new();
+        assert_eq!(rt.exec_action(&write, 0, 0, 0, [0; 3], &mut armed), None);
+        assert!(rt.eval_condition(&read, 0, 0, [0; 3]));
     }
 
     #[test]
