@@ -2480,6 +2480,9 @@ fn run_headless(
         for cue in &anim.vmo {
             outln!("{}", cue.line());
         }
+        for cue in &anim.sounds {
+            outln!("{}", cue.line());
+        }
     }
     if let Some(mut tracker) = tracker {
         tracker.finish(report.ticks);
@@ -2919,6 +2922,7 @@ fn open_window(
         script_anim_cursor: 0,
         script_place_cursor: 0,
         script_vmo_cursor: 0,
+        script_sound_cursor: 0,
         cutscene_animation,
         script_puppet_started: false,
         script_puppet_ended: false,
@@ -3691,6 +3695,8 @@ struct PlayApp {
     script_place_cursor: usize,
     /// The next VMO enable/disable cue (`VmObject 0xD/0xE`) still to apply.
     script_vmo_cursor: usize,
+    /// The next Sound cue (`0x0D/0x0E/0x7F/0x80`) still to apply.
+    script_sound_cursor: usize,
     /// The host animation set loaded on the player's skeleton for a cutscene.
     cutscene_animation: Option<std::sync::Arc<crate::sra::SraAnimation>>,
     /// Whether the PuppetShow base clip started / ended.
@@ -3760,6 +3766,7 @@ impl PlayApp {
         self.script_anim_cursor = 0;
         self.script_place_cursor = 0;
         self.script_vmo_cursor = 0;
+        self.script_sound_cursor = 0;
         self.script_puppet_started = false;
         self.script_puppet_ended = false;
         self.runtime_media_end = None;
@@ -4107,6 +4114,19 @@ impl PlayApp {
                 outln!("script-vmo applied object={} tick={} enabled={}", cue.object, cue.tick, cue.enabled);
             }
             self.script_vmo_cursor += 1;
+        }
+        let due_sound = self.script_anim.as_ref().map_or(0, |anim| {
+            anim.sounds
+                .iter()
+                .skip(self.script_sound_cursor)
+                .take_while(|cue| cue.tick <= tick)
+                .count()
+        });
+        for _ in 0..due_sound {
+            if let Some(cue) = self.script_anim.as_ref().and_then(|anim| anim.sounds.get(self.script_sound_cursor)) {
+                outln!("script-sound applied {}", cue.line().trim_start_matches("script-sound "));
+            }
+            self.script_sound_cursor += 1;
         }
         if let Some(puppet) = puppet {
             if !self.script_puppet_started && tick >= puppet.start_tick {

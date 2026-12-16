@@ -54,6 +54,27 @@ impl VmObjectCue {
     }
 }
 
+/// One timed Sound action (`0x0D` start, `0x0E` stop, `0x7F` volume,
+/// `0x80` pitch) targeting a sound descriptor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SoundCue { pub tick: u64, pub sound: u16, pub attr: u16, pub value: i32 }
+
+impl SoundCue {
+    pub fn action(&self) -> &'static str {
+        match self.attr {
+            0x0D => "start",
+            0x0E => "stop",
+            0x7F => "volume",
+            0x80 => "pitch",
+            _ => "other",
+        }
+    }
+
+    pub fn line(&self) -> String {
+        format!("script-sound sound={} tick={} action={} value={}", self.sound, self.tick, self.action(), self.value)
+    }
+}
+
 /// The armed script's animate schedule, PuppetShow window and player placement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScriptAnim {
@@ -62,9 +83,10 @@ pub struct ScriptAnim {
     pub puppet: Option<PuppetShow>,
     pub place: Vec<PlaceCue>,
     pub vmo: Vec<VmObjectCue>,
+    pub sounds: Vec<SoundCue>,
 }
 
-struct Schedule { host_desc: Option<u16>, cues: Vec<AnimCue>, voices: Vec<i32>, puppet: Option<PuppetShow>, place_pos: Vec<(u64, u16)>, place_rot: Vec<(u64, u16)>, vmo: Vec<(u64, u16, u16)> }
+struct Schedule { host_desc: Option<u16>, cues: Vec<AnimCue>, voices: Vec<i32>, puppet: Option<PuppetShow>, place_pos: Vec<(u64, u16)>, place_rot: Vec<(u64, u16)>, vmo: Vec<(u64, u16, u16)>, sounds: Vec<(u64, u16, u16, i32)> }
 
 /// Walk the VM actions on the shared 60 Hz clock (`script_clock`): timers add
 /// `2 * n`, a voice reserves one tick and waits for a previous voice, and
@@ -76,6 +98,7 @@ fn schedule(actions: &[EventAction], blocking: impl FnMut(i32) -> Option<u64>) -
     let (mut puppet_start, mut puppet_end, mut puppet_blend) = (None, None, 0u8);
     let (mut place_pos, mut place_rot) = (Vec::new(), Vec::new());
     let mut vmo = Vec::new();
+    let mut sounds = Vec::new();
     for item in &scheduled {
         let action = item.action;
         match action.target.kind {
@@ -95,6 +118,15 @@ fn schedule(actions: &[EventAction], blocking: impl FnMut(i32) -> Option<u64>) -
                 },
                 _ => {}
             },
+            Kind::Sound if matches!(action.attr, 0x0D | 0x0E | 0x7F | 0x80) => {
+                if let ObjId::Desc(sound) = action.target.id {
+                    let value = match &action.value {
+                        Some(Value::Number(number)) => *number,
+                        _ => action.inline.first().map_or(0, |word| i32::from(*word)),
+                    };
+                    sounds.push((item.tick, sound, action.attr, value));
+                }
+            }
             Kind::VmObject => match (action.attr, action.target.id) {
                 (0x0D | 0x0E, ObjId::Desc(index)) => vmo.push((item.tick, index, action.attr)),
                 _ => {}
@@ -119,7 +151,7 @@ fn schedule(actions: &[EventAction], blocking: impl FnMut(i32) -> Option<u64>) -
         }
     }
     let puppet = puppet_start.map(|start_tick| PuppetShow { start_tick, end_tick: puppet_end, clip: 0, blend_frames: puppet_blend });
-    Some(Schedule { host_desc, cues, voices, puppet, place_pos, place_rot, vmo })
+    Some(Schedule { host_desc, cues, voices, puppet, place_pos, place_rot, vmo, sounds })
 }
 
 /// The name of a type-7 (VmObject) descriptor: entry `+8` holds a C string.
@@ -230,7 +262,12 @@ fn load_selected(root: &Path, world: &World, bigfile: &Path, token: &str, lang: 
             enabled: attr == 0x0E,
         })
         .collect();
-    Ok(Some(ScriptAnim { host, cues: schedule.cues, puppet: schedule.puppet, place, vmo }))
+    let sounds = schedule
+        .sounds
+        .iter()
+        .map(|&(tick, sound, attr, value)| SoundCue { tick, sound, attr, value })
+        .collect();
+    Ok(Some(ScriptAnim { host, cues: schedule.cues, puppet: schedule.puppet, place, vmo, sounds }))
 }
 
 #[cfg(test)]
@@ -266,6 +303,24 @@ mod tests {
         assert_eq!(vmo_object_name(&data, &signal, 0).as_deref(), Some("vmoface05"));
         let cue = VmObjectCue { tick: 1038, object: "vmoface05".to_string(), enabled: false };
         assert_eq!(cue.line(), "script-vmo object=vmoface05 tick=1038 enabled=false");
+    }
+
+    #[test]
+    fn sound_actions_become_timeline_cues() {
+        let sound = EventAction {
+            tick: 0,
+            target: ObjRef { kind: Kind::Sound, id: ObjId::Desc(2) },
+            attr: 0x0D,
+            inline: Vec::new(),
+            value: None,
+        };
+        let volume = EventAction { attr: 0x7F, value: Some(Value::Number(80)), ..sound.clone() };
+        let plan = schedule(&[sound, volume], |_| None).expect("schedule");
+        assert_eq!(plan.sounds, vec![(0, 2, 0x0D, 0), (0, 2, 0x7F, 80)]);
+        assert_eq!(
+            SoundCue { tick: 0, sound: 2, attr: 0x0D, value: 0 }.line(),
+            "script-sound sound=2 tick=0 action=start value=0"
+        );
     }
 
     #[test]

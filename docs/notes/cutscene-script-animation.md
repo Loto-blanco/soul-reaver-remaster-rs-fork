@@ -104,3 +104,6 @@ The script's host is the animation **source**; the cues play on **Raziel**:
   script; windowed diagnostics print `script-anim applied actor=raziel
   host=<h> tick=<t> clip=<c>` when a cue is forced (first MOVIE1 cue at tick
   380, about 6.3 s in).
+
+## Sound actions
+- Script `Kind::Sound` actions (`0x0D` start, `0x0E` stop, `0x7F` volume, `0x80` pitch) are scheduled as `SoundCue` entries with the target sound descriptor index and value. Headless prints `script-sound sound=<n> tick=<t> action=<start|stop|volume|pitch> value=<v>` per cue; windowed logs `script-sound applied ...` when due. No SFX mixer/playback yet.
