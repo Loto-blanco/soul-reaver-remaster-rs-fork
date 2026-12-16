@@ -51,16 +51,21 @@ or `--level-objects`, which prints `rot=x,y,z` for a rotated record.
   is a different structure.
 - **It never read the instance creation routine,** which settles the question.
 
-The door-to-wall test of that version found no alignment. It is not explained:
-a door's authored zero direction is UNKNOWN, so the test cannot refute the
-runtime copy.
+## The doors prove it
 
-## Not applied yet
+`tools/py/doors_in_walls.py` compares doors and switches with the walls around
+them: turned by the z angle, 60 of 67 are aligned with most of those walls. The
+free angles leave no doubt: `sudoor` of `huba3` (1669) and of `train12` (-745),
+`dblgate` of `cathy5` (-318) and `sudoor` of `cathy49` (113 and -108) are aligned
+with every wall near them, and with none when they are not turned.
 
-The engine decodes the rotation (`ObjectRecord::rotation`,
-`PlacedObject::rotation`) but still draws placed models with a translation only. Monsters are the
-exception: they are drawn with the facing of their AI, which starts as the
-placed one.
+## In the engine
+
+Every placed model is drawn turned, in the levels, in the units around, in the
+viewers and in the editor (`pose::turn_placed`). Closed doors block where they are
+drawn. Monsters start with the z angle as their facing and then turn by themselves,
+and so does Raziel: where he starts, and where a scene places him, he looks the way
+the record says.
 
 ## UNKNOWN
 

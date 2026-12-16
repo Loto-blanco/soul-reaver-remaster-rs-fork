@@ -1926,10 +1926,11 @@ pub(super) fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedC
     let mut player_sight_point = None;
     let mut player_body = None;
     let mut player_moves = None;
+    let mut player_facing = None;
     let mut counts = SeedCounts::default();
     type Resolved = (bool, Option<ActorProfile>, RenderClass, Option<MonsterAttributes>);
     let mut resolved: BTreeMap<String, Resolved> = BTreeMap::new();
-    let mut spawns: Vec<(String, RenderClass, [i16; 3], [i16; 3], Option<ActorProfile>, Option<MonsterSetup>)> =
+    let mut spawns: Vec<(String, RenderClass, [i16; 3], [i16; 3], [i16; 3], Option<ActorProfile>, Option<MonsterSetup>)> =
         Vec::new();
 
     let records = frame.world().placed.records_for_boot();
@@ -1969,6 +1970,7 @@ pub(super) fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedC
                 .asset()
                 .and_then(|asset| crate::object::bone_rest_position(&asset.model, PLAYER_SIGHT_BONE));
             player_moves = completion.asset().and_then(|asset| asset.moves.clone());
+            player_facing.get_or_insert(record.rotation[2]);
             continue;
         }
 
@@ -2005,6 +2007,7 @@ pub(super) fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedC
                 name.clone(),
                 class,
                 record.position,
+                record.rotation,
                 record.spectral_offset,
                 actor,
                 monster,
@@ -2012,8 +2015,9 @@ pub(super) fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedC
         }
     }
 
-    for (name, class, position, offset, actor, monster) in spawns {
+    for (name, class, position, rotation, offset, actor, monster) in spawns {
         frame.queue_spawn_monster(name, Some(class), position, offset, actor, monster);
+        frame.turn_spawn(rotation);
     }
     if let (Some(player), Some(profile)) = (player, player_profile) {
         let _ = frame.attach_actor(player, profile);
@@ -2026,6 +2030,9 @@ pub(super) fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedC
     }
     if let Some(moves) = player_moves {
         frame.set_player_moves(moves);
+    }
+    if let Some(facing) = player_facing {
+        frame.face_player(player_movement_yaw(facing));
     }
     frame.set_event_runtime(EventRuntime::load(frame.world(), bigfile));
     Ok(counts)
@@ -3027,6 +3034,11 @@ fn player_button(key: &Key) -> Option<InputButton> {
 /// his first step he looks along `+Y`, away from the camera.
 fn player_model_yaw(movement: Option<f32>) -> f32 {
     (movement.unwrap_or(1024.0) + 1024.0) % 4096.0
+}
+
+/// His movement angle when the model is placed with `facing`.
+fn player_movement_yaw(facing: i16) -> f32 {
+    (f32::from(facing) - 1024.0).rem_euclid(4096.0)
 }
 
 /// Third-person boom distance behind the player, in world units.
@@ -4145,7 +4157,7 @@ impl PlayApp {
                     self.frame.place_player(position);
                 }
                 if let Some(yaw) = cue.yaw {
-                    self.frame.face_player(f32::from(yaw));
+                    self.frame.face_player(player_movement_yaw(yaw));
                 }
             }
         }

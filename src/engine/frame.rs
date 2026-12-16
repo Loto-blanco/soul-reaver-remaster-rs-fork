@@ -376,6 +376,8 @@ pub struct DeferredSpawn {
     /// fallback: the instance-name prefix lookup is the only key available.
     pub class: Option<RenderClass>,
     pub position: [i32; 3],
+    /// How the record places it.
+    pub rotation: [i16; 3],
     /// The actor profile the loaded model carried, if any. It is copied from
     /// `ModelAsset::actor` and initialised here, **after** the class was
     /// captured; the class never comes from this profile.
@@ -632,6 +634,7 @@ impl FrameState {
             name: PLAYER_NAME.to_string(),
             class: RenderClass::Raziel,
             position,
+            rotation: [0; 3],
             visible: true,
             slot: None,
             anim_index: 0,
@@ -847,6 +850,7 @@ impl FrameState {
                     name: PLAYER_NAME.to_string(),
                     class: RenderClass::Raziel,
                     position: player_position,
+                    rotation: [0; 3],
                     visible: true,
                     slot: None,
                     anim_index: 0,
@@ -1177,6 +1181,7 @@ impl FrameState {
             name: name.into(),
             class,
             position,
+            rotation: [0; 3],
             actor,
             anchor: None,
             monster: None,
@@ -1215,10 +1220,18 @@ impl FrameState {
             name: name.into(),
             class,
             position: position.map(i32::from),
+            rotation: [0; 3],
             actor,
             anchor: RealmAnchor::new(position, spectral_offset),
             monster,
         });
+    }
+
+    /// How the record of the spawn queued last turns it.
+    pub fn turn_spawn(&mut self, rotation: [i16; 3]) {
+        if let Some(spawn) = self.spawn_queue.last_mut() {
+            spawn.rotation = rotation;
+        }
     }
 
     /// What Raziel's attacks do. Without them the attack button does nothing.
@@ -2280,6 +2293,7 @@ impl FrameState {
                     .unwrap_or_else(|| classify(&spawn.name)),
                 name: spawn.name,
                 position: spawn.position,
+                rotation: spawn.rotation,
                 visible: true,
                 slot: None,
                 anim_index: 0,

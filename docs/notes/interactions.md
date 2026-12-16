@@ -39,8 +39,8 @@ door was purely decorative geometry.
 `object::ModelResolver` resolves a placed name to its own archived container
 (`model`/`textured`/`mesh`), and the scene builder already draws it as its own
 `DrawItem` at `object.position` (`SceneAssets::build_with_poses`). This
-engine does not apply the record's rotation (`+0x18`,
-`object-rotation-field.md`) yet, so its world space is `model + position`. A
+engine turns it by the record's rotation (`+0x18`,
+`object-rotation-field.md`) and moves it to the position. A
 door can therefore be meshed on its own exactly like an actor model, and its
 world-space triangles can be added to or removed from a collision set.
 
