@@ -35,3 +35,4 @@ names are `vmounder04`, `vmounder03`, `vmounder02` (kind 1).
 
 - The consumer of this blob has not been located in the original; the per-kind stride/entries remain UNKNOWN. Do not guess positions from it yet.
 
+- Confirmed in original: the relocation walker iterates the header slot 0x02/0x03 array with stride 0x3c (its struct pointer is data_base - 8, so +0x10/+0x14 map to header bytes +0x08/+0x0C). Per VMO record it relocates pointers at +0x20 (type-indexed name list), +0x24 (companion blob), +0x2c, +0x34 and +0x38 (name); no 0x3c -> 0x58 copy exists, records stay 0x3c in the raw block.
