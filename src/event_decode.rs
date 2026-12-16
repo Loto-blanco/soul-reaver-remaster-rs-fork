@@ -13,7 +13,7 @@ impl Kind { pub fn as_str(self) -> &'static str { KIND_NAMES[self as usize] } }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StepOp {
     PushObj { index: u16, kind: Kind }, Attr { target: Kind, attr: u16, inline: Vec<i16> }, Assign, Compare(&'static str), Apply,
-    PushConst(i16), Math { operands: u8 }, DupEq(u16), PushGame, PushPlayer, PushList(u16), Block, Nop(u16), End,
+    PushConst(i16), Math { op: u8 }, DupEq(u16), PushGame, PushPlayer, PushList(u16), Block, Nop(u16), End,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Step { pub word: usize, pub op: StepOp }
@@ -138,8 +138,8 @@ pub fn decode(data: &[u8], signal: &EventSignal, record: &EventRecord) -> Result
             7 | 9 | 0xA => { steps.push(Step { word: pos, op: StepOp::End }); return Ok(steps); }
             0xC => { let value = take(&words, &mut at, pos, opcode, 1)?[0]; stack.push(Kind::Number); StepOp::PushConst(value) }
             0xE | 0xF | 0x10 | 0x13 | 0x14 | 0x15 | 0x16 | 0x18 => {
-                let operands = match opcode { 0xE => 2, 0xF => 3, 0x10 => 4, 0x13 => 6, 0x14 => 8, 0x15 => 7, 0x16 => 9, _ => 5 };
-                pop(&mut stack, operands as usize, pos, opcode)?; stack.push(Kind::Number); StepOp::Math { operands }
+                let op = match opcode { 0xE => 2, 0xF => 3, 0x10 => 4, 0x13 => 6, 0x14 => 8, 0x15 => 7, 0x16 => 9, _ => 5 };
+                pop(&mut stack, 2, pos, opcode)?; stack.push(Kind::Number); StepOp::Math { op }
             }
             0x11 => { pop(&mut stack, 2, pos, opcode)?; stack.push(Kind::Number); StepOp::DupEq(0x11) }
             0x12 => { stack.push(Kind::Number); StepOp::DupEq(0x12) }
@@ -159,7 +159,7 @@ fn format_step(step: &Step) -> String {
         StepOp::PushObj { index, kind } => format!("pushobj {index} {}", kind.as_str()),
         StepOp::Attr { target, attr, inline } => { let mut s = format!("attr {} 0x{attr:X}", target.as_str()); for value in inline { s.push_str(&format!(" {value}")); } s }
         StepOp::Assign => "assign".to_string(), StepOp::Compare(op) => format!("compare {op}"), StepOp::Apply => "apply".to_string(),
-        StepOp::PushConst(value) => format!("pushconst {value}"), StepOp::Math { operands } => format!("math {operands}"),
+        StepOp::PushConst(value) => format!("pushconst {value}"), StepOp::Math { op } => format!("math {op}"),
         StepOp::DupEq(opcode) => format!("dupeq {opcode}"), StepOp::PushGame => "pushgame".to_string(),
         StepOp::PushPlayer => "pushplayer".to_string(), StepOp::PushList(index) => format!("pushlist {index}"),
         StepOp::Block => "block".to_string(), StepOp::Nop(opcode) => format!("nop {opcode}"), StepOp::End => "end".to_string(),
@@ -221,13 +221,13 @@ mod tests {
     }
 
     #[test]
-    fn nops_math_operand_counts_and_empty_apply() {
+    fn nops_math_ops_and_empty_apply() {
         for op in [6u16, 8, 0xB, 0x19, 0x1A, 0x1B] {
             assert_eq!(run(&[], &[op as i16, 7]).expect("nop"), vec![Step { word: 0, op: StepOp::Nop(op) }, Step { word: 1, op: StepOp::End }]);
         }
-        for (op, operands) in [(0xE, 2u8), (0xF, 3), (0x10, 4), (0x13, 6), (0x14, 8), (0x15, 7), (0x16, 9), (0x18, 5)] {
-            let mut words = Vec::new(); for _ in 0..operands { words.push(0x0C); words.push(1); } words.push(op as i16); words.push(7);
-            let steps = run(&[], &words).expect("math"); assert_eq!(steps[steps.len() - 2].op, StepOp::Math { operands });
+        for (opcode, op) in [(0xE, 2u8), (0xF, 3), (0x10, 4), (0x13, 6), (0x14, 8), (0x15, 7), (0x16, 9), (0x18, 5)] {
+            let words = [0x0C, 1, 0x0C, 2, opcode as i16, 7];
+            let steps = run(&[], &words).expect("math"); assert_eq!(steps[steps.len() - 2].op, StepOp::Math { op });
         }
         assert_eq!(run(&[], &[5, 7]).expect("empty apply").first().map(|s| &s.op), Some(&StepOp::Apply));
     }

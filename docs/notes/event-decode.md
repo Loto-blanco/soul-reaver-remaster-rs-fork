@@ -11,7 +11,7 @@ Words are little-endian `i16`: opcode first, inline args after. The decoder keep
 | `4`, `0xD`, `0x17`, `0x20` | `compare ==`, `<`, `!=`, `&` | pop 2, push Number |
 | `5`, `6`, `8`, `0xB`, `0x19`, `0x1A`, `0x1B` | `apply`, `nop <op>` | apply pops top if any; nop has no args or effect |
 | `7`, `9`, `0xA` | `end` | stop |
-| `0xE`, `0xF`, `0x10`, `0x13`, `0x14`, `0x15`, `0x16`, `0x18` | `math <n>` | pop n = 2, 3, 4, 6, 8, 7, 9, 5; push Number |
+| `0xE`, `0xF`, `0x10`, `0x13`, `0x14`, `0x15`, `0x16`, `0x18` | `math <op>` | pop 2; push Number; op id = 2,3,4,6,8,7,9,5 (sub,mul,div,gt,ge,lt,le,mod) |
 | `0x11`, `0x12` | `dupeq <op>` | `0x11` pops 2 and pushes Number; `0x12` pushes Number |
 | `0x1C`, `0x1D`, `0x1F` | `pushgame`, `pushplayer`, `block` | push Game, Instance or no-op |
 ## Inline args (`cc`) and kind transforms

@@ -103,7 +103,28 @@ pub fn run(signal_id: i16, steps: &[Step]) -> Result<EventRun, EventVmError> {
             }
             StepOp::End => { ended = true; break; }
             StepOp::Nop(_) => {}
-            StepOp::Math { operands } => return Err(EventVmError::UnsupportedStep { word, opcode: format!("math {operands}") }),
+            StepOp::Math { op } => {
+                let b = stack.pop().ok_or(EventVmError::StackUnderflow { word })?;
+                let a = stack.pop().ok_or(EventVmError::StackUnderflow { word })?;
+                let (Value::Number(a), Value::Number(b)) = (a, b) else {
+                    return Err(EventVmError::UnsupportedStep { word, opcode: format!("math {op} on non-numbers") });
+                };
+                let value = match *op {
+                    1 => a.wrapping_add(b),
+                    2 => a.wrapping_sub(b),
+                    3 => a.wrapping_mul(b),
+                    4 => if b == 0 { 0 } else { a / b },
+                    5 => if b == 0 { 0 } else { a.rem_euclid(b) },
+                    6 => i32::from(a > b),
+                    7 => i32::from(a < b),
+                    8 => i32::from(a >= b),
+                    9 => i32::from(a <= b),
+                    10 | 11 => i32::from((a == b) == (*op == 10)),
+                    12 => i32::from(a & b != 0),
+                    _ => return Err(EventVmError::UnsupportedStep { word, opcode: format!("math {op}") }),
+                };
+                stack.push(Value::Number(value));
+            }
             StepOp::DupEq(opcode) => return Err(EventVmError::UnsupportedStep { word, opcode: format!("dupeq 0x{opcode:X}") }),
             StepOp::Block => return Err(EventVmError::UnsupportedStep { word, opcode: "block".to_string() }),
         }
@@ -253,7 +274,7 @@ mod tests {
         assert_eq!(not_numbers, EventVmError::CompareNeedsNumbers { word: 0 });
         let timer = run(0, &[game(), attr(Kind::Game, 0x31, &[-3]), s(StepOp::Apply)]).unwrap_err();
         assert_eq!(timer, EventVmError::BadTimer { word: 0 });
-        for op in [StepOp::Block, StepOp::Math { operands: 2 }, StepOp::DupEq(0x11)] {
+        for op in [StepOp::Block, StepOp::DupEq(0x11)] {
             assert!(matches!(run(0, &[s(op)]).unwrap_err(), EventVmError::UnsupportedStep { word: 0, .. }));
         }
         assert_eq!(EventVmError::StackUnderflow { word: 4 }.exit_code(), 1);
