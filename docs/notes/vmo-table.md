@@ -24,3 +24,4 @@ names are `vmounder04`, `vmounder03`, `vmounder02` (kind 1).
 - The dword 9 blob (`4 + 6 * count` fit was only partial) is per-kind and its
   entry size is still UNKNOWN; `vmo_active` (PlayApp) is keyed by the parsed
   names and awaits a renderer that consumes this table.
+- Hook: `PlayApp` reloads the unit's `VmoTable` on open/warp/door change, matches each applied `script-vmo` cue name and logs `script-vmo entry object=<name> kind=<k> parameter=<p> blob=0x<off>`; `active_vmo_entries()` returns table entries with `vmo_active` state for the renderer. Geometry placement from the dword 9 blob is still unknown, so nothing is drawn yet.
