@@ -8,6 +8,7 @@
 //! to the caller, which starts its cutscene (if its script has a mode-5
 //! camera). See `docs/notes/event-runtime.md`.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use crate::engine::frame::FrameState;
@@ -57,6 +58,7 @@ pub struct EventRuntime {
     positions: Vec<(u32, [i32; 3])>,
     pending: Vec<Vec<Option<Pending>>>,
     ticks: u64,
+    game_values: HashMap<(u16, Vec<i16>), i32>,
 }
 
 fn read_u32(data: &[u8], at: usize) -> Option<u32> {
@@ -130,7 +132,7 @@ impl EventRuntime {
             .iter()
             .map(|signal| vec![None; signal.slot_count()])
             .collect();
-        Some(Self { data, script, states, positions, pending, ticks: 0 })
+        Some(Self { data, script, states, positions, pending, ticks: 0, game_values: HashMap::new() })
     }
 
     /// Evaluate every positive-control monitor and return the signals newly
@@ -255,6 +257,10 @@ impl EventRuntime {
                 let Val::Obj(kind, id) = base else { return None; };
                 match (kind, *attr, id) {
                     (Kind::Game, 0x1B, _) => Some(Val::Num(word)),
+                    (Kind::Game, attr, _) if attr != 0x42 => {
+                        let key = (attr, inline.clone());
+                        Some(Val::Num(self.game_values.get(&key).copied().unwrap_or(0)))
+                    }
                     (Kind::Instance, 5, Id::Player) => Some(Val::Vec3(player_pos)),
                     (Kind::Instance, 5, Id::Desc(desc)) => self.instance_position(signal_index, desc).map(Val::Vec3),
                     (Kind::Event, 3, Id::Desc(desc)) => {
@@ -379,15 +385,23 @@ impl EventRuntime {
                 }
                 StepOp::Assign => {
                     let (Some(value), Some(target)) = (stack.pop(), stack.pop()) else { break; };
-                    if let Val::Attr { target, attr: 3, inline } = target
-                        && let Val::Obj(Kind::Event, Id::Desc(desc)) = *target
-                        && let Some(index) = inline.first().and_then(|index| usize::try_from(*index).ok())
-                        && index < 5
-                        && let Some(value) = self.resolve(&value, signal_index, word, player_pos)
-                        && let Some(Val::Num(value)) = (match value { Val::Num(n) => Some(Val::Num(n)), _ => None })
-                        && let Some(target_signal) = self.event_target(signal_index, desc)
-                    {
-                        self.states[target_signal].vars[index] = value as i16;
+                    match target {
+                        Val::Attr { target, attr: 3, inline } if matches!(*target, Val::Obj(Kind::Event, Id::Desc(_))) => {
+                            if let Val::Obj(Kind::Event, Id::Desc(desc)) = *target
+                                && let Some(index) = inline.first().and_then(|index| usize::try_from(*index).ok())
+                                && index < 5
+                                && let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos)
+                                && let Some(target_signal) = self.event_target(signal_index, desc)
+                            {
+                                self.states[target_signal].vars[index] = value as i16;
+                            }
+                        }
+                        Val::Attr { target, attr, inline } if matches!(*target, Val::Obj(Kind::Game, Id::Game)) => {
+                            if let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos) {
+                                self.game_values.insert((attr, inline), value);
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 StepOp::Math { op } => {
@@ -458,6 +472,7 @@ mod tests {
             positions: Vec::new(),
             pending: vec![vec![None; 1], vec![None; 1]],
             ticks: 0,
+            game_values: HashMap::new(),
         }
     }
 
@@ -512,6 +527,27 @@ mod tests {
         assert_eq!(armed, vec![1]);
         assert_eq!(rt.states[1].current_stream, 1);
         assert_eq!(rt.states[1].vars[0], 9);
+    }
+
+    #[test]
+    fn game_flags_round_trip_through_assignments_and_conditions() {
+        let mut rt = runtime();
+        let action = vec![
+            Step { word: 0, op: StepOp::PushGame },
+            Step { word: 1, op: StepOp::Attr { target: Kind::Game, attr: 0xA8, inline: Vec::new() } },
+            Step { word: 2, op: StepOp::PushConst(7) },
+            Step { word: 3, op: StepOp::Assign },
+        ];
+        let mut armed = Vec::new();
+        assert_eq!(rt.exec_action(&action, 0, 0, 0, [0; 3], &mut armed), None);
+        let condition = vec![
+            Step { word: 0, op: StepOp::PushGame },
+            Step { word: 1, op: StepOp::Attr { target: Kind::Game, attr: 0xA8, inline: Vec::new() } },
+            Step { word: 2, op: StepOp::PushConst(7) },
+            Step { word: 3, op: StepOp::Compare("==") },
+            Step { word: 4, op: StepOp::Apply },
+        ];
+        assert!(rt.eval_condition(&condition, 0, 0, [0; 3]));
     }
 
     #[test]
