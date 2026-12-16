@@ -29,9 +29,15 @@ camera mode 5 (`docs/notes/event-binding.md`). Headless mode prints one
   marker, so the closing gameplay is camera-relative.
 - Positions stay in raw level coordinates.
 - Camera roll (`0x68`/`0x69`) is applied to the view up vector in degrees:
-  `0x68` sets it directly; `0x69` assigns the value angle too and its inline
-  argument is not modelled yet. `under1` rolls: 20 then 0 at tick 450 (so 0),
-  90 at 1772, 0 at 2044, 335 at 2214, 7 at 2274 and 0 from 4774 on.
+  `0x68` snaps directly; `0x69` slews from the current angle to its value over
+  the inline duration in ticks (the original `_CAMERA_Adjust_roll` slew, 1
+  tick per 60 Hz frame). `under1` sets 20 at 450 then slews to 0 over 100
+  ticks, slews 0->90 over 143 ticks at 1772, snaps 0 at 2044, 335 at 2214, 7 at
+  2274 and 0 at 4774.
+- Camera tilt (`0x09` direct, `0x46` negated mod 360) is read by the follow
+  camera, not by the mode-5 eye/look splines (the original's mode-5 math does
+  not read it). The windowed player camera after the restore applies the
+  recorded tilt (`under1` sets 75 at the restore tick 5954).
 
 ## Descriptor resolution
 A focus is a type-1 object descriptor: entry `+8` gives the instance id, which
@@ -73,11 +79,10 @@ back to the gameplay camera.
 Windowed playtest: add `--textures <TEXTURES.BIG>`, drop `--headless --ticks`.
 
 ## Limits
-- Only mode 5 is implemented; smooth (`0x43`, 0 in the cutscene scripts) and
-  camera tilt (`0x09`, 75 at the `under1` restore) are ignored. The look-focus
-  filter period adaptation and `cam+0x408` multiplier are not modelled; the
-  period clamp never binds on the 1/8 per-tick motion, so the simple 1/8
-  filter matches the moving look. `0x69`'s inline parameter is unmodelled.
+- Only mode 5 is implemented; smooth (`0x43`, 0 in the cutscene scripts) is
+  ignored. The look-focus filter period adaptation and `cam+0x408` multiplier
+  are not modelled; the period clamp never binds on the 1/8 per-tick motion,
+  so the simple 1/8 filter matches the moving look.
 - The script camera is active only from its `mode 5` tick; voices and animate
   cues use the same script clock (`cutscene-script-voice.md`,
   `cutscene-script-animation.md`).

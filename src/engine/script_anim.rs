@@ -43,11 +43,28 @@ pub struct PuppetShow { pub start_tick: u64, pub end_tick: Option<u64>, pub clip
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlaceCue { pub tick: u64, pub position: Option<[i16; 3]>, pub yaw: Option<i16> }
 
+/// One timed VMO enable/disable action (`VmObject 0xE` sets bit 2, `0x0D`
+/// clears it in the original; the target is a type-7 descriptor name).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VmObjectCue { pub tick: u64, pub object: String, pub enabled: bool }
+
+impl VmObjectCue {
+    pub fn line(&self) -> String {
+        format!("script-vmo object={} tick={} enabled={}", self.object, self.tick, self.enabled)
+    }
+}
+
 /// The armed script's animate schedule, PuppetShow window and player placement.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ScriptAnim { pub host: String, pub cues: Vec<AnimCue>, pub puppet: Option<PuppetShow>, pub place: Vec<PlaceCue> }
+pub struct ScriptAnim {
+    pub host: String,
+    pub cues: Vec<AnimCue>,
+    pub puppet: Option<PuppetShow>,
+    pub place: Vec<PlaceCue>,
+    pub vmo: Vec<VmObjectCue>,
+}
 
-struct Schedule { host_desc: Option<u16>, cues: Vec<AnimCue>, voices: Vec<i32>, puppet: Option<PuppetShow>, place_pos: Vec<(u64, u16)>, place_rot: Vec<(u64, u16)> }
+struct Schedule { host_desc: Option<u16>, cues: Vec<AnimCue>, voices: Vec<i32>, puppet: Option<PuppetShow>, place_pos: Vec<(u64, u16)>, place_rot: Vec<(u64, u16)>, vmo: Vec<(u64, u16, u16)> }
 
 /// Walk the VM actions on the shared 60 Hz clock (`script_clock`): timers add
 /// `2 * n`, a voice reserves one tick and waits for a previous voice, and
@@ -58,6 +75,7 @@ fn schedule(actions: &[EventAction], blocking: impl FnMut(i32) -> Option<u64>) -
     let (mut cues, mut voices) = (Vec::new(), Vec::new());
     let (mut puppet_start, mut puppet_end, mut puppet_blend) = (None, None, 0u8);
     let (mut place_pos, mut place_rot) = (Vec::new(), Vec::new());
+    let mut vmo = Vec::new();
     for item in &scheduled {
         let action = item.action;
         match action.target.kind {
@@ -75,6 +93,10 @@ fn schedule(actions: &[EventAction], blocking: impl FnMut(i32) -> Option<u64>) -
                     let mode = if action.attr == 0x2A { AnimMode::Loop } else { AnimMode::Once };
                     cues.push(AnimCue { tick: item.tick, clip, mode, end_frame });
                 },
+                _ => {}
+            },
+            Kind::VmObject => match (action.attr, action.target.id) {
+                (0x0D | 0x0E, ObjId::Desc(index)) => vmo.push((item.tick, index, action.attr)),
                 _ => {}
             },
             // Player instance actions: PuppetShow and marker placement.
@@ -97,7 +119,28 @@ fn schedule(actions: &[EventAction], blocking: impl FnMut(i32) -> Option<u64>) -
         }
     }
     let puppet = puppet_start.map(|start_tick| PuppetShow { start_tick, end_tick: puppet_end, clip: 0, blend_frames: puppet_blend });
-    Some(Schedule { host_desc, cues, voices, puppet, place_pos, place_rot })
+    Some(Schedule { host_desc, cues, voices, puppet, place_pos, place_rot, vmo })
+}
+
+/// The name of a type-7 (VmObject) descriptor: entry `+8` holds a C string.
+fn vmo_object_name(data: &[u8], signal: &EventSignal, desc: u16) -> Option<String> {
+    let table = signal.descriptor_table as usize;
+    if table == 0 {
+        return None;
+    }
+    let at = table.checked_add(usize::from(desc).checked_mul(4)?)?;
+    let raw = data.get(at..at.checked_add(4)?)?;
+    let entry = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as usize;
+    if entry == 0 {
+        return None;
+    }
+    let kind = data.get(entry..entry.checked_add(2)?)?;
+    if i16::from_le_bytes([kind[0], kind[1]]) != 7 {
+        return None;
+    }
+    let name = data.get(entry.checked_add(8)?..)?;
+    let end = name.iter().position(|&byte| byte == 0).unwrap_or(name.len()).min(32);
+    Some(String::from_utf8_lossy(&name[..end]).into_owned())
 }
 
 /// The placed name of the descriptor's instance id, when one matches.
@@ -165,7 +208,16 @@ pub fn load(root: &Path, world: &World, bigfile: &Path, token: &str, lang: &str)
         }
     }
     place.sort_by_key(|cue| cue.tick);
-    Ok(Some(ScriptAnim { host, cues: schedule.cues, puppet: schedule.puppet, place }))
+    let vmo = schedule
+        .vmo
+        .iter()
+        .map(|&(tick, desc, attr)| VmObjectCue {
+            tick,
+            object: vmo_object_name(data, signal, desc).unwrap_or_else(|| format!("desc{desc}")),
+            enabled: attr == 0x0E,
+        })
+        .collect();
+    Ok(Some(ScriptAnim { host, cues: schedule.cues, puppet: schedule.puppet, place, vmo }))
 }
 
 #[cfg(test)]
@@ -176,6 +228,31 @@ mod tests {
 
     fn action(kind: Kind, attr: u16, inline: &[i16], value: Option<Value>) -> EventAction {
         EventAction { tick: 0, target: ObjRef { kind, id: ObjId::None }, attr, inline: inline.to_vec(), value }
+    }
+
+    #[test]
+    fn vm_object_actions_resolve_type_seven_names_and_states() {
+        let action = |attr| EventAction {
+            tick: 0,
+            target: ObjRef { kind: Kind::VmObject, id: ObjId::Desc(11) },
+            attr,
+            inline: Vec::new(),
+            value: None,
+        };
+        let plan = schedule(&[action(0x0D), action(0x0E)], |_| None).expect("schedule");
+        assert_eq!(plan.vmo, vec![(0, 11, 0x0D), (0, 11, 0x0E)]);
+        let mut data = vec![0u8; 0x100];
+        let table = 0x20usize;
+        data[table..table + 4].copy_from_slice(&0x40u32.to_le_bytes());
+        data[0x40..0x42].copy_from_slice(&7i16.to_le_bytes());
+        data[0x48..0x52].copy_from_slice(b"vmoface05\0");
+        let signal = EventSignal {
+            signal_offset: 0, control: -1, id: 0, current_stream: 1,
+            descriptor_table: table as u32, conditions: Vec::new(), actions: Vec::new(),
+        };
+        assert_eq!(vmo_object_name(&data, &signal, 0).as_deref(), Some("vmoface05"));
+        let cue = VmObjectCue { tick: 1038, object: "vmoface05".to_string(), enabled: false };
+        assert_eq!(cue.line(), "script-vmo object=vmoface05 tick=1038 enabled=false");
     }
 
     #[test]

@@ -2472,6 +2472,9 @@ fn run_headless(
         for cue in &anim.cues {
             outln!("{}", cue.line(&anim.host));
         }
+        for cue in &anim.vmo {
+            outln!("{}", cue.line());
+        }
     }
     if let Some(mut tracker) = tracker {
         tracker.finish(report.ticks);
@@ -2910,6 +2913,7 @@ fn open_window(
         script_anim,
         script_anim_cursor: 0,
         script_place_cursor: 0,
+        script_vmo_cursor: 0,
         cutscene_animation,
         script_puppet_started: false,
         script_puppet_ended: false,
@@ -3050,6 +3054,19 @@ fn third_person_mvp(eye: [f32; 3], target: [f32; 3], aspect: f32) -> [[f32; 4]; 
 /// The same view builder banked by `roll_degrees` around the view direction
 /// (the script camera's roll actions, attrs 0x68/0x69).
 fn third_person_mvp_roll(eye: [f32; 3], target: [f32; 3], aspect: f32, roll_degrees: f32) -> [[f32; 4]; 4] {
+    third_person_mvp_tilt_roll(eye, target, aspect, 0.0, roll_degrees)
+}
+
+/// The same view builder pitched by `tilt_degrees` (the follow camera's tilt
+/// action, attr 0x09/0x46) and banked by `roll_degrees` around the view
+/// direction (script camera roll, attrs 0x68/0x69).
+fn third_person_mvp_tilt_roll(
+    eye: [f32; 3],
+    target: [f32; 3],
+    aspect: f32,
+    tilt_degrees: f32,
+    roll_degrees: f32,
+) -> [[f32; 4]; 4] {
     let dir = [
         target[0] - eye[0],
         target[1] - eye[1],
@@ -3073,6 +3090,15 @@ fn third_person_mvp_roll(eye: [f32; 3], target: [f32; 3], aspect: f32, roll_degr
         right[2] * forward[0] - right[0] * forward[2],
         right[0] * forward[1] - right[1] * forward[0],
     ];
+    let (forward, up) = if tilt_degrees == 0.0 {
+        (forward, up)
+    } else {
+        let (sin, cos) = tilt_degrees.to_radians().sin_cos();
+        (
+            [0, 1, 2].map(|axis| forward[axis] * cos + up[axis] * sin),
+            [0, 1, 2].map(|axis| up[axis] * cos - forward[axis] * sin),
+        )
+    };
     let (right, up) = if roll_degrees == 0.0 {
         (right, up)
     } else {
@@ -3654,6 +3680,8 @@ struct PlayApp {
     script_anim_cursor: usize,
     /// The next player placement cue (`P 0x4C/0x4D`) still to apply.
     script_place_cursor: usize,
+    /// The next VMO enable/disable cue (`VmObject 0xD/0xE`) still to apply.
+    script_vmo_cursor: usize,
     /// The host animation set loaded on the player's skeleton for a cutscene.
     cutscene_animation: Option<std::sync::Arc<crate::sra::SraAnimation>>,
     /// Whether the PuppetShow base clip started / ended.
@@ -3704,6 +3732,7 @@ impl PlayApp {
         self.cutscene_animation = None;
         self.script_anim_cursor = 0;
         self.script_place_cursor = 0;
+        self.script_vmo_cursor = 0;
         self.script_puppet_started = false;
         self.script_puppet_ended = false;
         self.cutscene_start_tick = self.frame.ticks();
@@ -3951,7 +3980,19 @@ impl PlayApp {
                 }
             }
         }
-
+        let due_vmo = self.script_anim.as_ref().map_or(0, |anim| {
+            anim.vmo
+                .iter()
+                .skip(self.script_vmo_cursor)
+                .take_while(|cue| cue.tick <= tick)
+                .count()
+        });
+        for _ in 0..due_vmo {
+            if let Some(cue) = self.script_anim.as_ref().and_then(|anim| anim.vmo.get(self.script_vmo_cursor)) {
+                outln!("script-vmo applied object={} tick={} enabled={}", cue.object, cue.tick, cue.enabled);
+            }
+            self.script_vmo_cursor += 1;
+        }
         if let Some(puppet) = puppet {
             if !self.script_puppet_started && tick >= puppet.start_tick {
                 if let Some(actor) = self.actors.actor_mut(player) {
@@ -4246,11 +4287,17 @@ impl PlayApp {
                 let transform = self.assets.transform();
                 let whole = |point: [f32; 3]| point.map(|value| value.round() as i32);
                 self.sight = Sight::Follow { player: whole(target_world), eye: whole(eye_world) };
+                let tilt = self.cutscene.as_ref().map_or(0.0, |cutscene| match &cutscene.camera {
+                    SceneCamera::Script(script) => script.tilt(self.cutscene_tick()),
+                    SceneCamera::Shots(_) | SceneCamera::Chain(_) => 0.0,
+                });
                 CameraView {
-                    mvp: third_person_mvp(
+                    mvp: third_person_mvp_tilt_roll(
                         transform.apply(eye_world),
                         transform.apply(target_world),
                         aspect,
+                        tilt,
+                        0.0,
                     ),
                 }
             }

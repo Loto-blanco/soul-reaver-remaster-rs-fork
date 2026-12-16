@@ -57,6 +57,12 @@ The script's host is the animation **source**; the cues play on **Raziel**:
   them, so the headless digest does not change.
 
 ## Applying cues
+- `VmObject 0xD/0x0E` actions: the target is a type-7 descriptor name
+  (`vmoface05`, `vmounder02`, ...). In the original `0x0E` sets bit 2 of the
+  VMO flags and `0x0D` clears it (enable/disable). The script timeline records
+  them and headless prints `script-vmo object=<name> tick=<tick> enabled=<bool>`;
+  windowed logs `script-vmo applied ...` when the tick arrives. The engine has
+  no VMO renderer yet, so these cues do not draw the effect objects.
 - Headless prints `script-anim host=<host> tick=<tick> clip=<clip> mode=<once|loop> end_frame=<end_frame>`
   per cue before the tracker lines; the digest is unchanged (presentation only).
 - Windowed (`PlayApp::apply_script_anim`, after `cutscene.update`): at
@@ -92,6 +98,8 @@ The script's host is the animation **source**; the cues play on **Raziel**:
   the intro); the section count/range machinery (`host+0x194`/+0x1B8) is not
   ported; a nonzero script `start` (none in the cutscene scripts) is not
   applied.
+- VMO enable/disable cues are modelled as data and diagnostics only: there is
+  no VMO effect renderer in the port yet.
 - Camera/voices are unchanged; `undhost` itself is no longer animated by the
   script; windowed diagnostics print `script-anim applied actor=raziel
   host=<h> tick=<t> clip=<c>` when a cue is forced (first MOVIE1 cue at tick
