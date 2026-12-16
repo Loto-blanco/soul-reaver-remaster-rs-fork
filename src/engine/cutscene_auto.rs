@@ -37,6 +37,27 @@ pub fn for_world(root: &Path, world: &World, bigfile: &Path, lang: &str) -> Opti
     if signal.control != -1 {
         return None;
     }
+    let index = script
+        .signals
+        .iter()
+        .position(|candidate| candidate.signal_offset == signal.signal_offset)?;
+    for_signal(root, world, bigfile, lang, index)
+}
+
+/// Build the cutscene of one specific signal index (primary auto-trigger or
+/// an event-runtime monitor arming a `control < 0` signal).
+pub fn for_signal(
+    root: &Path,
+    world: &World,
+    bigfile: &Path,
+    lang: &str,
+    signal_index: usize,
+) -> Option<AutoCutscene> {
+    let bytes = world.level.source.bytes(bigfile).ok()?;
+    let unit = level::parse_pcm_bytes(&bytes).ok()?;
+    let data = &bytes[unit.structure.data_base..];
+    let script = crate::event_script::parse(data).ok()?;
+    let signal = script.signals.get(signal_index)?;
     let actions = crate::event_arm::armed_actions(data, signal)?;
     let has_voice = actions.iter().any(|action| {
         action.target.kind == Kind::Game
@@ -62,15 +83,15 @@ pub fn for_world(root: &Path, world: &World, bigfile: &Path, lang: &str) -> Opti
             return None;
         }
     }
-    // Mode-5 script camera is the cutscene marker; a unit whose primary -1
-    // script only drives gameplay camera modes is not auto-played.
-    let camera = script_camera::load(world, bigfile, lang).ok().flatten()?;
+    // Mode-5 script camera is the cutscene marker; a signal whose action
+    // script only drives gameplay camera modes is not played as a cutscene.
+    let camera = script_camera::load_for_signal(world, bigfile, lang, signal_index).ok().flatten()?;
     let timeline = if has_voice {
-        script_voice::load(root, world, bigfile, &token, lang).ok().flatten()?
+        script_voice::load_for_signal(root, world, bigfile, &token, lang, signal_index).ok().flatten()?
     } else {
         Cutscene::from_parts("", lang, Vec::new(), Vec::new())?
     };
-    let script_anim = script_anim::load(root, world, bigfile, &token, lang).ok().flatten();
+    let script_anim = script_anim::load_for_signal(root, world, bigfile, &token, lang, signal_index).ok().flatten();
     Some(AutoCutscene { token, timeline, camera, script_anim })
 }
 
