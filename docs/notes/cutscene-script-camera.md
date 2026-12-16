@@ -6,12 +6,20 @@ camera mode 5 (`docs/notes/event-binding.md`). Headless mode prints one
 
 ## The mode-5 rule
 - `focus1` is the eye spline and `focus2` the look-at spline.
-- The frame clock starts at the `camera mode 5` action tick; frames advance at
-  two engine ticks per authored frame (`(tick - start) / 2`). Before the start
-  the frame is 0, and key advance clamps at the last key.
+- The frame clock starts at the `camera mode 5` action tick (scheduled on the
+  shared script clock, so voice waits are included); frames advance at two
+  engine ticks per authored frame (`(tick - start) / 2`). Key advance clamps at
+  the last key.
+- Before the `mode 5` tick the script camera is not active: the window keeps
+  its normal camera (the player camera), and headless prints no `script-camera`
+  line. The original's pre-cutscene view is the gameplay camera.
+- `eye = focus1.position_at(frame)`. The look-at point uses the original's
+  mode-5 look-focus filter: the first active tick snaps to `focus2`'s first
+  sample, then each 60 Hz tick moves 1/8 of the remaining distance toward the
+  sample (`(T-L)>>2` scaled by `f60 = 0x800`). A static look spline (`MOVIE1`)
+  equals its key exactly; a moving one lags about 7 ticks in the original.
 - `restore` or a later camera mode other than 5 freezes the camera at that tick.
-- `eye = focus1.position_at(frame)`, `target = focus2.position_at(frame)`;
-  orientation follows eye to target. Positions stay in raw level coordinates.
+- Positions stay in raw level coordinates.
 
 ## Descriptor resolution
 A focus is a type-1 object descriptor: entry `+8` gives the instance id, which
@@ -37,12 +45,14 @@ tick 600  eye=4628,1392,3381 target=-99,355,-17
 tick 2000 eye=230,-678,325  target=-99,355,-17
 ```
 
-Mode 5 starts at tick 180 and `restore` is at tick 1804; tick 181 is frame 0
+Mode 5 starts at tick 180 and `restore` is at tick 1806; tick 181 is frame 0
 (the eye spline's first key) and tick 2000 holds the frozen restore value.
 Windowed playtest: add `--textures <TEXTURES.BIG>`, drop `--headless --ticks`.
 
 ## Limits
-- Voice pacing is still the token dialogue timeline, not script timers.
-- The animate host is not played yet.
-- Only mode 5 is implemented; smooth, roll and tilt are ignored.
-- Armed means `control < 0`; the runtime trigger is not modelled.
+- Only mode 5 is implemented; smooth, roll and tilt are ignored (`smooth` is 0
+  in the cutscene scripts). The period adaptation of the look-focus filter and
+  the `cam+0x408` factor multiplier are not modelled.
+- The script camera is active only from its `mode 5` tick; voices and animate
+  cues use the same script clock (`cutscene-script-voice.md`,
+  `cutscene-script-animation.md`).

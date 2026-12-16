@@ -56,7 +56,7 @@ pub(crate) fn descriptor_instance_id(data: &[u8], signal: &EventSignal, desc_ind
 
 /// Load the mode-5 script camera of `world`, or `Ok(None)` when the unit has
 /// no armed script camera (callers fall back to the existing camera).
-pub fn load(world: &World, bigfile: &Path) -> Result<Option<ScriptCamera>, String> {
+pub fn load(world: &World, bigfile: &Path, lang: &str) -> Result<Option<ScriptCamera>, String> {
     let bytes = world.level.source.bytes(bigfile).map_err(|e| e.to_string())?;
     let unit = level::parse_pcm_bytes(&bytes).map_err(|e| e.to_string())?;
     let data = &bytes[unit.structure.data_base..];
@@ -74,21 +74,43 @@ pub fn load(world: &World, bigfile: &Path) -> Result<Option<ScriptCamera>, Strin
     let Ok(run) = event_vm::run(signal.id, &steps) else {
         return Ok(None);
     };
+    let root = bigfile.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let mut voice_info: Option<(crate::voice_table::VoiceTable, std::collections::BTreeMap<String, std::path::PathBuf>)> = None;
+    let mut voice_ticks = |id: i32| -> Option<u64> {
+        if voice_info.is_none() {
+            let table = crate::voice_table::VoiceTable::from_dll(&root.join("sr1.dll")).ok()?;
+            let files = crate::engine::script_voice::voice_files(&root.join("TRACKS").join(lang)).ok()?;
+            voice_info = Some((table, files));
+        }
+        let (table, files) = voice_info.as_ref()?;
+        let name = table.name(i64::from(id))?;
+        let path = files.get(&name.to_ascii_lowercase())?;
+        let bytes = std::fs::read(path).ok()?;
+        let ms = crate::engine::cutscene::ogg_duration_ms(&bytes)?;
+        Some((ms.saturating_mul(60) + 999) / 1000)
+    };
+    let Some(scheduled) = crate::engine::script_clock::schedule(&run.actions, &mut voice_ticks)
+        .or_else(|| crate::engine::script_clock::schedule(&run.actions, |_| Some(0)))
+    else {
+        return Ok(None);
+    };
     let (mut focus1, mut focus2): (Option<u16>, Option<u16>) = (None, None);
     let mut start: Option<(u64, u16, u16)> = None;
     let mut freeze: Option<u64> = None;
-    for action in &run.actions {
+    for item in &scheduled {
+        let action = item.action;
+        let tick = item.tick;
         if action.target.kind != Kind::Camera {
             continue;
         }
         if start.is_some() {
             if action.attr == 0x48 {
-                freeze = Some(action.tick);
+                freeze = Some(tick);
                 break;
             }
             if let (0x10, Some(Value::Number(mode))) = (action.attr, &action.value) {
                 if *mode != 5 {
-                    freeze = Some(action.tick);
+                    freeze = Some(tick);
                     break;
                 }
             }
@@ -102,7 +124,7 @@ pub fn load(world: &World, bigfile: &Path) -> Result<Option<ScriptCamera>, Strin
                 if let ObjId::Desc(index) = obj.id { focus2 = Some(index); }
             },
             0x10 => if let (Some(Value::Number(5)), Some(f1), Some(f2)) = (&action.value, focus1, focus2) {
-                start = Some((action.tick, f1, f2));
+                start = Some((tick, f1, f2));
             },
             _ => {}
         }
@@ -136,6 +158,12 @@ impl ScriptCamera {
         }
     }
 
+    /// `true` once the script has set mode 5; before that the cutscene camera
+    /// is not in charge and the caller keeps its normal camera.
+    pub fn active(&self, tick: u64) -> bool {
+        tick >= self.start_tick
+    }
+
     /// The authored spline frame at `tick`: two engine ticks per frame.
     pub fn frame_at(&self, tick: u64) -> u32 {
         let local = self.active_tick(tick).saturating_sub(self.start_tick);
@@ -146,8 +174,24 @@ impl ScriptCamera {
         self.eye.position_at(self.frame_at(tick)).unwrap_or(self.eye_fallback)
     }
 
+    /// The look-at point through the original's mode-5 look-focus filter: the
+    /// first active tick snaps to the spline's first sample, then each 60 Hz
+    /// tick moves 1/8 of the remaining distance toward the sample (`(T-L)>>2`
+    /// scaled by `f60 = 0x800`). A static look spline equals its key exactly.
     pub fn target(&self, tick: u64) -> [f32; 3] {
-        self.look.position_at(self.frame_at(tick)).unwrap_or(self.look_fallback)
+        let first = self.look.position_at(0).unwrap_or(self.look_fallback);
+        let active = self.active_tick(tick);
+        if active <= self.start_tick {
+            return first;
+        }
+        let mut look = first;
+        for step in 1..=active - self.start_tick {
+            let wanted = self.look
+                .position_at(u32::try_from(step / 2).unwrap_or(u32::MAX))
+                .unwrap_or(self.look_fallback);
+            look = [0, 1, 2].map(|axis| look[axis] + (wanted[axis] - look[axis]) / 8.0);
+        }
+        look
     }
 
     pub fn line(&self, tick: u64) -> String {

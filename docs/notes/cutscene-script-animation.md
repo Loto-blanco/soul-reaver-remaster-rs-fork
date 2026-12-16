@@ -4,11 +4,11 @@
 (`docs/notes/event-binding.md`) and schedules them on the placed host actor.
 
 ## Timeline rules
-- Walk the VM actions in order on a 60 Hz tick clock from 0. `game 0x31`
-  adds `2 * n` (`n >= 0`); `game 0x76` resolves the voice id through the
+- Walk the VM actions on the shared 60 Hz script clock (`script_clock.rs`):
+  `game 0x31` adds `2 * n`; `game 0x76` resolves the voice id through the
   runtime voice table (`sr1.dll`) to `<root>/TRACKS/<lang>/<NAME>.OGG`
-  (case-insensitive) and blocks `ceil(ogg_duration_ms * 60 / 1000)` ticks;
-  other non-animate actions do nothing.
+  (case-insensitive), blocks one tick to confirm playback starts and only waits
+  for a previous voice to end. Timers run concurrently with voice playback.
 - Animate actions (`Kind::Animate`): `0x65` sets the host descriptor
   (`ObjId::Desc`), `0x1E` the clip index, `0x66` the end frame; each play
   attribute emits a cue at the current clock when a clip is known: `0x29`
@@ -25,19 +25,20 @@
 ## MOVIE1 (signal 0, host descriptor 3 -> placed `undhost`)
 Headless `--unit movie1 --cutscene ORC --ticks 4000` prints:
 - `tick=380 clip=2 mode=once end_frame=12` (timers 90 + 100)
-- `tick=954 clip=3 mode=once end_frame=12` (voice 284 blocks 574 ticks)
-- `tick=1154 clip=0 mode=once end_frame=12` (timer 100)
-- `tick=1354 clip=1 mode=once end_frame=12` (timer 100)
-- `tick=1876 clip=12 mode=loop end_frame=3` (voice 290 and the last timer)
+- `tick=581 clip=3 mode=once end_frame=12` (timer 100 after the one-tick voice)
+- `tick=781 clip=0 mode=once end_frame=12`
+- `tick=981 clip=1 mode=once end_frame=12`
+- `tick=1102 clip=12 mode=loop end_frame=3`
 
 ## Applying cues
 - Headless prints `script-anim host=<host> tick=<tick> clip=<clip> mode=<once|loop> end_frame=<end_frame>`
   per cue before the tracker lines; the digest is unchanged (presentation only).
 - Windowed (`about_to_wait`, after `cutscene.update`): a due cue
-  (`tick <= current tick`) builds a `StateClip` (`interp_frames: 0`,
-  `leave_frames: 0`, `serial: cue index + 1`, `torso: false`) and calls
-  `ActorAnimations::force_clip_by_name(host, tick, clip)`. A miss leaves it
-  pending (retried next tick); an applied cue advances the cursor.
+  (`tick <= current tick`) builds a `StateClip` (`interp_frames = end_frame`,
+  the crossfade duration, `leave_frames: 0`, `serial: cue index + 1`,
+  `torso: false`) and calls `ActorAnimations::force_clip_by_name(host, tick,
+  clip)`. A miss leaves it pending (retried next tick); an applied cue advances
+  the cursor.
 
 ## Playback semantics (confirmed against the original's G2 path)
 - Section time: 3000 units/s (100 per authored 1/30 s frame), so the 60 Hz
@@ -58,6 +59,11 @@ Headless `--unit movie1 --cutscene ORC --ticks 4000` prints:
   2 = 151/150; 3 = 61/300; 12 = 49/150.
 
 ## Limits
+- **Known deviation (close-out finding):** in the original these host clips
+  play on the **player's (Raziel's) skeleton** through the PuppetShow state
+  (`docs/notes/event-binding.md`); the port still forces them on the placed
+  host actor (`undhost`). Raziel is also placed at the marker position in the
+  original; the port does not move him.
 - Only the placed host actor animates; camera/voices are unchanged; the
   section count/range machinery (`host+0x194`/`+0x1B8`) is not ported; a
   nonzero script `start` (none in the cutscene scripts) is not applied.
