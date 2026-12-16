@@ -1,4 +1,4 @@
-﻿//! Cutscene camera driven by the unit's armed event script (mode 5).
+//! Cutscene camera driven by the unit's armed event script (mode 5).
 //!
 //! The script sets `focus1` and `focus2` to type-1 descriptor objects, then
 //! `mode 5`. In mode 5 the `focus1` spline is the eye path and the `focus2`
@@ -93,6 +93,15 @@ pub(crate) fn descriptor_instance_id(data: &[u8], signal: &EventSignal, desc_ind
 /// Load the mode-5 script camera of `world`, or `Ok(None)` when the unit has
 /// no armed script camera (callers fall back to the existing camera).
 pub fn load(world: &World, bigfile: &Path, lang: &str) -> Result<Option<ScriptCamera>, String> {
+    load_selected(world, bigfile, lang, None)
+}
+
+/// Camera of one specific armed signal (runtime-armed cutscene).
+pub fn load_for_signal(world: &World, bigfile: &Path, lang: &str, signal_index: usize) -> Result<Option<ScriptCamera>, String> {
+    load_selected(world, bigfile, lang, Some(signal_index))
+}
+
+fn load_selected(world: &World, bigfile: &Path, lang: &str, selected: Option<usize>) -> Result<Option<ScriptCamera>, String> {
     let bytes = world.level.source.bytes(bigfile).map_err(|e| e.to_string())?;
     let unit = level::parse_pcm_bytes(&bytes).map_err(|e| e.to_string())?;
     let data = &bytes[unit.structure.data_base..];
@@ -101,7 +110,11 @@ pub fn load(world: &World, bigfile: &Path, lang: &str) -> Result<Option<ScriptCa
         Ok(script) => script,
         Err(_) => return Ok(None),
     };
-    let Some((signal, _record)) = crate::event_arm::armed_action(data, &script) else {
+    let signal = match selected {
+        Some(index) => script.signals.get(index),
+        None => crate::event_arm::armed_action(data, &script).map(|(signal, _)| signal),
+    };
+    let Some(signal) = signal else {
         return Ok(None);
     };
     let Some(actions) = crate::event_arm::armed_actions(data, signal) else {
