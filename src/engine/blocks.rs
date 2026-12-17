@@ -1,17 +1,19 @@
 //! The blocks Raziel pushes and pulls (`docs/notes/push-blocks.md`): their
 //! record, the square they move by, the checks before a move, the move itself
-//! and the fall over an edge.
+//! the fall over an edge and the roll of a block Raziel strikes.
 
 use crate::engine::collision::CollisionMesh;
 use crate::engine::live::LiveId;
 use crate::engine::movers::Shape;
 use crate::object;
+use crate::pose::{self, Mat3};
 
 const TUNING: usize = 0x1C;
 const PHYSICAL: u16 = 0xB00B;
 const BLOCK_FAMILY: u16 = 1;
-/// Type bit: it can be pushed.
+/// Type bits: it can be pushed, and rolled over by a blow.
 pub const PUSHED: u16 = 0x8;
+pub const FLIPPED: u16 = 0x2;
 
 /// The side of a block, and how far one move takes it.
 pub const SQUARE: i32 = 640;
@@ -31,6 +33,10 @@ pub const HOLD_AT: i32 = 0x140 + 0x8D;
 pub const GRAB_REACH: i64 = 0x20D;
 pub const GRAB_HEIGHT: i32 = 0xFF;
 pub const GRAB_ANGLE: i64 = 0x3C7;
+/// Where a blow rolls one over: nearer than 640, at most 15 above or below,
+/// in the same angle.
+pub const FLIP_REACH: i64 = 0x280;
+pub const FLIP_HEIGHT: i32 = 0xF;
 
 /// The paths of `PATHS.SRA` a block moves with. Paths 2 and 3 go along the
 /// side Raziel holds: 2 along (−t₁, t₀) and 3 along (t₁, −t₀), t from the
@@ -40,6 +46,9 @@ pub const PULL_PATH: u8 = 4;
 pub const RIGHT_PATH: u8 = 2;
 pub const LEFT_PATH: u8 = 3;
 pub const EDGE_PATH: u8 = 6;
+/// A roll of a quarter turn onto the next square, and the same over an edge.
+pub const FLIP_PATH: u8 = 1;
+pub const FLIP_FALL_PATH: u8 = 14;
 
 /// The ticks of a path: its keys, 50 time units each, 50 units a tick.
 fn path_ticks(path: u8) -> u32 {
@@ -47,6 +56,8 @@ fn path_ticks(path: u8) -> u32 {
         RIGHT_PATH | LEFT_PATH => 102,
         PULL_PATH => 82,
         EDGE_PATH => 62,
+        FLIP_PATH => 104,
+        FLIP_FALL_PATH => 80,
         _ => 92,
     }
 }
@@ -62,6 +73,8 @@ pub const PULL_CLIP: usize = 31;
 pub const RIGHT_CLIP: usize = 30;
 pub const LEFT_CLIP: usize = 45;
 pub const EDGE_CLIP: usize = 23;
+/// His clip after a blow rolled one over.
+pub const FLIP_CLIP: usize = 5;
 
 /// What the floor ahead of a block allows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,6 +111,9 @@ pub struct Hold {
     pub path: Option<u8>,
     /// Counts the moves, so that two pushes in a row show as two clips.
     pub serial: u64,
+    /// He rolled it over with a blow: he does not hold it, and his clip of the
+    /// blow plays out.
+    pub struck: bool,
 }
 
 /// The type bits of an object's record when it is a block that can be pushed.
@@ -139,31 +155,101 @@ impl Slide {
     fn over(&self) -> bool {
         self.ticks >= self.length && self.height == self.floor
     }
+
+    fn rolls(&self) -> bool {
+        matches!(self.path, FLIP_PATH | FLIP_FALL_PATH)
+    }
+
+    /// How far the roll has turned, as a part of its quarter turn.
+    fn rolled(&self) -> f32 {
+        if self.rolls() { self.ticks.min(self.length) as f32 / self.length as f32 } else { 0.0 }
+    }
+
+    /// The quarter turn of the roll, so far: about the horizontal axis
+    /// across its way, the top going ahead.
+    fn roll(&self, part: f32) -> Mat3 {
+        let way = [self.step[0].signum() as f32, self.step[1].signum() as f32, 0.0];
+        pose::axis_angle_matrix([-way[1], way[0], 0.0], 90.0 * part).unwrap_or(IDENTITY)
+    }
 }
+
+const IDENTITY: Mat3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+/// The centre of a block above its base, where its turning bone is.
+const MIDDLE: f32 = (SQUARE / 2) as f32;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Block {
     pub kind: u16,
     shape: Shape,
     pub slide: Option<Slide>,
+    /// The middle of its bottom side, on the square it stands on.
+    base: [i32; 3],
+    /// How it is turned, as a placed record says it.
+    turned: [i16; 3],
 }
 
 impl Block {
     /// A block with its solid triangles, or the cube of its side without them.
     pub fn new(kind: u16, shape: Shape) -> Self {
         let shape = if shape.is_empty() { cube() } else { shape };
-        Self { kind, shape, slide: None }
+        Self { kind, shape, slide: None, base: [0; 3], turned: [0; 3] }
+    }
+
+    /// Put it where its record places it.
+    pub fn place(&mut self, base: [i32; 3], turned: [i16; 3]) {
+        (self.base, self.turned) = (base, turned);
     }
 
     pub fn moving(&self) -> bool {
         self.slide.is_some()
     }
 
-    /// Its triangles where it stands.
-    pub fn solid(&self, at: [i32; 3]) -> CollisionMesh {
-        let points: Vec<[i32; 3]> = self.shape.iter().flatten().map(|point| [0, 1, 2].map(|axis| point[axis] + at[axis])).collect();
+    /// The square it stands on, or passes over: what scripts and Raziel see.
+    pub fn base(&self) -> [i32; 3] {
+        self.slide.as_ref().map_or(self.base, Slide::at)
+    }
+
+    /// Where its model is drawn and how it is turned. A rolled block turns
+    /// about its middle, so its model's origin leaves the base.
+    pub fn drawn(&self) -> ([i32; 3], [i16; 3]) {
+        let [a, b, c] = self.turned.map(f32::from);
+        let mut turn = pose::rotation_from_binary_angles(a, b, c);
+        let base = self.base();
+        let mut middle = [base[0] as f32, base[1] as f32, base[2] as f32 + MIDDLE];
+        if let Some(slide) = self.slide.as_ref().filter(|slide| slide.rolls()) {
+            let roll = slide.roll(slide.rolled());
+            turn = pose::mat3_mul(roll, turn);
+            let from = slide.from.map(|part| part as f32);
+            let way = slide.step.map(|part| part.signum() as f32);
+            // It rolls over its bottom edge on the side it goes to.
+            let pivot = [from[0] + way[0] * MIDDLE, from[1] + way[1] * MIDDLE, from[2]];
+            let arm = [-way[0] * MIDDLE, -way[1] * MIDDLE, MIDDLE];
+            middle = std::array::from_fn(|row| pivot[row] + (0..3).map(|column| roll[row][column] * arm[column]).sum::<f32>());
+            middle[2] += (slide.height - slide.from[2]) as f32;
+        }
+        let origin: [i32; 3] = std::array::from_fn(|row| (middle[row] - turn[row][2] * MIDDLE).round() as i32);
+        (origin, pose::binary_angles_of(turn))
+    }
+
+    /// How it is turned: its placed rotation and every roll since.
+    pub fn turned(&self) -> [i16; 3] {
+        self.turned
+    }
+
+    /// Its triangles where it is now.
+    pub fn solid(&self) -> CollisionMesh {
+        let (origin, turned) = self.drawn();
+        let mut points: Vec<[f32; 3]> = self.shape.iter().flatten().map(|point| point.map(|axis| axis as f32)).collect();
+        pose::turn_placed(points.iter_mut(), turned);
+        let points: Vec<[i32; 3]> = points.iter().map(|point| [0, 1, 2].map(|axis| point[axis].round() as i32 + origin[axis])).collect();
         let faces: Vec<[u32; 3]> = (0..self.shape.len() as u32).map(|face| [3 * face, 3 * face + 1, 3 * face + 2]).collect();
         CollisionMesh::from_room_triangles(&points, &faces)
+    }
+
+    /// Whether `other`, a block's base, stands on top of this one.
+    pub fn carries(&self, other: [i32; 3]) -> bool {
+        let base = self.base();
+        (other[0] - base[0]).abs() < SQUARE / 2 && (other[1] - base[1]).abs() < SQUARE / 2 && (other[2] - base[2] - SQUARE).abs() <= PROBE_DOWN
     }
 
     /// Start a move of one square along `axis` (each part −1, 0 or 1) with
@@ -189,7 +275,12 @@ impl Block {
         }
         let (at, over) = (slide.at(), slide.over());
         if over {
-            self.slide = None;
+            if slide.rolls() {
+                let [a, b, c] = self.turned.map(f32::from);
+                let turn = pose::rotation_from_binary_angles(a, b, c);
+                self.turned = pose::binary_angles_of(pose::mat3_mul(slide.roll(1.0), turn));
+            }
+            (self.base, self.slide) = (at, None);
         }
         Some((at, over))
     }
@@ -210,7 +301,7 @@ pub fn floor_ahead(at: [i32; 3], axis: [i32; 2], mesh: &CollisionMesh) -> bool {
 /// The axis of a path, from the side `toward` Raziel.
 pub fn path_axis(path: u8, toward: [i32; 2]) -> [i32; 2] {
     match path {
-        PUSH_PATH | EDGE_PATH => toward.map(|part| -part),
+        PUSH_PATH | EDGE_PATH | FLIP_PATH | FLIP_FALL_PATH => toward.map(|part| -part),
         RIGHT_PATH => [-toward[1], toward[0]],
         LEFT_PATH => [toward[1], -toward[0]],
         _ => toward,
@@ -296,6 +387,24 @@ mod tests {
     }
 
     #[test]
+    fn a_roll_turns_it_a_quarter_about_its_middle() {
+        let mut block = Block::new(0x0E, Shape::from(Vec::new()));
+        block.place([0, 0, 0], [0; 3]);
+        assert!(block.start([0, 0, 0], [0, 1], FLIP_PATH, 0));
+        for _ in 0..52 {
+            block.tick();
+        }
+        let (half, _) = block.drawn();
+        assert!(half[2] > 0 && half[1] > 0, "half way it stands on its edge: {half:?}");
+        while block.tick().is_some_and(|(_, over)| !over) {}
+        assert_eq!((block.base(), block.turned()), ([0, SQUARE, 0], [3072, 0, 0]), "its top goes ahead");
+        assert_eq!(block.drawn().0, [0, SQUARE / 2, SQUARE / 2]);
+        let solid = block.solid();
+        assert_eq!(solid.ground_height(0, SQUARE, 10_000), Some(SQUARE), "it fills the next square");
+        assert_eq!(solid.ground_height(0, 0, 10_000), None, "and not this one");
+    }
+
+    #[test]
     fn the_side_paths_go_across_the_held_side() {
         let toward = [0, -1];
         assert_eq!(path_axis(PUSH_PATH, toward), [0, 1]);
@@ -310,7 +419,9 @@ mod tests {
         assert!(!floor_ahead([0, 0, 0], [1, 0], &floor(500)), "the floor ends under the next square");
         assert!(floor_ahead([0, 0, 0], [-1, 0], &floor(500)));
         assert!(!floor_ahead([0, 0, 400], [-1, 0], &floor(500)), "too far down");
-        let wall = Block::new(0x0E, Shape::from(Vec::new())).solid([SQUARE, 0, 0]);
+        let mut wall = Block::new(0x0E, Shape::from(Vec::new()));
+        wall.place([SQUARE, 0, 0], [0; 3]);
+        let wall = wall.solid();
         assert!(!clear_ahead([0, 0, 0], [1, 0], &wall), "another block in the next square");
         assert!(clear_ahead([0, 0, 0], [-1, 0], &wall));
         assert!(clear_ahead([0, 0, 0], [0, 1], &wall));

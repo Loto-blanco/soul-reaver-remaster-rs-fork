@@ -95,6 +95,11 @@ impl Swing {
             .collect()
     }
 
+    /// Which attack of its combo this is, from 0.
+    pub fn step(&self) -> usize {
+        self.step
+    }
+
     /// What the attack does to the first body it meets. It hits no more.
     pub fn land(&mut self, moves: &PlayerMoves, from: [i32; 3]) -> Option<Blow> {
         self.landed = true;
@@ -151,6 +156,7 @@ pub(crate) mod tests {
             hand_radius: [47; 2],
             fidget_ticks: 0,
             grab_ticks: 0,
+            flip_ticks: 0,
         }
     }
 

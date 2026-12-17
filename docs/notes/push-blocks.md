@@ -107,13 +107,51 @@ who):
 5. While it moves, the clip runs. When its section pauses, the block is put
    back on the grid and is free again (mode `0x1`).
 
-## 4. Scripts
+## 4. A roll
 
-- The scripts read the blocks only through where they are: `Instance.09` on
-  `stnblk` and `marker` objects, and `Place.19` on markers.
+**Raziel's side.** A block whose type has bit `0x2` is rolled over by a
+blow, not by a hold:
+- He sees it in slot 2 of his engagement mask (bit `0x4`) when it is nearer
+  than 640, at most 15 above or below, within the `0x3C7` angle and with the
+  terrain line 320 ahead clear. Type bit `0x4` uses slot 1 the same way; a
+  push block (bit `0x8`) uses slot 0 within 525 and ±255.
+- In his attack state, when a blow lands (event `0x2000000`) on such a block
+  and the combo is not at its third attack, he sends `0x800001` along the
+  push axis (away from him).
+- If the block takes it, he is put at his distance from it and plays clip 5,
+  or clip 85 (`0x55`) when the answer has bit `0x8`. When that clip ends he
+  is free again.
+
+**The block's side** (`0x800001`):
+- It refuses unless its type has bit `0x2`, nothing stands on top of it, it
+  is not locked (state bit `0x2000`) and no block moves.
+- It cuts the axis as for a push, sets the flip mode (state bit `0x8`) and
+  path 1, then runs the same check as a push:
+  - a floor ahead: path 1, a quarter turn onto the next square;
+  - no floor within 160 but a flat one within 2560, or none: path 14, the
+    roll over the edge, then a fall (`zVel` −50 in KAIN2's `ExecuteFlip`);
+  - a wall it can tip against: path 7, answered `0xB`.
+- The turn is on bone 1, the block's middle (z 320); the instance stays on
+  the grid.
+
+## 5. Scripts
+
+- The scripts read the blocks through where they are and how they are
+  turned: `Instance.05` and `Instance.09` on blocks and `marker` objects,
+  and `Place.19` on markers. `cathy13` asks, for each of four blocks, that
+  it stands on its marker and is turned as the marker is.
+- `Instance.09` reads the rotation the object's query 7 gives, else its own
+  rotation. For a block, query 7 is the Euler angles of its bone 1 matrix:
+  its rolls.
+- `==` between two turns (KAIN2 `EVENT_CompareRotationVectors`) builds both
+  matrices and takes the dot product of an axis turned by each, in units of
+  4096:
+  - with no axis named, x and y must both give 3968 to 4224;
+  - `.06`, `.07`, `.08` name x, y or z alone;
+  - `.60`, `.61`, `.62` name x, y or z and also take −4224 to −3968.
 - The physical-object query `47` tells whether a block is moving or on.
 
-## 5. In the engine
+## 6. In the engine
 
 `src/engine/blocks.rs` and the player's step in `src/engine/frame.rs`:
 
@@ -137,6 +175,14 @@ who):
 - A push where that floor is between 160 and 2560 down goes over the edge:
   he plays clip 23 and stays, and the block goes one square in 62 ticks
   (path 6), then falls to the floor. He lets go once it lands.
+- A blow of his attack, not the last of a combo, on a block that rolls (type
+  bit `0x2`) between 525 and 640 ahead, at his height, rolls it a square
+  away in 104 ticks (path 1), or over an edge and down (path 14). Nothing
+  may stand on it. He is put at his distance and plays clip 5. The block
+  turns a quarter about the axis across its way, its top going ahead, and
+  is drawn turned about its middle.
+- The scripts see a block at its base and with its rolls, and compare turns
+  as the original does.
 - `stone1` has one block (`frcblk`) and `nighta5` has six. With the level's
   own geometry each of them has at least one free side.
 
@@ -150,8 +196,9 @@ who):
   go when the block lands, not when clip 23 ends.
 - **The wall check is ours:** three lines instead of the original's probes,
   and the line 320 ahead of Raziel before he takes hold is not checked.
-- **Not done yet:** flips and tips (paths 1, 7, 14). The scripts already
-  read where a block is (`Instance.05`, live), but not how it is turned
-  (`Instance.09`), which `cathy13` compares with its markers.
+- **Rolls are ours to draw:** the block turns evenly about its bottom
+  edge on the side it goes to, as path 1's quarter turn on bone 1 ends.
+  Raziel's clip 85 and the tip against a wall (path 7) are not done.
+- **Not done yet:** locked blocks (state bit `0x2000`, set by scripts).
 - **Not read yet:** the record's two words, and the exact probe of the
   stacked blocks.

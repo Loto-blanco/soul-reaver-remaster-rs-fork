@@ -96,6 +96,8 @@ pub struct PlayerMoves {
     pub fidget_ticks: u64,
     /// How long his clip of taking hold of a block takes, in ticks.
     pub grab_ticks: u64,
+    /// How long his clip after a blow rolled a block over takes, in ticks.
+    pub flip_ticks: u64,
 }
 
 fn u32_at(data: &[u8], at: usize) -> Option<usize> {
@@ -144,7 +146,10 @@ impl PlayerMoves {
         let fidget_ticks = fidget.map_or(0, |clip| (clip.duration() / 100 + FIDGET_BLEND) as u64 * 2);
         let grab = MonsterClip::read(animation, crate::engine::blocks::GRAB_CLIP, 0x1000, i64::from(crate::engine::blocks::GRAB_BLEND), 0);
         let grab_ticks = grab.map_or(0, |clip| (clip.duration() / 100 + i64::from(crate::engine::blocks::GRAB_BLEND)) as u64 * 2);
-        Some(Self { combos, clips, hand_radius: hands.map(|hand| hand.map_or(0, |hand| hand.radius)), fidget_ticks, grab_ticks })
+        let flip = MonsterClip::read(animation, crate::engine::blocks::FLIP_CLIP, 0x1000, 0, 0);
+        let flip_ticks = flip.map_or(0, |clip| (clip.duration() / 100) as u64 * 2);
+        let hand_radius = hands.map(|hand| hand.map_or(0, |hand| hand.radius));
+        Some(Self { combos, clips, hand_radius, fidget_ticks, grab_ticks, flip_ticks })
     }
 
     /// Read the player's `.SRA` from the `OBJECT` folder beside the archive.
