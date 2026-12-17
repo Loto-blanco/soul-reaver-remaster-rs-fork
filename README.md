@@ -33,7 +33,7 @@ game and its numbers are the same. Where something differs, the note says how.
 | Finishing vampires, eating souls, the Soul Reaver, glyphs | **no** | |
 | Coming back after dying, warp gates, saving | **no** | |
 | Bosses and scenes | **stand-in** | bosses use the rules of common monsters. the 156 scenes of the levels run live, with a window and headless: their own scripts start them, take Raziel, walk and turn him, turn his head toward what he looks at, play his clips, move the camera, fade and shake the picture, speak, and then give him back ([notes](docs/notes/live-scenes.md)). The other characters act too: Kain, the bosses and the enemies take their places, walk where the scene sends them, turn, play their clips, appear and disappear. `--scene <N>` opens a level at one of its scenes. The window writes subtitles; `--lang ES` chooses the language of voices and text (`EN`, `ES`, `FR`, `DE`, `IT`, `PT`, `RU`, `JA`, `CN`), and `--no-subtitles` hides them. `--cutscene <TOKEN>` still plays one scene by name, with subtitles ([camera](docs/notes/cutscene-script-camera.md), [voices](docs/notes/cutscene-script-voice.md), [clips](docs/notes/cutscene-script-animation.md)) |
-| Sound, music, effects, health on screen, menus | **partial** | the voices of the scenes and the sound effects play in the window: steps and blows of every clip, objects and places of each level, and what the scripts ask for, with distance and side, and the sounds the code plays when a blow lands and when Raziel shifts realm or is thrown to the spectral one ([notes](docs/notes/sounds.md)). `--mute` turns them off. Missing: the other sounds of the code (gliding, souls, monster voices when stunned or burning), reverb, music in the window, on-screen health and menus. The music driver itself plays: `--music` runs a track's sequences as the original does, with its variables, loops and jumps, over a copy of the PlayStation sound chip ([notes](docs/notes/music.md)) |
+| Sound, music, effects, health on screen, menus | **partial** | the voices of the scenes and the sound effects play in the window: steps and blows of every clip, objects and places of each level, and what the scripts ask for, with distance and side, and the sounds the code plays when a blow lands and when Raziel shifts realm or is thrown to the spectral one ([notes](docs/notes/sounds.md)). `--mute` turns them off. The music plays too: the window plays each level's track as the original does, through its sequence driver and a copy of the PlayStation sound chip, bridges one track into the next and fades to the other realm's version on a shift ([notes](docs/notes/music.md)). Missing: the other sounds of the code (gliding, souls, monster voices when stunned or burning), reverb, the music variables the scripts set, on-screen health and menus. `--music` renders one track to a WAV |
 
 So you can walk through the world, shift between realms and fight. You cannot
 finish it yet.
@@ -441,9 +441,11 @@ The summary is in [State of the game](#state-of-the-game).
   objects with a spectral offset, timing, collision, the clear colour, the
   vertex colour and the fog, but the spectral blue light is not drawn and
   `--group` worlds do not morph.
-- **Music only from the command line.** `--music` plays a track's sequences
-  with the original's driver and chip, but the window does not play music yet,
-  and there is no reverb (`docs/notes/music.md`).
+- **Music without the game's variables.** The window plays each level's track
+  with the original's driver and chip, and follows level and realm changes.
+  The scripts' `0x5D` orders and the game modes do not set its variables yet,
+  so the pieces do not react to fights or events. There is no reverb either
+  (`docs/notes/music.md`).
 - **Objects are real archived models, not markers.** `--level-render --objects`
   resolves 375/378 placed names to their `.PCM` OBJECT containers; only
   `campath`, `marker` and `splob` keep a flat marker. Object `type` is authoring
@@ -488,7 +490,7 @@ realm and the deformation, with a table of which clip every character plays.
 - `tools/py/event_attributes.py`: what the event scripts of every level read and do, or one level's scripts as text. Run it inside `tools/py` without `-I`.
 - `tools/py/sound_census.py`: the sound banks, and what objects and levels play from them. Run it inside `tools/py` without `-I`.
 - `tools/py/light_census.py`: the light groups of every level and of Raziel, and the groups the placed objects name. Run it inside `tools/py` without `-I`.
-- `tools/py/music_census.py`: every music sequence's events and the instrument zones, one sequence as text, and a check of the chip tables against the executable.
+- `tools/py/music_census.py`: every music sequence's events and the instrument zones, one sequence as text, a check of the chip tables against the executable, and every level's track with `--levels`.
 - `tools/py/body_spheres.py`: collision spheres of every model and the monsters' health. Run it inside `tools/py` without `-I`.
 
 The guide covers:

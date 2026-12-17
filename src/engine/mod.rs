@@ -51,6 +51,7 @@ pub mod gaze;
 /// The sounds of objects and places, and what plays them.
 pub mod noises;
 pub mod speakers;
+pub mod score;
 pub mod soundscape;
 /// What the voices say, written over the picture.
 pub mod subtitles;

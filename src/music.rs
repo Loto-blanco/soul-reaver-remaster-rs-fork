@@ -273,6 +273,13 @@ pub struct Tally {
 
 pub struct Music {
     songs: [Option<Arc<Song>>; BANKS],
+    /// The fade: its level from 0 to 127, the step every other driver step,
+    /// where it stops, and whether it got there since last asked.
+    fade_level: i32,
+    fade_step: i32,
+    fade_target: i32,
+    faded: bool,
+    steps: u32,
     slots: [Slot; SLOTS],
     pub variables: [u8; VARIABLES],
     spu: Spu,
@@ -288,6 +295,11 @@ impl Default for Music {
     fn default() -> Self {
         Self {
             songs: Default::default(),
+            fade_level: 127,
+            fade_step: 0,
+            fade_target: 127,
+            faded: false,
+            steps: 0,
             slots: std::array::from_fn(Slot::new),
             variables: [0; VARIABLES],
             spu: Spu::default(),
@@ -352,6 +364,49 @@ impl Music {
     pub fn load(&mut self, bank: usize, song: Arc<Song>) {
         if bank < BANKS {
             self.songs[bank] = Some(song);
+        }
+    }
+
+    pub fn unload(&mut self, bank: usize) {
+        if bank < BANKS {
+            self.songs[bank] = None;
+        }
+    }
+
+    /// Stop every slot and empty them.
+    pub fn stop_all(&mut self) {
+        for slot in 0..SLOTS {
+            if self.slots[slot].playing {
+                self.reset(slot);
+                self.let_go(slot);
+            }
+            self.slots[slot].sequence = None;
+        }
+    }
+
+    /// Move the music's loudness toward `target` by `step` every other driver step.
+    pub fn fade(&mut self, target: u8, step: i32) {
+        (self.fade_target, self.fade_step) = (i32::from(target), step);
+    }
+
+    /// Whether a fade got where it was going since last asked.
+    pub fn take_faded(&mut self) -> bool {
+        std::mem::take(&mut self.faded)
+    }
+
+    fn fade_on(&mut self) {
+        if self.fade_step == 0 || self.steps & 1 != 0 {
+            return;
+        }
+        let mut level = self.fade_level + self.fade_step;
+        let reached = if self.fade_step < 0 { level <= self.fade_target } else { level >= self.fade_target };
+        if reached {
+            (level, self.fade_step, self.faded) = (self.fade_target, 0, true);
+        }
+        self.fade_level = level;
+        self.master = level.clamp(0, 127) as u8;
+        for slot in 0..SLOTS {
+            self.refresh(slot, None);
         }
     }
 
@@ -742,6 +797,8 @@ impl Music {
             }
             self.run(slot);
         }
+        self.fade_on();
+        self.steps = self.steps.wrapping_add(1);
     }
 
     /// The next sample, left and right, at the chip's rate.
@@ -755,12 +812,13 @@ impl Music {
     }
 }
 
+/// Synthetic banks for tests: one instrument and the given sequences.
 #[cfg(test)]
-mod tests {
+pub(crate) mod testing {
     use super::*;
 
     /// A one-instrument bank: program 0 plays a looped wave on every key.
-    fn bank_bytes(sequences: &[Vec<u8>], labels: &[u32]) -> Vec<u8> {
+    pub(crate) fn bank_bytes(sequences: &[Vec<u8>], labels: &[u32]) -> Vec<u8> {
         let mut snd = b"DNSa".to_vec();
         for word in [40u32, 0x106, 1, 1, 1, sequences.len() as u32, labels.len() as u32, 4, 6000] {
             snd.extend_from_slice(&word.to_le_bytes());
@@ -784,7 +842,7 @@ mod tests {
     }
 
     /// A sequence of one track at 500000 microseconds and 480 ticks a quarter.
-    fn sequence(track: &[u8]) -> Vec<u8> {
+    pub(crate) fn sequence(track: &[u8]) -> Vec<u8> {
         let mut bytes = b"QSMa".to_vec();
         bytes.extend_from_slice(&500_000u32.to_le_bytes());
         bytes.extend_from_slice(&[0xE0, 0x01, 6, 1, 1, 0, 0xFD, 0x7F]);
@@ -793,7 +851,7 @@ mod tests {
         bytes
     }
 
-    fn smp() -> Vec<u8> {
+    pub(crate) fn smp() -> Vec<u8> {
         let mut smp = b"PMSa".to_vec();
         smp.extend_from_slice(&32u32.to_le_bytes());
         for flags in [6, 3] {
@@ -803,9 +861,19 @@ mod tests {
         smp
     }
 
+    pub(crate) fn song(sequences: &[Vec<u8>], labels: &[u32]) -> Arc<Song> {
+        Arc::new(Song::parse(bank_bytes(sequences, labels), &smp()).expect("bank"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::{sequence, song};
+    use super::*;
+
     fn music(sequences: &[Vec<u8>], labels: &[u32]) -> Music {
         let mut music = Music::default();
-        music.load(0, Arc::new(Song::parse(bank_bytes(sequences, labels), &smp()).expect("bank")));
+        music.load(0, song(sequences, labels));
         assert!(music.start(0, 0, 0));
         music.play(0);
         music
@@ -927,6 +995,31 @@ mod tests {
         music.slots[0].held = 0;
         music.mute(0, 1);
         assert_eq!(music.slots[0].muted, 1);
+        assert!(music.notes.iter().flatten().all(|note| note.released));
+    }
+
+    #[test]
+    fn a_fade_moves_every_other_step_and_says_when_it_is_there() {
+        let track = [0xFA, 0x89, 0x80, 0, 0xFF, 0x44, 0];
+        let mut music = music(&[sequence(&track)], &[]);
+        music.fade(120, -3);
+        steps(&mut music, 2);
+        assert_eq!(music.master, 124);
+        steps(&mut music, 2);
+        assert_eq!((music.master, music.take_faded()), (121, false));
+        steps(&mut music, 2);
+        assert_eq!((music.master, music.take_faded()), (120, true));
+        steps(&mut music, 4);
+        assert_eq!(music.master, 120);
+    }
+
+    #[test]
+    fn stopping_everything_empties_the_slots() {
+        let track = [0, 0xC0, 0, 0, 0x90, 60, 100, 0xFA, 0x89, 0x80, 0, 0xFF, 0x44, 0];
+        let mut music = music(&[sequence(&track)], &[]);
+        steps(&mut music, 1);
+        music.stop_all();
+        assert!(!music.playing(0) && music.slots[0].sequence.is_none());
         assert!(music.notes.iter().flatten().all(|note| note.released));
     }
 

@@ -1,16 +1,18 @@
 //! Gathers what sounds around the player and gives it to the speakers: the
 //! objects and places of the units near, what their scripts ask of them, and
-//! the steps and blows of the clips (`docs/notes/sounds.md`).
+//! the steps and blows of the clips (`docs/notes/sounds.md`); and the music of
+//! the level (`docs/notes/music.md`).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::engine::frame::FrameState;
 use crate::engine::noises::{Change, Ears, Listener, Noises, Source};
 use crate::engine::realm::Plane;
 use crate::engine::region::Region;
 use crate::engine::scene::ActorPose;
+use crate::engine::score::{Score, Tune};
 use crate::engine::speakers::Speakers;
 use crate::level;
 use crate::object::{self, ModelResolver};
@@ -107,6 +109,7 @@ pub struct Soundscape {
     units: HashMap<String, Unit>,
     listener: Listener,
     frames: u64,
+    score: Score,
 }
 
 /// What a clip plays: a sound, its volume, its pitch and from how far.
@@ -120,7 +123,8 @@ fn clip_sound(event: &AnimEvent, player: bool) -> Option<(u16, i32, i32, u16)> {
 impl Soundscape {
     /// The sounds of an archive, and why none is heard.
     pub fn open(bigfile: &Path) -> (Self, Option<String>) {
-        let (speakers, reason) = Speakers::open(bigfile);
+        let tune = Arc::new(Mutex::new(Tune::default()));
+        let (speakers, reason) = Speakers::open(bigfile, tune.clone());
         let scape = Self {
             bigfile: bigfile.to_path_buf(),
             speakers,
@@ -130,6 +134,7 @@ impl Soundscape {
             units: HashMap::new(),
             listener: Listener::default(),
             frames: 0,
+            score: Score::open(bigfile, tune),
         };
         (scape, reason)
     }
@@ -181,6 +186,14 @@ impl Soundscape {
         }
         if due > 0 {
             self.noises.settle(&mut self.speakers);
+        }
+        if self.speakers.sounding() {
+            let unit = main.world().level.name.to_ascii_lowercase();
+            let bigfile = &self.bigfile;
+            let track = self.score.track_of(&unit, || main.world().level.source.bytes(bigfile).ok());
+            for _ in 0..due {
+                self.score.tick(track.as_deref(), self.listener.spectral);
+            }
         }
     }
 
