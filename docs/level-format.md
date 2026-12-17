@@ -102,8 +102,10 @@ Header fields are dwords, often called "slots" (slot `k` is byte `4k`).
 | Byte | Slot | Meaning | Class |
 |---|---|---|---|
 | `0x00` | `0x00` | pointer to the **room record** (§4) | CONFIRMED |
+| `0x04` | `0x01` | pointer to the material **light list**: ambient `r, g, b, pad`, `u32` count, pointer to that many 64-byte groups (`notes/object-lighting.md`) | CONFIRMED |
 | `0x08` / `0x0C` | `0x02` / `0x03` | count / pointer of `0x3C`-byte records (AI/path/trigger, role UNKNOWN) | CONFIRMED shape |
 | `0x3C` | | material back colour `r, g, b, pad` | CONFIRMED |
+| `0x54` | `0x15` | pointer to the spectral light list, the same shape | CONFIRMED |
 | `0x40` | | spectral back colour `r, g, b, pad` | CONFIRMED |
 | `0x44` | | material fog `u16 far, u16 near` | CONFIRMED |
 | `0x48` | | spectral fog `u16 far, u16 near` | CONFIRMED |
@@ -111,6 +113,7 @@ Header fields are dwords, often called "slots" (slot `k` is byte `4k`).
 | `0x78` | `0x1E` | placed-object count (equals the room's count) | CONFIRMED |
 | `0x7C` | `0x1F` | pointer to the placed objects, the same as the room's (364 of 364 units that have any) | CONFIRMED |
 | `0x98` | `0x26` | pointer to the unit's own NUL-terminated name | CONFIRMED |
+| `0x180` / `0x184` | `0x60` / `0x61` | pointers to Raziel's own light group in the material / spectral realm (367 / 366 units) | CONFIRMED |
 | `0xF8` | `0x3E` | the unit's own **id**, different in all 375 units (compared as `i16`). Monsters' allowed-zone lists name it (`notes/monster-perception.md` §5) | CONFIRMED |
 | `0xD0` / `0xD4` | `0x34` / `0x35` | start / end of the **link table** (§7) | CONFIRMED |
 | `0xE8` / `0xEC` | `0x3A` / `0x3B` | count / pointer of the places with sounds, 36 bytes each (114 units; `notes/sounds.md` §3) | CONFIRMED |
@@ -282,6 +285,7 @@ Evidence: `docs/notes/level-geometry.md` §2, `docs/notes/placed-flags.md`,
 | `0x30` | pointer to the **per-instance parameter list**, or 0: `u16 command, u16 count, count × i32`, ended by command `0`. On all 6142 shipped records it is null (5413) or such a list (729). Monsters read their initial behaviour, sense radius, vision cone, allowed zones and soul drop from it (`docs/notes/monster-params.md`) | CONFIRMED |
 | `0x38` | pointer to a sub-object block | CONFIRMED shape |
 | `0x44` | 3 × `i16` **spectral offset** (§6.1) | CONFIRMED |
+| `0x1E` / `0x40` | `u8` light group in the material / spectral list (`notes/object-lighting.md`) | CONFIRMED |
 
 The engine decodes the rotation (`--level-objects` prints `rot=x,y,z`) but does
 not turn the drawn models with it yet. The player is placed at the unit's `raziel` record when it arrives (this engine's rule,

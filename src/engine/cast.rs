@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use crate::engine::lighting::Shine;
 use crate::engine::live::LiveId;
 use crate::engine::scenes::SceneClip;
 use crate::object;
@@ -27,6 +28,11 @@ pub enum CastOrder {
     Clip(SceneClip),
     /// Stay at the frame it is at.
     Stop,
+    /// Light it with another group of the level's lights, in the material or
+    /// the spectral realm, or let the floor under it colour it or not.
+    Light(u8),
+    SpectralLight(u8),
+    Floor(bool),
 }
 
 /// A clip an object plays by order.
@@ -50,6 +56,7 @@ pub struct Part {
     /// A script took it or put it somewhere: our own patrol leaves it there.
     pub led: bool,
     pub playing: Option<Playing>,
+    pub shine: Shine,
 }
 
 /// What the model says about an object before any script does: whether it is
@@ -58,6 +65,8 @@ pub struct Part {
 pub struct Manner {
     pub undrawn: bool,
     pub shows: Shows,
+    /// Its groups of the level's lights, in each realm.
+    pub light: [u8; 2],
 }
 
 /// The clip of an object that no script has touched.
@@ -80,7 +89,7 @@ impl Manner {
             Some(clip) => Shows::Loop(clip),
             None => Shows::Still,
         };
-        Self { undrawn: flags & object::UNDRAWN != 0, shows }
+        Self { undrawn: flags & object::UNDRAWN != 0, shows, light: [0; 2] }
     }
 }
 
@@ -97,7 +106,8 @@ impl Cast {
     pub fn enter(&mut self, slot: usize, id: LiveId, flags: u32, manner: Manner) {
         let hidden = flags & HIDDEN != 0;
         self.roles.insert(slot, id);
-        let part = Part { undrawn: hidden || manner.undrawn, away: hidden, ..Part::default() };
+        let shine = Shine { groups: manner.light, ..Shine::default() };
+        let part = Part { undrawn: hidden || manner.undrawn, away: hidden, shine, ..Part::default() };
         self.parts.insert(id, part);
         let clip = match manner.shows {
             Shows::Own => return,
@@ -158,6 +168,9 @@ impl Cast {
             CastOrder::Solid(on) => part.away = !on,
             CastOrder::Take(on) => (part.taken, part.led) = (on, true),
             CastOrder::Place(_) => part.led = true,
+            CastOrder::Light(group) => part.shine.groups[0] = group,
+            CastOrder::SpectralLight(group) => part.shine.groups[1] = group,
+            CastOrder::Floor(on) => part.shine.floor = on,
             CastOrder::Stop => {
                 if let Some(playing) = &mut part.playing {
                     playing.stopped = true;
@@ -200,7 +213,7 @@ mod tests {
 
     #[test]
     fn an_object_stands_at_its_first_frame_until_a_script_moves_it() {
-        let mut cast = cast(0, Manner { undrawn: false, shows: Shows::Still });
+        let mut cast = cast(0, Manner { undrawn: false, shows: Shows::Still, light: [0; 2] });
         cast.tick();
         assert_eq!(shown(&cast), (0, 0));
         cast.obey(ACTOR, CastOrder::Clip(SceneClip { clip: 2, looping: true, ..SceneClip::default() }));
@@ -213,8 +226,18 @@ mod tests {
     }
 
     #[test]
+    fn an_object_starts_with_the_light_of_its_record_and_scripts_change_it() {
+        let mut lit = cast(0, Manner { light: [2, 1], ..Manner::default() });
+        assert_eq!(lit.part(ACTOR).map(|part| part.shine), Some(Shine { groups: [2, 1], floor: true }));
+        lit.obey(ACTOR, CastOrder::Light(4));
+        lit.obey(ACTOR, CastOrder::SpectralLight(0));
+        lit.obey(ACTOR, CastOrder::Floor(false));
+        assert_eq!(lit.part(ACTOR).map(|part| part.shine), Some(Shine { groups: [4, 0], floor: false }));
+    }
+
+    #[test]
     fn some_objects_move_by_themselves_and_monsters_do_as_they_think() {
-        let mut waving = cast(0, Manner { undrawn: false, shows: Shows::Loop(1) });
+        let mut waving = cast(0, Manner { undrawn: false, shows: Shows::Loop(1), light: [0; 2] });
         waving.tick();
         assert_eq!(shown(&waving), (1, 1));
         assert_eq!(cast(0, Manner::default()).part(ACTOR).expect("there").playing, None);
@@ -224,7 +247,7 @@ mod tests {
     fn a_record_can_hide_an_object_and_a_model_only_its_picture() {
         let hidden = cast(HIDDEN, Manner::default());
         assert_eq!((hidden.undrawn(ACTOR), hidden.away(ACTOR), hidden.free(ACTOR)), (true, true, false));
-        let host = cast(0, Manner { undrawn: true, shows: Shows::Own });
+        let host = cast(0, Manner { undrawn: true, shows: Shows::Own, light: [0; 2] });
         assert_eq!((host.undrawn(ACTOR), host.away(ACTOR), host.free(ACTOR)), (true, false, true));
     }
 

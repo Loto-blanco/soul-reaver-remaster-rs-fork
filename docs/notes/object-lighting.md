@@ -1,0 +1,104 @@
+# How objects are lit
+
+Status: CONFIRMED for the data and the choice of groups. The shading is the
+PlayStation light model. How the PC remaster's own shader uses the same values is
+not known.
+
+Rooms carry their light in their vertex colours (`realm-morph.md`). Objects do
+not: each one is lit by a **group** of three lights from the level, and by a back
+colour.
+
+## 1. The level's lights
+
+| Header | What |
+|---|---|
+| `0x04` | pointer to the material **light list** |
+| `0x54` | pointer to the spectral light list |
+| `0x180` | pointer to Raziel's own group in the material realm |
+| `0x184` | pointer to his own group in the spectral realm |
+
+A light list is an ambient colour `r, g, b, pad` (`88 88 88` in every level, and
+not used to light objects), a `u32` count and a pointer to that many groups.
+
+A group is 64 bytes, two 32-byte matrices:
+
+| Offset | What |
+|---|---|
+| `0x00` | 3 × 3 `i16`: a row per light, where it shines from, of length 4096 |
+| `0x12` | padding |
+| `0x14` | 3 × `i32`, always 0 |
+| `0x20` | 3 × 3 `i16`: a row per light, its colour `r, g, b`, 4096 for full |
+| `0x32` | padding (`CD CD` in Raziel's groups, which shows they are such matrices) |
+| `0x34` | 3 × `i32`, always 0 |
+
+`tools/py/light_census.py` reads them all. 315 levels have one material group and
+356 one spectral group; the most is 7. Every direction is a unit vector. 367 levels give
+Raziel his material group and 366 his spectral one.
+
+Reading the colour rows as lights, not as channels, is what makes Raziel pale
+green in the spectral realm. Read the other way he turns yellow, with no blue at
+all.
+
+## 2. The group of an object
+
+A placed record names a group in each list: byte `0x1E` for the material list
+and byte `0x40` for the spectral one (`level-format.md` §6). 6021 of 6142 records
+use group 0 in both.
+
+- A number past the end of the list goes back to 0. One equal to the length
+  takes a fixed group (three white lights, `0x808` each).
+- Without a spectral list the material group serves in both realms.
+- Raziel takes the level's groups for him (`0x180`/`0x184`) when they are
+  there, whatever his numbers say.
+- During a realm shift the material and the spectral group mix by the morph
+  weight.
+
+Scripts change the numbers: `5B` sets the material group, `5C` the spectral one
+(never used), and `67 = 0` stops the floor from colouring the object, `67 = 1`
+lets it again (`live-scenes.md`). Nearly all of their uses are on the player in
+the scenes.
+
+## 3. The back colour
+
+Raziel and the monsters take a back colour from the floor under them. The other
+objects keep a black one.
+
+- The floor is the triangle under the object, from 256 above its feet to 1280
+  below. The colours of its corners are mixed at the point, then made grey:
+  `(r·0x4C8 + g·0x964 + b·0x1D3) >> 12`. Above `0x44` the grey counts half.
+- The back colour moves a quarter of the way to that grey each frame.
+- Without a floor, or after `67 = 0`, it moves a sixteenth of the way to `0x30`
+  each frame.
+
+## 4. The light of a vertex
+
+This is the light model of the PlayStation, with the normal `n` of the vertex
+(length 4096):
+
+```
+facing[j] = clamp(direction[j] · n / 4096, 0, 0x7FFF)
+light[c]  = back[c] · 16 + Σ_j colour[j][c] · facing[j] / 4096
+shown[c]  = clamp(128 · light[c] / 4096, 0, 255)
+```
+
+A shown value of 128 draws the texture as it is, so light can make a texture up
+to twice as bright.
+
+## 5. In the engine
+
+`engine::lighting` reads the lists and computes groups, back colours and vertex
+colours. The scene lights every object of the player's unit with them, and the
+shader draws those vertices without its own light. The normals come from the
+mesh, joining the faces at each place.
+
+## Limits
+
+- The models' own normals (a number per vertex into a table of the program) are
+  not used.
+- The light scale of time of day, and an object flag that halves the light, are
+  not applied. Neither is the colour a nearby glowing object adds to the back
+  colour.
+- A realm shift mixes the light directions in a straight line. The original turns
+  them when they are far apart.
+- The back colour moves each drawn frame, not each game frame.
+- Objects of the units seen through a doorway keep the shader's light.

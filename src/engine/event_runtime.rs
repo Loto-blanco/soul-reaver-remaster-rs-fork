@@ -739,6 +739,9 @@ impl EventRuntime {
             (0x20, Val::Num(3)) => PlayerOrder::Stand,
             (0x53, Val::Vec3(place)) => PlayerOrder::Look(*place),
             (0x54, value) if !matches!(value, Val::Num(0)) => PlayerOrder::LookAway,
+            (0x5B, &Val::Num(group)) if group >= 0 => PlayerOrder::Light(group as u8),
+            (0x5C, &Val::Num(group)) if group >= 0 => PlayerOrder::SpectralLight(group as u8),
+            (0x67, value) => PlayerOrder::Floor(!matches!(value, Val::Num(0))),
             _ => return,
         });
     }
@@ -769,6 +772,9 @@ impl EventRuntime {
                 orders.push(CastOrder::Turn(rotation[2]));
             }
             (0x4E | 0x4F, _) => orders.push(CastOrder::Take(on == (attr == 0x4E))),
+            (0x5B, &Val::Num(group)) if group >= 0 => orders.push(CastOrder::Light(group as u8)),
+            (0x5C, &Val::Num(group)) if group >= 0 => orders.push(CastOrder::SpectralLight(group as u8)),
+            (0x67, _) => orders.push(CastOrder::Floor(on)),
             _ => {}
         }
         self.cast_orders.extend(orders.into_iter().map(|order| (placed.slot, order)));

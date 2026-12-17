@@ -63,6 +63,7 @@ pub mod input;
 #[allow(dead_code)]
 pub mod interaction;
 #[allow(dead_code)]
+pub mod lighting;
 pub mod live;
 #[allow(dead_code)]
 pub mod placed;

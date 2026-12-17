@@ -42,6 +42,7 @@ They run the same with `--headless`.
 | `game.42.68` / `69` | roll at once / in so many ticks |
 | `game.42.75` | the shot is at the end of its paths |
 | `player.53` / `54` | turn his head to a place / keep it as it is until he is given back |
+| `player.5B` / `5C` / `67` | his group of the level's lights in the material / spectral realm; whether the floor under him colours him (`object-lighting.md`) |
 | `game.52` / `51` | take every monster from its own mind, as `4E` does / give them back |
 
 He has arrived when he is within two frames of the place. The camera looks at a
@@ -63,6 +64,7 @@ script names.
 | `obj.1D.65` / `1E` / `66` / `28` | whose clips / which clip / frames to blend / where it begins, in the time units of the clip |
 | `obj.1D.2A` / `29` / `0D` / `6B` | play it over and over / once / once / stay at that start |
 | `obj.1D.0E` | stop at the frame it is at |
+| `obj.5B` / `5C` / `67` | its group of the level's lights in each realm; whether the floor under it colours it |
 
 - The orders before the last one put a clip together. Playing it leaves nothing
   for the next one: each begins again with clip 0, no host and no blend. This is
@@ -136,8 +138,6 @@ gives them back (`huba4`), or because the level's own scene runs at the same tim
 
 ## Limits
 
-- Not done: `5B` chooses which group of the level's lights lights an object, and
-  `67` whether the floor under it tints it. The engine does not light objects yet.
 - The souls and the flames of the bosses' rooms are effects in the original. Here
   they are the one triangle of their models.
 - When a clip that a monster plays once ends, it goes back to what it does by

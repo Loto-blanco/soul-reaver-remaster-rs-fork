@@ -160,6 +160,7 @@ use crate::engine::movers::Mover;
 use crate::engine::picture::{Fade, Shake};
 use crate::engine::cast::{Cast, CastOrder, Manner};
 use crate::engine::gaze::Gaze;
+use crate::engine::lighting::Shine;
 use crate::engine::soundscape::{Cue, SoundOrder};
 use crate::engine::scenes::{PlayerOrder, Puppet, SceneCue, SceneView};
 use crate::engine::switches::{Switch, Use};
@@ -480,6 +481,8 @@ pub struct FrameState {
     /// Raziel in the hands of a script, and what the window owes the scene.
     puppet: Option<Puppet>,
     gaze: Gaze,
+    /// How the scripts have Raziel lit.
+    player_shine: Shine,
     fade: Fade,
     shake: Shake,
     scene_cues: Vec<SceneCue>,
@@ -620,6 +623,7 @@ impl FrameState {
             pad: InputFrame::NONE,
             puppet: None,
             gaze: Gaze::default(),
+            player_shine: Shine::default(),
             fade: Fade::default(),
             shake: Shake::default(),
             scene_cues: Vec::new(),
@@ -1273,6 +1277,14 @@ impl FrameState {
         self.gaze
     }
 
+    /// How an object is lit, as the scripts have it.
+    pub fn shine(&self, id: LiveId) -> Shine {
+        if Some(id) == self.player {
+            return self.player_shine;
+        }
+        self.cast.part(id).map(|part| part.shine).unwrap_or_default()
+    }
+
     /// Take the player out of a script's hands.
     fn let_go(&mut self) {
         self.frozen = false;
@@ -1309,6 +1321,9 @@ impl FrameState {
             PlayerOrder::Face(yaw) => self.face_player(yaw as f32),
             PlayerOrder::Freeze(on) => self.frozen = on,
             PlayerOrder::Look(place) => self.gaze = Gaze::At(place),
+            PlayerOrder::Light(group) => self.player_shine.groups[0] = group,
+            PlayerOrder::SpectralLight(group) => self.player_shine.groups[1] = group,
+            PlayerOrder::Floor(on) => self.player_shine.floor = on,
             // Only a scene that holds him stops it.
             PlayerOrder::LookAway if self.puppet.is_none() || self.gaze == Gaze::Free => {}
             PlayerOrder::LookAway => self.gaze = Gaze::Kept,
@@ -2967,6 +2982,7 @@ mod tests {
             spectral_offset: [0; 3],
             params: Vec::new(),
             spline_offset: 0,
+            light_groups: [0; 2],
         }
     }
 
@@ -3169,6 +3185,18 @@ mod tests {
         assert!(!frame.world().collision.has_ground());
         frame.set_terrain(&[TerrainGroup { id: 3, flags: TerrainGroup::HIDDEN }]);
         assert_eq!(frame.world().collision, closed);
+    }
+
+    #[test]
+    fn scripts_change_how_raziel_is_lit() {
+        use crate::engine::{lighting::Shine, scenes::PlayerOrder};
+        let mut frame = FrameState::new(world_with_raziel());
+        tick(&mut frame, 0);
+        let player = frame.player.expect("a player");
+        assert_eq!(frame.shine(player), Shine::default());
+        frame.obey_scene(PlayerOrder::Light(3));
+        frame.obey_scene(PlayerOrder::Floor(false));
+        assert_eq!(frame.shine(player), Shine { groups: [3, 0], floor: false });
     }
 
     #[test]

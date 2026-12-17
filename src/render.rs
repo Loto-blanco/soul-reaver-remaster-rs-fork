@@ -1675,7 +1675,11 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let spec_intensity = s.r;
     let spec = pow(ndh, 32.0) * spec_intensity;
 
-    let lit = (d * (0.20 + 0.80 * ndl) + vec3<f32>(spec)) * in.color.rgb;
+    var lit = (d * (0.20 + 0.80 * ndl) + vec3<f32>(spec)) * in.color.rgb;
+    // An object lit by the level's lights: 128 of 255 is the texture as it is.
+    if (in.color.a < 0.5) {
+        lit = d * in.color.rgb * (255.0 / 128.0);
+    }
     var fog = 1.0;
     if (u.fog_params.z > 0.5 && u.fog_params.y > u.fog_params.x) {
         fog = clamp((u.fog_params.y - in.view_depth) / (u.fog_params.y - u.fog_params.x), 0.0, 1.0);

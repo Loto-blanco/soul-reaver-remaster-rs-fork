@@ -172,6 +172,9 @@ pub struct ObjectRecord {
     /// block; zero when it has none. A `campath` record uses it as its camera
     /// path (`docs/notes/campath-format.md` section 4).
     pub spline_offset: u32,
+    /// Its groups of the level's lights, in the material and the spectral realm
+    /// (`docs/notes/object-lighting.md`).
+    pub light_groups: [u8; 2],
 }
 
 /// One `campath` placed record, in placed order. `index` is the record's slot
@@ -523,6 +526,7 @@ const OBJECT_SPLINE_OFFSET: usize = 0x38;
 /// Spectral offset `dx, dy, dz` (`i16`) added to the position in the spectral
 /// realm (`docs/notes/realm-morph.md`).
 const OBJECT_SPECTRAL_OFFSET: usize = 0x44;
+const OBJECT_LIGHT_GROUPS: [usize; 2] = [0x1E, 0x40];
 
 /// Data-region range of `count` records at a data-base-relative `offset`.
 /// A zero count is always valid and reads nothing; a non-zero array that would
@@ -1087,6 +1091,7 @@ fn object_report(data: &[u8]) -> Result<ObjectReport, LevelError> {
                     .ok_or(LevelError::ObjectArrayOutOfRange)?,
             },
             spline_offset: read_u32(data, at + OBJECT_SPLINE_OFFSET).unwrap_or(0),
+            light_groups: OBJECT_LIGHT_GROUPS.map(|offset| data.get(at + offset).copied().unwrap_or(0)),
         });
     }
     Ok(report)
