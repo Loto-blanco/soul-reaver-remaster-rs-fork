@@ -31,6 +31,8 @@ pub struct LevelData {
     pub source: UnitSource,
     /// The experience being played; the next unit loads from it too.
     pub experience: Option<Arc<Experience>>,
+    /// The height of the unit's water surface; `None` without water.
+    pub water: Option<i32>,
 }
 
 /// The authored world: level identity, the placed-object database and the
@@ -110,6 +112,9 @@ impl World {
         world.morph = morph;
         world.doorways = doorways;
         world.paths = level::object_paths(&bytes, &report);
+        world.level.water = level::parse_pcm_bytes(&bytes)
+            .ok()
+            .and_then(|unit| bytes.get(unit.structure.data_base..).and_then(level::water_level));
         Ok(world)
     }
 

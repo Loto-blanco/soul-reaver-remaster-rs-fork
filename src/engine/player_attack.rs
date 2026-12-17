@@ -159,6 +159,7 @@ pub(crate) mod tests {
             grab_ticks: 0,
             flip_ticks: 0,
             gaits: None,
+            pelvis: 0,
         }
     }
 
