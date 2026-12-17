@@ -10,20 +10,23 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use crate::engine::doorway::Doorway;
 use crate::engine::frame::FrameState;
 use crate::engine::input::InputButton;
 use crate::engine::realm::Plane;
 use crate::campath::Campath;
 use crate::engine::movers::{Mover, PathOrder, Round};
 use crate::engine::cast::CastOrder;
-use crate::engine::scenes::{middle, PlayerOrder, Roll, SceneClip, SceneView, Shot, Track, Voices};
+use crate::engine::scenes::{CameraOrder, middle, PlayerOrder, Roll, SceneClip, SceneView, Shot, Track, Voices};
 use crate::engine::switches::Order;
 use crate::switch_data::{ENABLED, ON, TURNING_OFF, TURNING_ON};
 use crate::engine::world::World;
 use crate::event_decode::{self, Kind, Step, StepOp};
 use crate::event_script::{self, EventScript};
 use crate::level::{self, TerrainGroup};
+use crate::level_edit::{self, Experience};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Id {
@@ -130,6 +133,46 @@ fn spline_of(target: &Val) -> Option<(u16, Vec<(u16, &[i16])>)> {
     };
     attrs.push((*attr, inline.as_slice()));
     Some((desc, attrs))
+}
+
+/// The camera objects of the levels behind the doorways, read when a script
+/// first names one that its own level does not have.
+#[derive(Debug, Default)]
+struct NextLevels {
+    doorways: Vec<Doorway>,
+    experience: Option<Arc<Experience>>,
+    cameras: Option<HashMap<u32, Track>>,
+}
+
+impl NextLevels {
+    fn around(world: &World) -> Self {
+        Self { doorways: world.doorways.clone(), experience: world.level.experience.clone(), cameras: None }
+    }
+
+    fn camera(&mut self, id: u32, bigfile: &Path) -> Option<Track> {
+        let Self { doorways, experience, cameras } = self;
+        let cameras = cameras.get_or_insert_with(|| {
+            let read = |door: &Doorway| cameras_behind(door, bigfile, experience.as_deref());
+            doorways.iter().filter_map(read).flatten().collect()
+        });
+        cameras.get(&id).cloned()
+    }
+}
+
+/// The camera objects of the level behind `door`, in this level's coordinates.
+fn cameras_behind(door: &Doorway, bigfile: &Path, experience: Option<&Experience>) -> Option<Vec<(u32, Track)>> {
+    let bytes = level_edit::resolve(bigfile, &door.target, experience)?.bytes(bigfile).ok()?;
+    let data = bytes.get(level::parse_pcm_bytes(&bytes).ok()?.structure.data_base..)?;
+    let (_, report, _, _, doorways) = level::unit_world(&bytes).ok()?;
+    let twin = doorways.iter().find(|twin| twin.number == door.target_number)?;
+    let shift: [i32; 3] = std::array::from_fn(|axis| door.corner[axis] - twin.corner[axis]);
+    let cameras = level::campath_placements(&report.objects).into_iter().filter_map(|placed| {
+        let id = level::authored_instance_id(data, &report, placed.index)?;
+        let at = report.objects.get(placed.index)?.position;
+        let home = std::array::from_fn(|axis| i32::from(at[axis]) + shift[axis]);
+        Some((id, Track { path: Campath::parse(data, placed.spline_offset).ok(), home, behind: Some((door.number, shift)) }))
+    });
+    Some(cameras.collect())
 }
 
 /// What a chain of path attributes asks for. The last one names the deed; a range
@@ -248,6 +291,8 @@ pub struct EventRuntime {
     camera_mode: i32,
     camera_saved: Vec<i32>,
     camera_smooth: i32,
+    /// Where to look for a camera that this level does not have.
+    next_levels: NextLevels,
     /// The camera behind the player, where a shot may start from.
     behind: SceneView,
     camera_tilt: i32,
@@ -402,7 +447,7 @@ impl EventRuntime {
         let room = read_u32(&data, 0).filter(|room| *room != 0).map(|room| room as usize).unwrap_or(0);
         let signal_table = if room == 0 { 0 } else { read_u32(&data, room + 0x50).unwrap_or(0) as usize };
         let trigger_faces = level::trigger_faces(&data).unwrap_or_default();
-        let mut runtime = Self { data, script, states, positions, placed, here: HashMap::new(), pending, spent: HashSet::new(), once: false, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), movers: HashMap::new(), path_orders: Vec::new(), signal_values: HashMap::new(), signal_blocks, fired: Vec::new(), terrain: world.room.groups.clone(), switches: HashMap::new(), worked: HashMap::new(), orders: Vec::new(), actions: 0, plane: None, trigger_faces, signal_table, previous_player: None, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, behind: SceneView::default(), camera_tilt: 0, camera_roll: 0, camera_distance: 0, camera_focus: [None, None], shot: None, watched: None, roll: Roll::default(), bigfile: bigfile.to_path_buf(), voices: None, voice_end: 0, clips: HashMap::new(), cast_orders: Vec::new(), player_orders: Vec::new() };
+        let mut runtime = Self { data, script, states, positions, placed, here: HashMap::new(), pending, spent: HashSet::new(), once: false, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), movers: HashMap::new(), path_orders: Vec::new(), signal_values: HashMap::new(), signal_blocks, fired: Vec::new(), terrain: world.room.groups.clone(), switches: HashMap::new(), worked: HashMap::new(), orders: Vec::new(), actions: 0, plane: None, trigger_faces, signal_table, previous_player: None, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, next_levels: NextLevels::around(world), behind: SceneView::default(), camera_tilt: 0, camera_roll: 0, camera_distance: 0, camera_focus: [None, None], shot: None, watched: None, roll: Roll::default(), bigfile: bigfile.to_path_buf(), voices: None, voice_end: 0, clips: HashMap::new(), cast_orders: Vec::new(), player_orders: Vec::new() };
         runtime.signal(UNIT_LOADED);
         Some(runtime)
     }
@@ -619,6 +664,12 @@ impl EventRuntime {
         Some(self.shot.as_ref()?.view(self.roll.now))
     }
 
+    /// The doorway that the camera of the scene is behind: it stands in the
+    /// level on the other side.
+    pub fn scene_doorway(&self) -> Option<i32> {
+        self.shot.as_ref()?.doorway()
+    }
+
     /// The number of scenes that have begun and are not over.
     pub fn scenes_running(&self) -> usize {
         let scenes = self.script.signals.iter().zip(&self.pending).zip(&self.states);
@@ -657,10 +708,18 @@ impl EventRuntime {
     }
 
     /// What a camera order names: the path of a camera object, or its place.
-    fn track(&self, signal_index: usize, desc: u16) -> Option<Track> {
-        let home = self.instance_position(signal_index, desc)?;
-        let path = self.instance_id(signal_index, desc).and_then(|id| self.placed.get(&id)).and_then(|placed| placed.campath.clone());
-        Some(Track { path, home })
+    /// It can stand in a level next to this one.
+    fn track(&mut self, signal_index: usize, desc: u16) -> Option<Track> {
+        let id = self.instance_id(signal_index, desc)?;
+        let Some(home) = self.instance_position(signal_index, desc) else {
+            return self.next_levels.camera(id, &self.bigfile);
+        };
+        let path = self.placed.get(&id).and_then(|placed| placed.campath.clone());
+        Some(Track { path, home, behind: None })
+    }
+
+    fn order_camera(&mut self, order: CameraOrder) {
+        self.player_orders.push(PlayerOrder::Camera(order, self.camera_smooth == 0));
     }
 
     /// An order for the player with a place or a way to look.
@@ -744,11 +803,6 @@ impl EventRuntime {
             self.player_orders.push(PlayerOrder::Voice(path));
         }
         None
-    }
-
-    /// Current camera tilt angle in degrees recorded from script actions.
-    pub fn camera_tilt(&self) -> i32 {
-        self.camera_tilt
     }
 
     /// Resolve a type-3 Event descriptor of `signal_index`: the target signal
@@ -865,7 +919,7 @@ impl EventRuntime {
                     (Kind::Camera, 0x10, _) => Some(Val::Num(self.camera_mode)),
                     (Kind::Camera, 0x75, _) => Some(Val::Num(i32::from(self.shot.as_ref().is_none_or(Shot::over)))),
                     (Kind::Camera, 0x43, _) => Some(Val::Num(self.camera_smooth)),
-                    (Kind::Camera, 0x09 | 0x46, _) => Some(Val::Num(self.camera_tilt)),
+                    (Kind::Camera, 0x46, _) => Some(Val::Num(self.camera_tilt)),
                     (Kind::Camera, 0x68 | 0x69, _) => Some(Val::Num(self.camera_roll)),
                     (Kind::Camera, 0x47, _) => Some(Val::Num(self.camera_distance)),
                     (Kind::Game, attr, _) if attr != 0x42 => {
@@ -1093,13 +1147,20 @@ impl EventRuntime {
                         match *attr {
                             0x10 => self.set_camera(value, player_pos),
                             0x43 => self.camera_smooth = value,
-                            0x09 | 0x46 => self.camera_tilt = value,
+                            0x09 => self.order_camera(CameraOrder::Yaw(value)),
+                            0x46 => {
+                                self.camera_tilt = value;
+                                self.order_camera(CameraOrder::Tilt(value));
+                            }
                             0x68 | 0x69 => {
                                 self.camera_roll = value;
                                 let ticks = inline.first().filter(|_| *attr == 0x69).map_or(0, |ticks| (*ticks).max(0) as u32);
                                 self.roll.set(value, ticks);
                             }
-                            0x47 => self.camera_distance = value,
+                            0x47 => {
+                                self.camera_distance = value;
+                                self.order_camera(CameraOrder::Distance(value));
+                            }
                             _ => {}
                         }
                     }
@@ -1310,6 +1371,7 @@ mod tests {
             camera_mode: 0,
             camera_saved: Vec::new(),
             camera_smooth: 0,
+            next_levels: NextLevels::default(),
             behind: SceneView::default(),
             camera_tilt: 0,
             camera_roll: 0,
@@ -1482,15 +1544,18 @@ mod tests {
         assert_eq!(rt.camera_mode, 5);
         assert_eq!(rt.camera_mode(), 5);
         assert_eq!(rt.camera_saved, vec![0]);
-        let tilt = vec![
+        let tilt = |attr| vec![
             Step { word: 0, op: StepOp::PushGame },
             Step { word: 1, op: StepOp::Attr { target: Kind::Game, attr: 0x42, inline: Vec::new() } },
-            Step { word: 2, op: StepOp::Attr { target: Kind::Camera, attr: 0x09, inline: Vec::new() } },
+            Step { word: 2, op: StepOp::Attr { target: Kind::Camera, attr, inline: Vec::new() } },
             Step { word: 3, op: StepOp::PushConst(75) },
             Step { word: 4, op: StepOp::Assign },
         ];
-        assert_eq!(rt.exec_action(&tilt, 0, 0, 0, [0; 3], &mut armed), None);
-        assert_eq!(rt.camera_tilt(), 75);
+        for attr in [0x46, 0x47, 0x09] {
+            assert_eq!(rt.exec_action(&tilt(attr), 0, 0, 0, [0; 3], &mut armed), None);
+        }
+        let orders = [CameraOrder::Tilt(75), CameraOrder::Distance(75), CameraOrder::Yaw(75)];
+        assert_eq!(rt.take_player_orders(), orders.map(|order| PlayerOrder::Camera(order, true)));
         let restore = vec![
             Step { word: 0, op: StepOp::PushGame },
             Step { word: 1, op: StepOp::Attr { target: Kind::Game, attr: 0x42, inline: Vec::new() } },

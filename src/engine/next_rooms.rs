@@ -24,6 +24,8 @@ pub enum Sight {
     /// A camera that follows the player. It may have stayed behind a doorway the
     /// player came through; then it is in the next room and sees all of it.
     Follow { player: [i32; 3], eye: [i32; 3] },
+    /// A scene's camera that stands behind the doorway with this number.
+    Behind(i32),
 }
 
 /// What the window needs to draw one of those units.
@@ -94,6 +96,7 @@ pub fn seen<'a>(
         for (index, door) in place.doors.iter().enumerate() {
             let next = match sight {
                 Sight::Closed => None,
+                Sight::Behind(number) if index == 0 && door.number == number => Some(WHOLE_SCREEN),
                 Sight::Follow { player, eye } if index == 0 && door.crossed(player, eye) => Some(WHOLE_SCREEN),
                 _ => opening(&door.faces, mvp, transform),
             }?;
@@ -210,5 +213,10 @@ mod tests {
         let far = part(vec![door(0, 0), door(0, 10)]).expect("seen through both");
         assert!(far[0] > near[0] && far[2] < near[2], "{far:?} inside {near:?}");
         assert_eq!(part(vec![door(0, 0), door(30, 10)]), None, "hidden by the first wall");
+
+        let aside = [Place { name: "far".into(), shift: [0; 3], doors: vec![Doorway { number: 7, ..door(30, 0) }] }];
+        let sees = |sight| seen(&aside, &mvp, &SceneTransform::identity(), sight).first().map(|(_, part)| *part);
+        assert_eq!(sees(Sight::Behind(6)), None);
+        assert_eq!(sees(Sight::Behind(7)), Some(super::WHOLE_SCREEN), "the camera is in there");
     }
 }

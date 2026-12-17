@@ -34,7 +34,7 @@ camera mode 5 (`docs/notes/event-binding.md`). Headless mode prints one
   tick per 60 Hz frame). `under1` sets 20 at 450 then slews to 0 over 100
   ticks, slews 0->90 over 143 ticks at 1772, snaps 0 at 2044, 335 at 2214, 7 at
   2274 and 0 at 4774.
-- Camera tilt (`0x09` direct, `0x46` negated mod 360) is read by the follow
+- The yaw (`0x09`) and the tilt (`0x46`), both negated mod 360, are read by the follow
   camera, not by the mode-5 eye/look splines (the original's mode-5 math does
   not read it). The windowed player camera after the restore applies the
   recorded tilt (`under1` sets 75 at the restore tick 5954).

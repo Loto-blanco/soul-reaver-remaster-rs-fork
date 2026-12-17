@@ -7,7 +7,7 @@
 
 use crate::engine::collision::CollisionMesh;
 use crate::engine::player_physics::{TIME_MULT_PER_TICK, angle_diff, approach};
-use crate::engine::scenes::SceneView;
+use crate::engine::scenes::{CameraOrder, SceneView};
 
 /// From the point it looks at to the eye.
 pub const DISTANCE: i32 = 2250;
@@ -17,6 +17,8 @@ pub const TILT: i32 = 57;
 pub const FOCUS_HEIGHT: i32 = 352;
 /// How far the player can tilt it, up and down.
 const TILT_RANGE: [i32; 2] = [-400, 800];
+/// How near and far a script can put it.
+const REACH_RANGE: [i32; 2] = [512, 4096];
 /// His speed is this at least when he runs and the camera looks ahead.
 const RUNNING: i32 = 23;
 /// Standing still this long, the camera goes round behind him. After the
@@ -49,6 +51,9 @@ pub struct FollowCamera {
     distance: i32,
     reach: i32,
     tilt: i32,
+    wanted_tilt: i32,
+    /// How far the player has tilted it himself.
+    leaning: i32,
     /// Limit of the speed of the point it looks at.
     pace: i32,
     still: i64,
@@ -70,6 +75,8 @@ impl FollowCamera {
             distance: reach,
             reach,
             tilt,
+            wanted_tilt: tilt,
+            leaning: 0,
             pace: 200,
             still: -PATIENCE,
             before: who,
@@ -84,18 +91,44 @@ impl FollowCamera {
         self.yaw
     }
 
-    /// Whether it can still go to him from where it is.
-    pub fn near(&self, who: Followed) -> bool {
+    /// When it is too far to go to him, it starts again behind him.
+    pub fn keep(&mut self, who: Followed) {
         let target = focus_of(who);
-        length([0, 1, 2].map(|axis| target[axis] - self.focus[axis])) < LOST
+        if length([0, 1, 2].map(|axis| target[axis] - self.focus[axis])) >= LOST {
+            *self = Self { leaning: self.leaning, ..Self::behind(who, self.reach, self.wanted_tilt) };
+        }
     }
 
     /// The player turns it himself.
     pub fn turn(&mut self, yaw: i64, tilt: i32) {
         self.yaw = (self.yaw + yaw) & 0xfff;
         self.wanted = self.yaw;
-        self.tilt = (self.tilt + tilt).clamp(TILT + TILT_RANGE[0], TILT + TILT_RANGE[1]);
+        self.leaning = (self.leaning + tilt).clamp(TILT_RANGE[0], TILT_RANGE[1]);
         self.still = -HELD_PATIENCE;
+    }
+
+    /// Do what a script asks, at once or little by little.
+    pub fn obey(&mut self, order: CameraOrder, at_once: bool) {
+        match order {
+            CameraOrder::Distance(distance) => {
+                self.reach = distance.clamp(REACH_RANGE[0], REACH_RANGE[1]);
+                if at_once {
+                    self.distance = self.reach;
+                }
+            }
+            CameraOrder::Tilt(degrees) => {
+                self.wanted_tilt = angle_diff(0, units(degrees)) as i32;
+                if at_once {
+                    self.tilt = self.wanted_tilt;
+                }
+            }
+            CameraOrder::Yaw(degrees) => {
+                self.wanted = (1024 - units(degrees)) & 0xfff;
+                if at_once {
+                    self.yaw = self.wanted;
+                }
+            }
+        }
     }
 
     /// The same camera in the coordinates of another unit.
@@ -148,6 +181,8 @@ impl FollowCamera {
         }
 
         self.reach_out(walls);
+        let left = i64::from(self.wanted_tilt - self.tilt);
+        self.tilt = if left >> 2 == 0 { self.wanted_tilt } else { self.tilt + limited(left >> 2, 0x20) as i32 };
         let left = angle_diff(self.yaw, self.wanted);
         let (near, most) = if self.still > 0 { (left >> 2, 0x20) } else { (left >> 1, 0xa0) };
         self.yaw = (self.yaw + if near == 0 { left } else { limited(near, most) }) & 0xfff;
@@ -210,7 +245,7 @@ impl FollowCamera {
     }
 
     fn eye_at(&self, distance: i32) -> [i32; 3] {
-        let (sin, cos) = radians(i64::from(self.tilt)).sin_cos();
+        let (sin, cos) = radians(i64::from(self.tilt + self.leaning)).sin_cos();
         let [x, y] = self.along();
         let flat = f64::from(distance) * cos;
         let back = [-x * flat, -y * flat, f64::from(distance) * sin];
@@ -236,6 +271,10 @@ fn focus_of(who: Followed) -> [i32; 3] {
 
 fn radians(angle: i64) -> f64 {
     angle as f64 * std::f64::consts::TAU / 4096.0
+}
+
+fn units(degrees: i32) -> i64 {
+    i64::from(degrees.rem_euclid(360)) * 4096 / 360
 }
 
 fn angle_of(x: f32, y: f32) -> i64 {
@@ -309,6 +348,24 @@ mod tests {
             camera.tick(turned, &walls);
         }
         assert_eq!(camera.yaw(), 700, "the player wants it there");
+    }
+
+    #[test]
+    fn a_script_moves_it_at_once_or_little_by_little() {
+        let mut camera = FollowCamera::behind(START, DISTANCE, TILT);
+        camera.obey(CameraOrder::Distance(1600), true);
+        camera.obey(CameraOrder::Tilt(5), true);
+        assert_eq!((camera.distance, camera.tilt), (1600, 56), "5 degrees is what it always looks down");
+        camera.obey(CameraOrder::Tilt(30), false);
+        camera.obey(CameraOrder::Distance(9000), false);
+        camera.tick(START, &open());
+        assert!((56..100).contains(&camera.tilt) && (1600..1700).contains(&camera.distance));
+        for _ in 0..300 {
+            camera.tick(START, &open());
+        }
+        assert_eq!((camera.distance, camera.tilt), (4096, 341));
+        camera.obey(CameraOrder::Yaw(270), true);
+        assert_eq!(camera.yaw(), 2048);
     }
 
     #[test]
