@@ -2,11 +2,14 @@
 and the instrument zones (docs/notes/music.md).
 
 Usage: python music_census.py <MUSIC dir> [--dll <sr1.dll>] [--dump TRACK SEQUENCE]
+                                           [--levels <BIGFILE.DAT>]
 
 With --dll it also looks the chip tables up in the executable by their values
 (the pitch run 128, 135, 143, ... and the gaussian weights as the emulator
 stores them, four a phase) and checks them against src/music.rs and src/spu.rs.
-With --dump it prints one sequence's events, a track a line.
+With --dump it prints one sequence's events, a track a line. With --levels it
+reads every level's two-letter track (header +0xF4) and checks that both realm
+versions of it are in the folder.
 """
 import collections
 import glob
@@ -171,6 +174,26 @@ def check_tables(dll, repository):
     print('gaussian weights found in the executable:', data.find(arranged) >= 0)
 
 
+def levels(folder, bigfile):
+    """Every level's track, and the realm versions missing from the folder."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from level_params import units
+    present = {name.upper() for name in os.listdir(folder)}
+    tracks = collections.Counter()
+    missing = collections.Counter()
+    for _, region in units(bigfile):
+        at = u32(region, 0xF4) if len(region) >= 0xF8 else 0
+        name = region[at:at + 3] if 0 < at < len(region) - 3 else b''
+        if len(name) == 3 and name[2] == 0 and name[:2].isalpha():
+            track = name[:2].decode().upper()
+            tracks[track] += 1
+            missing.update(track + realm for realm in ('MA', 'SP') if track + realm not in present)
+        else:
+            tracks['(none)'] += 1
+    print('levels by track:', ', '.join(f'{name} {count}' for name, count in tracks.most_common()))
+    print('realm versions missing:', dict(missing) or 'none')
+
+
 def main(argv):
     if not argv:
         print(__doc__)
@@ -179,6 +202,9 @@ def main(argv):
     if '--dump' in argv:
         at = argv.index('--dump')
         dump(folder, argv[at + 1], int(argv[at + 2]))
+        return 0
+    if '--levels' in argv:
+        levels(folder, argv[argv.index('--levels') + 1])
         return 0
     census(folder)
     if '--dll' in argv:

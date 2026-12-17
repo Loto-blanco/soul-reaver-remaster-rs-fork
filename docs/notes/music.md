@@ -178,21 +178,35 @@ work at 44100.
 
 ## 7. The game
 
-The parts below are read but not yet played by the engine.
+`src/engine/score.rs` plays the first four points in the window; the rest are
+read but not yet played.
 
 - **Which track.** Every 30 frames the game looks at the current level:
-  - The header pointer at `0xF4` names a two-letter track: 371 levels in the
-    retail archive.
-  - It adds `ma` or `sp` for the realm it started in (`ALMA`, `ALSP`, ...).
-  - If no name is given, the music fades out.
+  - The header pointer at `0xF4` names a two-letter track. In the retail
+    archive 371 levels name one of 11 tracks, and 4 name none.
+    `music_census.py --levels` finds both realm versions of every one.
+  - It adds `ma` or `sp` for the realm the music was started in (`ALMA`,
+    `ALSP`, ...).
+  - If no name is given, the music fades out with step −1. Then the game
+    stops and empties every slot, unloads bank 0 and fades back to 127 with
+    step 1, so the next track starts at full volume.
 - **Changing track.**
   - Nothing loaded: load the track into bank 0, load sequence 0 in slot 0
     and play it.
-  - Another track loaded: load the transition bank `uwtr` into bank 1, set
-    variable `0x7F` to 1 (the conductor then plays its way to an end event),
-    then load the new track into bank 0.
-- **Realm shift.** The game fades the music out, unloads bank 0 and loads the
-  other realm's version.
+  - Another track loaded:
+    1. Load the transition bank `uwtr` into bank 1 and set variable `0x7F` to 1.
+    2. The conductor plays its way to an end event; every conductor sets
+       `0x7F` back to 0 just before it.
+    3. On that end, start sequence 0 of bank 1, the bridge, then load the new
+       track into bank 0 and set `0x7F` to 1 again.
+    4. When the bridge ends, start the new track and unload bank 1.
+- **Realm shift.** Shifts are queued (at most three). Each one fades the music
+  out with step −3, then stops every slot and unloads bank 0. The next look
+  comes at once and loads the other realm's version as a first track.
+- **Fades.** A fade moves its level by its step every other driver step, and
+  calls back when it reaches the target. The music's master volume is that
+  level times the options' music volume over 127; the remaster takes the
+  options' volume as 127.
 - **Variables from the game.** A `0x5D` message sets a variable to a value.
   Level scripts carry orders like `game.42.5D(120,2)`. Whether those are the
   same message is not checked yet.
@@ -205,9 +219,11 @@ The parts below are read but not yet played by the engine.
 
 ## Limits
 
-- The engine plays the music only through `--music`: one track, as the game
-  starts it, written to a `.wav`; `--set` changes a variable at a given second.
-  The window does not play it yet (§7).
+- The window plays the level's track, changes it and follows the realm (§7),
+  but no variable is set by the game yet: the `0x5D` orders and the game
+  modes are left out. `--music` plays one track to a `.wav`, and `--set`
+  changes a variable at a given second.
+- The options' music volume is not read; the fades run on the full 127.
 - No reverb yet, so voices of zones with mode 4 sound dry.
 - The driver steps on 1024 samples at 44100 Hz. The remaster steps on 1024
   samples at the device rate, so at 48000 Hz its steps are shorter and hold
