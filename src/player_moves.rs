@@ -27,6 +27,18 @@ pub const HAND_BONES: [usize; 2] = [31, 41];
 pub const STANDING: usize = 0;
 pub const RUNNING: usize = 10;
 
+/// `block + 0x1C`: his gait records with nothing in hand
+/// (`docs/notes/raziel-animation.md` §3c). Each is 8 bytes: the clip of each
+/// of the three sections, the blend-in, the mode (`2` loops), the alpha and
+/// a 16-bit start frame. `+0x00` starts a walk, `+0x10` ends one.
+const GAITS: usize = 0x1C;
+const START_GAIT: usize = 0x00;
+const STOP_GAIT: usize = 0x10;
+/// The clips that turn him on the spot, to his left and to his right, with
+/// their blend-in.
+pub const TURN_CLIPS: [usize; 2] = [53, 54];
+const TURN_BLEND: u8 = 2;
+
 /// What he does when he has stood idle for long.
 pub const FIDGET_CLIP: usize = 24;
 pub const FIDGET_BLEND: i64 = 3;
@@ -98,6 +110,47 @@ pub struct PlayerMoves {
     pub grab_ticks: u64,
     /// How long his clip after a blow rolled a block over takes, in ticks.
     pub flip_ticks: u64,
+    /// The clips that start, end and turn his walk.
+    pub gaits: Option<Gaits>,
+}
+
+/// One gait record and the motion of its first section's clip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gait {
+    pub clips: [usize; 3],
+    pub blend: u8,
+    pub motion: MonsterClip,
+}
+
+impl Gait {
+    fn parse(record: &[u8], animation: &SraAnimation) -> Option<Self> {
+        let clips = [record[0], record[1], record[2]].map(usize::from);
+        Self::of(clips, *record.get(3)?, animation)
+    }
+
+    fn of(clips: [usize; 3], blend: u8, animation: &SraAnimation) -> Option<Self> {
+        let motion = MonsterClip::read(animation, clips[0], 0x1000, i64::from(blend), 0)?;
+        Some(Self { clips, blend, motion })
+    }
+}
+
+/// The start of a walk, its end, and the turns on the spot (left, right).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gaits {
+    pub start: Gait,
+    pub stop: Gait,
+    pub turn: [Gait; 2],
+}
+
+fn gaits(data: &[u8], block: usize, animation: &SraAnimation) -> Option<Gaits> {
+    let table = u32_at(data, block + GAITS).filter(|&table| table != 0)?;
+    let record = |at: usize| data.get(table + at..table + at + 8);
+    let turn = |side: usize| Gait::of([TURN_CLIPS[side]; 3], TURN_BLEND, animation);
+    Some(Gaits {
+        start: Gait::parse(record(START_GAIT)?, animation)?,
+        stop: Gait::parse(record(STOP_GAIT)?, animation)?,
+        turn: [turn(0)?, turn(1)?],
+    })
 }
 
 fn u32_at(data: &[u8], at: usize) -> Option<usize> {
@@ -149,7 +202,8 @@ impl PlayerMoves {
         let flip = MonsterClip::read(animation, crate::engine::blocks::FLIP_CLIP, 0x1000, 0, 0);
         let flip_ticks = flip.map_or(0, |clip| (clip.duration() / 100) as u64 * 2);
         let hand_radius = hands.map(|hand| hand.map_or(0, |hand| hand.radius));
-        Some(Self { combos, clips, hand_radius, fidget_ticks, grab_ticks, flip_ticks })
+        let gaits = gaits(data, block, animation);
+        Some(Self { combos, clips, hand_radius, fidget_ticks, grab_ticks, flip_ticks, gaits })
     }
 
     /// Read the player's `.SRA` from the `OBJECT` folder beside the archive.

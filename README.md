@@ -20,7 +20,7 @@ game and its numbers are the same. Where something differs, the note says how.
 | Raziel: walk, jump, high jump, crouch, glide, fall | **like the original** | [notes](docs/notes/player-physics.md) |
 | Camera behind Raziel, steering | **like the original** | `W` goes away from the camera, the mouse (button held) turns it; how it keeps off walls is ours ([notes](docs/notes/follow-camera.md)) |
 | Raziel against walls, steps and slopes | **works** | his real size, as one simple shape |
-| Animations | **like the original** for what each one already does | [how they were deciphered](docs/how-it-was-deciphered.md) |
+| Animations | **like the original** for what each one already does | Raziel starts and stops his walk and turns on the spot with the game's clips ([notes](docs/notes/raziel-animation.md)); [how they were deciphered](docs/how-it-was-deciphered.md) |
 | Material and spectral realm, deformation, colours and fog | **like the original** | [how they were deciphered](docs/how-it-was-deciphered.md) |
 | Light on objects | **like the original** in its data | each object takes its group of the level's three lights in each realm, and Raziel and the monsters the colour of the floor under them; the scripts change both. The models' own normals and the time of day are not used ([notes](docs/notes/object-lighting.md)) |
 | Health, damage, dying | **like the original**, without coming back to life | [notes](docs/notes/player-health.md) |

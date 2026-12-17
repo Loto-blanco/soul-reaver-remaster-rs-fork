@@ -117,6 +117,7 @@ impl Swing {
             leave_frames: attack.leave,
             serial: self.play.serial(),
             torso: self.running(),
+            sections: None,
         })
     }
 }
@@ -157,6 +158,7 @@ pub(crate) mod tests {
             fidget_ticks: 0,
             grab_ticks: 0,
             flip_ticks: 0,
+            gaits: None,
         }
     }
 

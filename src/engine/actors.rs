@@ -846,6 +846,8 @@ pub struct StateClip {
     pub serial: u64,
     /// Only the torso (section 1) plays it.
     pub torso: bool,
+    /// A clip for each section when they differ; `None` plays `clip` on all.
+    pub sections: Option<[usize; 3]>,
 }
 
 impl From<PlayerClip> for StateClip {
@@ -858,6 +860,7 @@ impl From<PlayerClip> for StateClip {
             leave_frames: clip.leave_frames,
             serial: clip.serial,
             torso: clip.torso,
+            sections: clip.sections,
         }
     }
 }
@@ -1211,7 +1214,8 @@ impl ActorAnimation {
                 out_alpha: 0,
                 clips: [state.clip as i8, -1, -1],
             };
-            return self.pose_from(tick, fps, [state.clip; 3], Some(record), start, state.mode, u64::from(state.first));
+            let clips = state.sections.unwrap_or([state.clip; 3]);
+            return self.pose_from(tick, fps, clips, Some(record), start, state.mode, u64::from(state.first));
         }
         self.map_poses(tick, fps, policy)
     }
@@ -2694,7 +2698,7 @@ mod tests {
         assert_eq!(actor.playing.map(|(clip, _)| clip), Some(0));
 
         let once = crate::sra::PlaybackLoop::Once;
-        let state = |clip, interp_frames| super::StateClip { clip, interp_frames, first: 0, mode: once, leave_frames: 0, serial: 0, torso: false };
+        let state = |clip, interp_frames| super::StateClip { clip, interp_frames, first: 0, mode: once, leave_frames: 0, serial: 0, torso: false, sections: None };
         actor.force_clip(3, Some(state(34, 2)));
         actor.poses(3, fps, loop_);
         assert!(actor.blend.is_some(), "the switch interpolates from the idle pose");
@@ -2733,6 +2737,7 @@ mod tests {
             leave_frames: 0,
             serial: 1,
             torso: false,
+            sections: None,
         };
         assert!(actors.force_clip_by_name("UNDHOST", 5, Some(clip)));
         assert_eq!(actors.resolved()[0].forced, Some((clip, 5)));
