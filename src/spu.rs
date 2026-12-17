@@ -2,9 +2,12 @@
 //! (`docs/notes/music.md`). A voice reads 16-byte ADPCM blocks from a sample
 //! bank, steps through them at a pitch where 4096 plays 44100 samples a
 //! second, smooths them with the chip's gaussian table and shapes them with
-//! an ADSR envelope. Reverb is not done yet.
+//! an ADSR envelope. Voices may also feed the reverb, which the chip adds to
+//! what it plays.
 
 use std::sync::Arc;
+
+use crate::reverb::Reverb;
 
 /// Samples a second the chip makes.
 pub const RATE: u32 = 44_100;
@@ -17,6 +20,9 @@ const BLOCK_SPAN: u32 = 0x1_C000;
 const FASTEST: u16 = 0x4000;
 const FILTERS: [(i32, i32); 5] = [(0, 0), (60, 0), (115, -52), (98, -55), (122, -60)];
 const LOUDEST: i32 = 0x7FFF;
+/// The chip's main volume as the game leaves it, and the reverb's.
+const MAIN_VOLUME: i64 = 0x3FFF;
+const REVERB_VOLUME: i64 = 10_000;
 
 /// What an envelope is doing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,6 +119,8 @@ pub struct Voice {
     /// Left and right, up to 0x3FFF.
     pub volume: [i32; 2],
     pub envelope: Envelope,
+    /// Whether the voice also feeds the reverb.
+    pub reverb: bool,
 }
 
 impl Voice {
@@ -129,6 +137,7 @@ impl Voice {
             pitch,
             volume,
             envelope: Envelope::new(adsr[0], adsr[1]),
+            reverb: false,
         }
     }
 
@@ -199,26 +208,38 @@ impl Voice {
         self.counter += u32::from(self.pitch.min(FASTEST));
         let value = (value * self.envelope.level) >> 15;
         self.envelope.tick();
-        self.volume.map(|side| (value * side) >> 14)
+        // The chip keeps a volume doubled and takes the top half of the product.
+        self.volume.map(|side| value.wrapping_mul(side * 2) >> 16)
     }
 }
 
-/// Up to 24 voices, added up.
+/// Up to 24 voices, added up, and the reverb of those that feed it.
 #[derive(Clone, Debug, Default)]
 pub struct Spu {
     pub voices: [Option<Voice>; VOICES],
+    reverb: Reverb,
 }
 
 impl Spu {
-    /// The next sample of every voice together, left and right.
+    /// The next sample of every voice together, left and right: the voices
+    /// at the main volume and the reverb at its own, each `>> 13`.
     pub fn next(&mut self) -> [i16; 2] {
-        let mut sum = [0i32; 2];
+        let mut dry = [0i32; 2];
+        let mut send = [0i32; 2];
         for voice in self.voices.iter_mut().flatten() {
             let [left, right] = voice.next();
-            sum[0] += left;
-            sum[1] += right;
+            dry[0] += left;
+            dry[1] += right;
+            if voice.reverb {
+                send[0] += left;
+                send[1] += right;
+            }
         }
-        sum.map(|side| side.clamp(-0x8000, 0x7FFF) as i16)
+        let wet = self.reverb.next(send);
+        [0, 1].map(|side| {
+            let mixed = ((i64::from(wet[side]) * REVERB_VOLUME) >> 13) + ((i64::from(dry[side]) * (MAIN_VOLUME * 2)) >> 13);
+            mixed.clamp(-0x7FFF, 0x7FFF) as i16
+        })
     }
 }
 
@@ -356,5 +377,19 @@ mod tests {
         let mut voice = Voice::start(bank(&[block(4, 0); 2]), 0, 0x1000, [0x3FFF, 0], [0x000F, 0]);
         let [left, right] = (0..20).map(|_| voice.next()).last().unwrap();
         assert!(left > 0 && right == 0, "{left} {right}");
+    }
+
+    #[test]
+    fn only_voices_that_feed_the_reverb_echo() {
+        let echo = |reverb: bool| {
+            let mut spu = Spu::default();
+            let mut voice = Voice::start(bank(&[block(4, 1)]), 0, 0x1000, [0x3FFF, 0x3FFF], [0x000F, 0]);
+            voice.reverb = reverb;
+            spu.voices[0] = Some(voice);
+            // The voice is long gone after its one block; what is left is the echo.
+            (0..4000).map(|_| spu.next()).skip(200).filter(|side| *side != [0, 0]).count()
+        };
+        assert_eq!(echo(false), 0);
+        assert!(echo(true) > 100, "{}", echo(true));
     }
 }

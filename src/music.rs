@@ -18,6 +18,8 @@ const TRACKS: usize = 16;
 const CHANNELS: usize = 16;
 /// An event further off than this many ticks never comes.
 const NEVER: u32 = 1_000_000;
+/// The zone mode whose notes also feed the reverb.
+const REVERB_MODE: u8 = 4;
 const LOOPS: usize = 4;
 /// Events one track may play in one pass, and passes in one step at most.
 const PER_PASS: usize = 3;
@@ -562,7 +564,9 @@ impl Music {
             let volume = levels(square(velocity), channel.pan, &zone, program.volume, channel.volume, slot_volume, master);
             let pitch = pitch(sounding_key, &zone, channel.bend);
             let adsr = [zone.adsr1, zone.adsr2];
-            self.spu.voices[index] = Some(Voice::start(song.samples.clone(), at as usize, pitch, volume, adsr));
+            let mut voice = Voice::start(song.samples.clone(), at as usize, pitch, volume, adsr);
+            voice.reverb = zone.mode == REVERB_MODE;
+            self.spu.voices[index] = Some(voice);
             self.notes[index] = Some(Note { tag, sounding_key, velocity, zone, program_volume: program.volume, released: false });
             self.tally.notes += 1;
         }

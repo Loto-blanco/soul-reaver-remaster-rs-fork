@@ -6,7 +6,9 @@ Usage: python music_census.py <MUSIC dir> [--dll <sr1.dll>] [--dump TRACK SEQUEN
 
 With --dll it also looks the chip tables up in the executable by their values
 (the pitch run 128, 135, 143, ... and the gaussian weights as the emulator
-stores them, four a phase) and checks them against src/music.rs and src/spu.rs.
+stores them, four a phase) and checks them against src/music.rs and src/spu.rs;
+and the reverb's "studio medium" registers and the run of work-area starts
+(one a preset, "studio medium" fourth) against src/reverb.rs.
 With --dump it prints one sequence's events, a track a line. With --levels it
 reads every level's two-letter track (header +0xF4) and checks that both realm
 versions of it are in the folder.
@@ -172,6 +174,15 @@ def check_tables(dll, repository):
     print('semitone steps found in the executable:', data.find(struct.pack('<85h', *steps)) >= 0)
     arranged = b''.join(struct.pack('<4h', gauss[0xFF - phase], gauss[0x1FF - phase], gauss[0x100 + phase], gauss[phase]) for phase in range(256))
     print('gaussian weights found in the executable:', data.find(arranged) >= 0)
+    reverb = open(os.path.join(repository, 'src', 'reverb.rs'), encoding='utf-8').read()
+    body = re.search(r'const STUDIO_MEDIUM: \[u16; 32\] = \[(.*?)\];', reverb, re.S).group(1)
+    registers = [int(number, 16) for number in re.findall(r'0x[0-9A-Fa-f]+', body)]
+    start = int(re.search(r'const STUDIO_MEDIUM_START: i32 = (0x[0-9A-Fa-f]+);', reverb).group(1), 16)
+    preset = data.find(struct.pack('<32H', *registers))
+    print('studio medium reverb found in the executable:', preset >= 0)
+    # The presets are 0x44 bytes apart, "off" first; the starts follow the tenth.
+    starts = struct.unpack_from('<10H', data, preset - 3 * 0x44 + 10 * 0x44 + 4) if preset >= 0 else ()
+    print('studio medium work area starts at', hex(starts[3]) if starts else None, 'as in src/reverb.rs:', bool(starts) and starts[3] == start)
 
 
 def levels(folder, bigfile):

@@ -122,6 +122,7 @@ mod sra;
 mod sfx;
 mod snd;
 mod spu;
+mod reverb;
 mod music;
 mod textures;
 mod textures_object;
