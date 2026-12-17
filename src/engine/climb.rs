@@ -159,6 +159,87 @@ pub fn grab(world: &CollisionMesh, climbable: &CollisionMesh, at: [i32; 3], faci
     Some((yaw.round() as i64) & 0xfff)
 }
 
+/// The ledge lines: open at [`GRAB_HEIGHTS`]`[0]` ahead and above him up to
+/// [`CLEAR_ABOVE`], a wall at [`GRAB_HEIGHTS`]`[1]`, and a level top found
+/// [`INTO_WALL`] past its face, coming down [`TOP_SPAN`].
+pub const CLEAR_ABOVE: [i32; 2] = [144, 672];
+pub const INTO_WALL: i32 = 16;
+pub const TOP_SPAN: i32 = 144;
+/// A ledge's top is level: its normal's up part over `0xB50` of `0x1000`.
+const LEVEL_TOP: f64 = 0xB50 as f64 / 4096.0;
+/// Hanging, his root is this far from the wall and this far under the top.
+pub const HANG_OUT: i32 = 196;
+pub const HANG_DOWN: i32 = 498;
+
+/// A ledge he hangs from: where his root goes and the facing into the wall.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ledge {
+    pub at: [i32; 3],
+    pub facing: i64,
+}
+
+/// The ledge ahead of Raziel at `at`, or `None` (`docs/notes/ledges.md`).
+pub fn ledge(world: &CollisionMesh, at: [i32; 3], facing: i64) -> Option<Ledge> {
+    let (from, to) = ahead(at, facing, [0, 0, GRAB_HEIGHTS[0]], GRAB_REACH);
+    if world.line_face(from, to).is_some() {
+        return None;
+    }
+    if world.line_face(point(at, facing, [0, 0, CLEAR_ABOVE[0]]), point(at, facing, [0, 0, CLEAR_ABOVE[1]])).is_some() {
+        return None;
+    }
+    let (from, to) = ahead(at, facing, [0, 0, GRAB_HEIGHTS[1]], GRAB_REACH);
+    let (part, normal) = world.line_face(from, to)?;
+    if !steep(normal) {
+        return None;
+    }
+    let hit = [0, 1, 2].map(|axis| from[axis] + (f64::from(to[axis] - from[axis]) * part).round() as i32);
+    // The normal's side that looks at him, flattened.
+    let toward = perception::turned([0, -1, 0], facing + 0x400);
+    let sign = if normal[HORIZONTAL_A] * toward[0] + normal[HORIZONTAL_B] * toward[1] > 0 { 1.0 } else { -1.0 };
+    let flat = [sign * normal[HORIZONTAL_A] as f64, sign * normal[HORIZONTAL_B] as f64];
+    let length = flat[0].hypot(flat[1]);
+    let inward = [flat[0] / length, flat[1] / length];
+    let inside = |point: [i32; 3], by: f64| {
+        let mut point = point;
+        point[HORIZONTAL_A] += (inward[0] * by).round() as i32;
+        point[HORIZONTAL_B] += (inward[1] * by).round() as i32;
+        point
+    };
+    let mut top_from = inside(hit, f64::from(INTO_WALL));
+    top_from[UP] += TOP_SPAN;
+    let (down, top_normal) = world.line_face(top_from, inside(hit, f64::from(INTO_WALL)))?;
+    let top_length = (top_normal.iter().map(|part| (*part as f64).powi(2)).sum::<f64>()).sqrt();
+    if (top_normal[UP] as f64).abs() <= LEVEL_TOP * top_length {
+        return None;
+    }
+    let top = top_from[UP] - (f64::from(TOP_SPAN) * down).round() as i32;
+    // His root: out from the wall's plane by `HANG_OUT`, `HANG_DOWN` under
+    // the top. The plane goes through the hit.
+    let offset = f64::from(at[HORIZONTAL_A] - hit[HORIZONTAL_A]) * inward[0] + f64::from(at[HORIZONTAL_B] - hit[HORIZONTAL_B]) * inward[1];
+    let mut hang = at;
+    hang[HORIZONTAL_A] -= (inward[0] * (offset + f64::from(HANG_OUT))).round() as i32;
+    hang[HORIZONTAL_B] -= (inward[1] * (offset + f64::from(HANG_OUT))).round() as i32;
+    hang[UP] = top - HANG_DOWN;
+    let yaw = crate::pose::binary_yaw_from_direction(inward[0] as f32, inward[1] as f32)?;
+    Some(Ledge { at: hang, facing: (yaw.round() as i64) & 0xfff })
+}
+
+/// Raziel at a ledge: taking hold, hanging, or pulling himself up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hang {
+    Grab(Play),
+    Hold(Play),
+    Pull(Play),
+}
+
+impl Hang {
+    pub fn play(&self) -> &Play {
+        match self {
+            Self::Grab(play) | Self::Hold(play) | Self::Pull(play) => play,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,6 +276,28 @@ mod tests {
         assert_eq!(grab(&world, &climbable, [0, 200, 600], TO_WALL), None, "out of reach");
         let plain = CollisionMesh::default();
         assert_eq!(grab(&world, &plain, [0, -100, 600], TO_WALL), None, "not climbable");
+    }
+
+    /// A block whose face is across `y = -300` and whose top is at `top`.
+    fn block(top: i32) -> CollisionMesh {
+        let vertices = vec![
+            [-1000, -300, 0], [1000, -300, 0], [1000, -300, top], [-1000, -300, top],
+            [-1000, -2000, top], [1000, -2000, top],
+        ];
+        CollisionMesh::from_room_triangles(&vertices, &[[0, 1, 2], [0, 2, 3], [3, 2, 5], [3, 5, 4]])
+    }
+
+    #[test]
+    fn a_ledge_ahead_between_the_two_heights_is_hung_from() {
+        let world = block(1000);
+        // His root 520 under the top: the wall at 400 up, open at 544.
+        let hang = ledge(&world, [30, -100, 480], TO_WALL - 200).expect("a ledge");
+        assert_eq!(hang.facing, TO_WALL);
+        assert_eq!(hang.at, [30, -300 + HANG_OUT, 1000 - HANG_DOWN]);
+        assert_eq!(ledge(&world, [0, -100, 300], TO_WALL), None, "the top is too high");
+        assert_eq!(ledge(&world, [0, -100, 700], TO_WALL), None, "too low: open at 400");
+        assert_eq!(ledge(&world, [0, 300, 480], TO_WALL), None, "out of reach");
+        assert_eq!(ledge(&world, [0, -100, 480], 1024), None, "facing away");
     }
 
     #[test]

@@ -608,6 +608,8 @@ pub struct FrameState {
     /// Raziel on a wall (`climb.rs`), the clips started there, and whether
     /// he let go of one and has not stood since.
     player_climb: Option<Climb>,
+    /// Raziel at a ledge (`climb.rs`).
+    player_ledge: Option<climb::Hang>,
     climb_plays: u64,
     let_go_of_wall: bool,
     /// His ability bits; the Lost Levels and the demo give him a fixed set.
@@ -719,6 +721,7 @@ impl FrameState {
             stride: Stride::Still,
             strides: 0,
             player_climb: None,
+            player_ledge: None,
             climb_plays: 0,
             let_go_of_wall: false,
             player_abilities: 0,
@@ -1234,6 +1237,15 @@ impl FrameState {
         }
         if let Some(clip) = self.climb_clip() {
             return Some(clip);
+        }
+        if let (Some(ledges), Some(hang)) = (self.player_moves.ledges.as_ref(), self.player_ledge.as_ref()) {
+            let gait = match hang {
+                climb::Hang::Grab(_) => &ledges[0],
+                climb::Hang::Hold(_) => &ledges[1],
+                climb::Hang::Pull(_) => &ledges[2],
+            };
+            let clip = if gait.looping { PlayerClip::looped(gait.clips[0], gait.blend) } else { PlayerClip::once(gait.clips[0], gait.blend) };
+            return Some(PlayerClip { serial: hang.play().serial(), sections: Some(gait.clips), ..clip });
         }
         if self.player_crouching {
             // The crouch state's hold: clip 4, 8 interpolation frames, loop.
@@ -2764,6 +2776,10 @@ impl FrameState {
             self.tick_climb(player);
             return;
         }
+        if self.player_ledge.is_some() {
+            self.tick_ledge(player);
+            return;
+        }
         let used = self.tick_use(player);
         let busy = used.is_some();
         let [right, forward] = if busy { [0; 2] } else { self.current_input.move_axis() };
@@ -3010,8 +3026,11 @@ impl FrameState {
     /// standing again (ours: the original pushes him off instead).
     fn grab_wall(&mut self) {
         let airborne = !self.player_grounded && matches!(self.player_jump, None | Some(PlayerJump::Air { .. } | PlayerJump::Glide { .. }));
-        if !airborne
-            || self.let_go_of_wall
+        if !airborne || self.let_go_of_wall {
+            return;
+        }
+        self.grab_ledge();
+        if self.player_ledge.is_some()
             || self.player_abilities & climb::WALL_CRAWL == 0
             || self.realm.player_plane() != crate::engine::realm::Plane::Material
             || self.player_health.dying()
@@ -3032,6 +3051,90 @@ impl FrameState {
         (self.player_jump, self.player_air_clip, self.player_vertical_velocity) = (None, None, 0);
         self.player_glide_requested = false;
         self.stride = Stride::Still;
+    }
+
+    /// A ledge ahead in the jump, fall and glide states: he stops, faces the
+    /// wall and hangs `HANG_DOWN` under its top (`docs/notes/ledges.md`).
+    fn grab_ledge(&mut self) {
+        let (Some(ledges), Some(at), Some(player)) = (self.player_moves.ledges.as_ref(), self.player_position(), self.player) else {
+            return;
+        };
+        let Some(ledge) = climb::ledge(&self.world.collision, at, self.player_facing.unwrap_or(1024)) else {
+            return;
+        };
+        self.climb_plays += 1;
+        let play = Play::new(ledges[0].clips[0], &ledges[0].motion, false, self.climb_plays);
+        self.player_ledge = Some(climb::Hang::Grab(play));
+        self.player_facing = Some(ledge.facing);
+        self.set_player_at(player, ledge.at);
+        (self.player_jump, self.player_air_clip, self.player_vertical_velocity) = (None, None, 0);
+        self.player_glide_requested = false;
+        self.stride = Stride::Still;
+    }
+
+    /// One tick at a ledge: the stick ahead or the jump button pulls him up,
+    /// whose clip carries him onto the top; the stick back lets go.
+    fn tick_ledge(&mut self, player: LiveId) {
+        let moves = Arc::clone(&self.player_moves);
+        let (Some(ledges), Some(mut at), Some(hang)) = (moves.ledges.as_ref(), self.player_position(), self.player_ledge) else {
+            self.player_ledge = None;
+            return;
+        };
+        let facing = self.player_facing.unwrap_or(1024);
+        let [_, forward] = self.current_input.move_axis();
+        let pull = forward > 0 || self.current_input.is_pressed(InputButton::Jump);
+        let mut start = |gait: &crate::player_moves::Gait| {
+            self.climb_plays += 1;
+            Play::new(gait.clips[0], &gait.motion, gait.looping, self.climb_plays)
+        };
+        let mut hang = match hang {
+            climb::Hang::Pull(_) => hang,
+            _ if pull => climb::Hang::Pull(start(&ledges[2])),
+            climb::Hang::Hold(_) if forward < 0 => {
+                // Letting go: the fall state with clip 36, and no new hold
+                // before he stands.
+                self.player_ledge = None;
+                self.let_go_of_wall = true;
+                self.player_jump = Some(PlayerJump::Air { speed: 0, angle: facing, control: 0 });
+                self.player_air_clip = Some(FALL_CLIP);
+                return;
+            }
+            _ => hang,
+        };
+        match &mut hang {
+            climb::Hang::Grab(play) => {
+                play.advance(&ledges[0].motion);
+                if play.ended {
+                    hang = climb::Hang::Hold(start(&ledges[1]));
+                }
+            }
+            climb::Hang::Hold(play) => {
+                play.advance(&ledges[1].motion);
+            }
+            climb::Hang::Pull(play) => {
+                let travel = play.advance(&ledges[2].motion);
+                let ended = play.ended;
+                let step = self.carry(travel);
+                at[HORIZONTAL_A] += step[0];
+                at[HORIZONTAL_B] += step[1];
+                at[UP] += travel[2];
+                if ended {
+                    // On the top: the idle state, standing.
+                    self.player_ledge = None;
+                    self.set_player_at(player, at);
+                    return;
+                }
+            }
+        }
+        self.player_ledge = Some(hang);
+        self.set_player_at(player, at);
+        self.player_grounded = false;
+        self.player_vertical_velocity = 0;
+        self.player_moving = false;
+        self.player_idle = 0;
+        let yaw = facing as f32;
+        self.player_yaw = Some(pose::rotation_from_binary_angles(0.0, 0.0, yaw));
+        self.player_yaw_binary = Some(yaw);
     }
 
     /// One tick on a wall (`docs/notes/wall-climbing.md`): the jump button
@@ -5000,6 +5103,74 @@ mod tests {
         let mut frame = at_a_wall(crate::engine::climb::WALL_CRAWL);
         frame.realm = super::Realm::settled_spectral();
         assert_eq!(jump_onto_the_wall(&mut frame), None);
+    }
+
+    /// Raziel falling at `[0, -100, 500]`, facing a block across `y = -300`
+    /// whose top is at `1000`, over ground at `0`. The pull clip carries him
+    /// 324 ahead and 511 up in 20 ticks.
+    fn under_a_ledge() -> FrameState {
+        use crate::player_moves::Gait;
+        let gait = |clip: usize, looping: bool, travel: [i32; 3]| Gait {
+            clips: [clip, clip, 0],
+            blend: 3,
+            looping,
+            motion: crate::monster_moves::MonsterClip {
+                speed: 0x1000, blend: 0, start: 0, key_time: 100, tail: 100,
+                root: (0..=10).map(|key| travel.map(|part| part * key / 10)).collect(),
+            },
+        };
+        let mut world = world_with_floor(0, 0);
+        let vertices = vec![
+            [-1000, -300, 0], [1000, -300, 0], [1000, -300, 1000], [-1000, -300, 1000],
+            [-1000, -2000, 1000], [1000, -2000, 1000],
+            [-3000, -3000, 0], [3000, -3000, 0], [3000, 3000, 0], [-3000, 3000, 0],
+        ];
+        let faces = [[0u32, 1, 2], [0, 2, 3], [3, 2, 5], [3, 5, 4], [6, 7, 8], [6, 8, 9]];
+        world.collision = CollisionMesh::from_room_triangles(&vertices, &faces);
+        let mut frame = FrameState::new(world);
+        let ledges = [gait(7, false, [0; 3]), gait(6, true, [0; 3]), gait(8, false, [0, -324, 511])];
+        frame.set_player_moves(super::PlayerMoves { ledges: Some(ledges), ..Default::default() });
+        assert!(frame.place_player([0, -100, 500]));
+        frame.player_facing = Some(3072);
+        frame
+    }
+
+    #[test]
+    fn falling_by_a_ledge_hangs_from_it_and_pulls_up_onto_it() {
+        let mut frame = under_a_ledge();
+        tick(&mut frame, 0);
+        assert!(frame.player_ledge.is_some(), "he takes hold");
+        assert_eq!(frame.player_clip().map(|clip| clip.clip), Some(7));
+        assert_eq!(frame.player_position(), Some([0, -300 + crate::engine::climb::HANG_OUT, 1000 - crate::engine::climb::HANG_DOWN]));
+        run(&mut frame, 1, 30);
+        assert_eq!(frame.player_clip().map(|clip| clip.clip), Some(6), "then he hangs");
+        assert_eq!(frame.player_position().map(|at| at[2]), Some(502), "without falling");
+        frame.queue_input(InputEvent::press(InputButton::Forward));
+        tick(&mut frame, 31);
+        assert_eq!(frame.player_clip().map(|clip| clip.clip), Some(8));
+        frame.queue_input(InputEvent::release(InputButton::Forward));
+        run(&mut frame, 32, 30);
+        assert!(frame.player_ledge.is_none());
+        assert!(frame.player_grounded, "on the top");
+        let [_, y, z] = frame.player_position().expect("player");
+        assert_eq!(z, 1000);
+        assert!(y < -400, "over the edge: {y}");
+    }
+
+    #[test]
+    fn the_stick_back_lets_go_of_a_ledge() {
+        let mut frame = under_a_ledge();
+        run(&mut frame, 0, 31);
+        frame.queue_input(InputEvent::press(InputButton::Back));
+        tick(&mut frame, 31);
+        assert!(frame.player_ledge.is_none());
+        frame.queue_input(InputEvent::release(InputButton::Back));
+        let landed = (32..120).find(|&index| {
+            tick(&mut frame, index);
+            assert!(frame.player_ledge.is_none(), "no new hold before he stands");
+            frame.player_grounded
+        });
+        assert!(landed.is_some());
     }
 
     /// Raziel on a floor at `-1000` with water at `water`, his pelvis 317 up.

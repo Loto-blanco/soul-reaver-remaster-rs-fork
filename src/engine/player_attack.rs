@@ -160,6 +160,7 @@ pub(crate) mod tests {
             flip_ticks: 0,
             gaits: None,
             climbs: None,
+            ledges: None,
             pelvis: 0,
         }
     }
