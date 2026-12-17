@@ -83,13 +83,12 @@ kept as a missing index, not a decoder failure.
   delivers each one to the instance's animation callback with the type and
   payload.
 - Shipped counts (`--animate --list-events`): `RAZIEL` 619 (types 0/1/2),
-  `HUNTER` 132, `SKINNER` 2, `KAIN` 1. Raziel's walk (clip 2) has a type-0
-  entry at key 2 that looks like a footstep sound cue.
+  `HUNTER` 132, `SKINNER` 2, `KAIN` 1. Type 0 is a sound (`sounds.md` §4):
+  Raziel's walk (clip 2) has his step at key 2.
 - The engine parses the lists, including borrowed clips, and fires them per
   frame into `ActorPose::events` with the same crossing rule (a loop wrap fires
-  the events past the old time and up to the new one). **Nothing consumes
-  them yet:** the meaning of each type (sound id, volume, effects) needs the
-  callbacks, and the engine has no audio.
+  the events past the old time and up to the new one). The window plays those of
+  type 0; types 1 (effects) and 2 (Raziel's own) are not used yet.
 
 ## 6c. `soul` has no skeletal animation (CONFIRMED in the data)
 
@@ -103,7 +102,7 @@ comes from its own code (position, effects), not from this file.
 
 ## 7. UNKNOWN
 
-- The payload meaning of event types 0, 1 and 2.
+- The payload meaning of event types 1 and 2.
 
 - The original resolves a reference only once the named object is loaded, and
   a reference to an object that never loads stays unresolved in-game. The

@@ -19,6 +19,8 @@ use crate::engine::realm::Plane;
 use crate::campath::Campath;
 use crate::engine::movers::{Mover, PathOrder, Round};
 use crate::engine::cast::CastOrder;
+use crate::engine::noises::Change;
+use crate::engine::soundscape::{Maker, SoundOrder};
 use crate::engine::scenes::{CameraOrder, middle, PlayerOrder, Roll, SceneClip, SceneView, Shot, Track, Voices};
 use crate::engine::switches::Order;
 use crate::switch_data::{ENABLED, ON, TURNING_OFF, TURNING_ON};
@@ -311,6 +313,9 @@ pub struct EventRuntime {
     /// The clips the scripts are putting together, each for an object.
     clips: HashMap<u32, SceneClip>,
     cast_orders: Vec<(usize, CastOrder)>,
+    /// Which of an object's sounds the script speaks of, and what it asked.
+    sound: usize,
+    sound_orders: Vec<SoundOrder>,
     player_orders: Vec<PlayerOrder>,
 }
 
@@ -447,7 +452,7 @@ impl EventRuntime {
         let room = read_u32(&data, 0).filter(|room| *room != 0).map(|room| room as usize).unwrap_or(0);
         let signal_table = if room == 0 { 0 } else { read_u32(&data, room + 0x50).unwrap_or(0) as usize };
         let trigger_faces = level::trigger_faces(&data).unwrap_or_default();
-        let mut runtime = Self { data, script, states, positions, placed, here: HashMap::new(), pending, spent: HashSet::new(), once: false, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), movers: HashMap::new(), path_orders: Vec::new(), signal_values: HashMap::new(), signal_blocks, fired: Vec::new(), terrain: world.room.groups.clone(), switches: HashMap::new(), worked: HashMap::new(), orders: Vec::new(), actions: 0, plane: None, trigger_faces, signal_table, previous_player: None, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, next_levels: NextLevels::around(world), behind: SceneView::default(), camera_tilt: 0, camera_roll: 0, camera_distance: 0, camera_focus: [None, None], shot: None, watched: None, roll: Roll::default(), bigfile: bigfile.to_path_buf(), voices: None, voice_end: 0, clips: HashMap::new(), cast_orders: Vec::new(), player_orders: Vec::new() };
+        let mut runtime = Self { data, script, states, positions, placed, here: HashMap::new(), pending, spent: HashSet::new(), once: false, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), movers: HashMap::new(), path_orders: Vec::new(), signal_values: HashMap::new(), signal_blocks, fired: Vec::new(), terrain: world.room.groups.clone(), switches: HashMap::new(), worked: HashMap::new(), orders: Vec::new(), actions: 0, plane: None, trigger_faces, signal_table, previous_player: None, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, next_levels: NextLevels::around(world), behind: SceneView::default(), camera_tilt: 0, camera_roll: 0, camera_distance: 0, camera_focus: [None, None], shot: None, watched: None, roll: Roll::default(), bigfile: bigfile.to_path_buf(), voices: None, voice_end: 0, clips: HashMap::new(), cast_orders: Vec::new(), sound: 0, sound_orders: Vec::new(), player_orders: Vec::new() };
         runtime.signal(UNIT_LOADED);
         Some(runtime)
     }
@@ -847,6 +852,28 @@ impl EventRuntime {
         }
     }
 
+    /// Ask the sound named last for something. A false value asks the opposite.
+    fn order_sound(&mut self, signal_index: usize, id: Id, attr: u16, inline: &[i16], holds: bool) {
+        let change = match (attr, inline) {
+            (0x0D, _) => if holds { Change::On } else { Change::Off },
+            (0x0E, _) => if holds { Change::Off } else { Change::On },
+            (0x7F, &[by, frames]) => Change::Volume(by.into(), frames.into()),
+            (0x80, &[by, frames]) => Change::Pitch(by.into(), frames.into()),
+            _ => return,
+        };
+        let maker = match self.instance_key(signal_index, id) {
+            Some(PLAYER) => Maker::Player,
+            Some(id) => self.placed.get(&id).map_or(Maker::Spot(id), |placed| Maker::Placed(placed.slot)),
+            None => return,
+        };
+        self.sound_orders.push((maker, self.sound, change));
+    }
+
+    /// What the scripts asked of the sounds since the last call.
+    pub fn take_sound_orders(&mut self) -> Vec<SoundOrder> {
+        std::mem::take(&mut self.sound_orders)
+    }
+
     /// Work a door or switch from a script. A false value asks the opposite.
     fn order(&mut self, instance: u32, attr: u16, holds: bool) {
         let order = match (attr, holds) {
@@ -1105,6 +1132,11 @@ impl EventRuntime {
                         self.order_clip(who, *attr, value.as_ref(), signal_index);
                     }
                 }
+                Val::Obj(Kind::Sound, id) => {
+                    if let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos) {
+                        self.order_sound(signal_index, *id, *attr, inline, value != 0);
+                    }
+                }
                 Val::Obj(Kind::Instance, id) => {
                     let key = self.instance_key(signal_index, *id);
                     match (key, self.resolve(&value, signal_index, word, player_pos)) {
@@ -1199,6 +1231,9 @@ impl EventRuntime {
                     if let Val::Obj(kind, id) = top
                         && let Some(next) = crate::event_decode::attr_kind_transform(kind, *attr)
                     {
+                        if next == Kind::Sound {
+                            self.sound = inline.first().map_or(0, |&number| number.max(0) as usize);
+                        }
                         stack.push(Val::Obj(next, id));
                     } else {
                         stack.push(Val::Attr { target: Box::new(top), attr: *attr, inline: inline.clone() });
@@ -1268,6 +1303,11 @@ impl EventRuntime {
                                 && let Some(who) = self.instance_key(signal_index, id)
                             {
                                 self.order_clip(who, attr, None, signal_index);
+                            }
+                        }
+                        Val::Attr { target, attr, inline } if matches!(*target, Val::Obj(Kind::Sound, _)) => {
+                            if let Val::Obj(_, id) = *target {
+                                self.order_sound(signal_index, id, attr, &inline, true);
                             }
                         }
                         Val::Attr { target, attr: 0x48, .. } => {
@@ -1384,7 +1424,7 @@ mod tests {
             voices: Some(Voices::default()),
             voice_end: 0,
             clips: HashMap::new(),
-            cast_orders: Vec::new(),
+            cast_orders: Vec::new(), sound: 0, sound_orders: Vec::new(),
             player_orders: Vec::new(),
         }
     }
@@ -1414,6 +1454,29 @@ mod tests {
         let orders = [CastOrder::Draw(false), CastOrder::Solid(false), CastOrder::Place([1, 2, 3])];
         assert_eq!(events.take_cast_orders(), orders.map(|order| (9, order)));
         assert_eq!(events.instance_position(0, 2), Some([1, 2, 3]), "the next script finds it there");
+    }
+
+    #[test]
+    fn a_script_asks_the_sounds_of_an_object() {
+        let mut rt = runtime();
+        let ask = |number: i16, attr: u16, inline: Vec<i16>, value: Option<i16>| {
+            let mut steps = vec![
+                Step { word: 0, op: StepOp::PushPlayer },
+                Step { word: 1, op: StepOp::Attr { target: Kind::Instance, attr: 0x7E, inline: vec![number] } },
+                Step { word: 2, op: StepOp::Attr { target: Kind::Sound, attr, inline } },
+            ];
+            match value {
+                Some(value) => steps.extend([Step { word: 3, op: StepOp::PushConst(value) }, Step { word: 4, op: StepOp::Assign }]),
+                None => steps.push(Step { word: 3, op: StepOp::Apply }),
+            }
+            steps
+        };
+        let mut armed = Vec::new();
+        for steps in [ask(1, 0x0D, vec![], None), ask(0, 0x0D, vec![], Some(0)), ask(2, 0x7F, vec![-40, 30], None)] {
+            assert_eq!(rt.exec_action(&steps, 0, 0, 0, [0; 3], &mut armed), None);
+        }
+        let asked = [(1, Change::On), (0, Change::Off), (2, Change::Volume(-40, 30))];
+        assert_eq!(rt.take_sound_orders(), asked.map(|(number, change)| (Maker::Player, number, change)));
     }
 
     #[test]

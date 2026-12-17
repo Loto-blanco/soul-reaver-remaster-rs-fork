@@ -2074,6 +2074,11 @@ pub(crate) fn data_base(records: u32) -> usize {
     rounded.saturating_mul(4)
 }
 
+/// The data of a unit: its bytes after the relocation table.
+pub fn unit_region(bytes: &[u8]) -> Option<&[u8]> {
+    bytes.get(data_base(read_u32(bytes, 0)?)..)
+}
+
 /// Classify every directory entry by the dword it points at, relative to the
 /// data base: a non-zero offset inside the data region is valid.
 fn relocation_report(data: &[u8], offsets: &[u32]) -> RelocationReport {

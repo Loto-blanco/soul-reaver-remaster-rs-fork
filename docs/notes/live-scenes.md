@@ -118,7 +118,7 @@ gives them back (`huba4`), or because the level's own scene runs at the same tim
 
 ## Limits
 
-- Not done: turning the head (`53`/`54`), sounds, transparency (`5B`), and monsters
+- Not done: turning the head (`53`/`54`), transparency (`5B`), and monsters
   that a script makes walk or turn step by step (`4B`, `72`, `50`: 7 orders).
 - When a clip that a monster plays once ends, it goes back to what it does by
   itself. That is how the idle state seems to work; it was not compared with the
@@ -127,6 +127,7 @@ gives them back (`huba4`), or because the level's own scene runs at the same tim
   (`follow-camera.md`).
 - `chrono1 -5` ends in black on purpose: `game.91` then ends that part of the game,
   which is not done, so the picture stays black there.
+- The sounds that scenes ask of objects and places play in the window (`sounds.md`).
 - The window writes what the voices say (`engine::subtitles`): the cues of
   `TEXT/<language>/<name>.TXT`, next to `TRACKS/<language>/<name>.OGG`, each until
   the next one or the end of the voice. The letters and their place are ours.

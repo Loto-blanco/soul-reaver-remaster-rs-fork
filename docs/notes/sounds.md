@@ -1,0 +1,99 @@
+# Sounds
+
+How the sound effects of the original work, and what the engine does with them.
+The data was matched with `tools/py/sound_census.py`; the rules come from the
+original's own code and are written here in our words.
+
+## 1. Banks
+
+- The archive has a bank for each object that sounds and for each level:
+  `\kain2\sfx\object\<name>\<name>` and `\kain2\area\<level without digits>\bin\<level>`,
+  each as a pair `.pnf` (`FNPa`, the list of numbers) and `.pmf` (`FMPa`, the sounds).
+- The archive index keeps no names. Its first word is a hash of the path:
+  backwards, without `\`, in capitals, with `v = letter - 0x1A`; a count `k`, a
+  sum of `v` and an exclusive or of `v * k`, joined as
+  `((((k << 12) + sum) << 12) | xor) << 3 | type`. The type is the place of the
+  extension in `pcm crm tim smp snd smf snf`; with any other, the extension is
+  hashed too and the type is 0. `path_hash` of the tool does it.
+- `FMPa`: `u16` count at `+8`, entries from `+16`:
+
+| Offset | Field |
+|---|---|
+| `+0` | `u16` sound number, the one that everything asks for |
+| `+2` | `u16` wave number |
+| `+4` | priority, parent, volume, pan, centre note, fine (signed, 1/128), note, highest note, mode, padding: 16 bytes |
+| `+20` | `u32` size; the samples are 12 bytes less |
+| `+24` | `u32` rate, always 22050. The remaster plays wave `0xD3` at 7358 |
+| `+28`, `+32` | `u32` loop start and end, in samples; both 0 for none |
+| `+36` | mono 16-bit samples; the next entry starts after them |
+
+- There are 433 numbers in 1081 copies. Only 5 and 177 differ between copies, and
+  no number that the data asks for is missing. So the engine keeps one index of
+  all the banks, and reads the samples when a sound is first played.
+
+## 2. Pitch, volume and side
+
+- A pitch of 0 is the sound's own. The rate is
+  `22050 * (pitch / (4096 * 2^((note - centre + fine/128) / 12)) + 1)`.
+- Volumes go from 0 to 127 and count by their square, `(v + 1)^2 - 1`. The volume
+  asked for, the tone's, and both pans multiply each other. A pan of 63 or 64 is
+  the middle; away from it only the other side gets quieter.
+- 24 voices at most. A new one takes the place of the least important one.
+
+## 3. Sounds of an object or a place
+
+An object's data has at `+0x28` a pointer to its sounds. A level has at
+`+0xE8`/`+0xEC` the count and the list of its places with sounds, 36 bytes each:
+pointer to the sounds, id, 12 bytes of the running game, `i16` position (`+20`),
+"one realm only" (`+28`) and "spectral" (`+32`). 114 levels have them.
+
+The sounds start with `BE EF`, a count and a padding byte. Each one:
+
+| Offset | Field |
+|---|---|
+| `+0` | kind: 0 by itself, 1 asked by a script, 2 object destroyed, 3 hit, 4 set on fire |
+| `+1` | how many numbers; one is taken at random |
+| `+3` | when: bits 0 to 3 dawn, day, dusk, night; 4 spectral; 5 material; 6 only while drawn; 7 only while burning |
+| `+4` | `u16` reach |
+| `+6`, `+8` | `i16` pitch, `u16` spread |
+| `+10`, `+11` | volume, spread |
+| `+12` | kind 0: first wait, time on, time off, each with its spread, in frames of 1/30 s. Others: wait and spread |
+| `+18` / `+14` | the numbers, `u16` (kind 0 / others) |
+
+The lists of `oracle4`, `cathy8` and `cathy18` count one more than they have; the
+reading stops there.
+
+- Kind 0 waits, plays for its time on, stops for its time off, and starts again. With
+  no time off it never stops: the time on is then how often its volume and pitch
+  change. Out of its realm, its hours or its reach it stops and waits.
+- The scripts name a sound as `object.7E(n)`: `.0D` starts it, `.0E` stops it,
+  `.7F(change, frames)` moves its volume and `.80(change, frames)` its pitch. A
+  place is named by its id.
+- 16 of these sound at once, besides everything else.
+- The volume falls in a straight line to 0 at `reach`. A reach of 0 is heard
+  everywhere. Sounds are heard from the player, or from the camera while a scene
+  has one, and the side comes from where the camera looks. What is near goes
+  to the middle.
+
+## 4. Sounds of the clips
+
+An event of type 0 in a clip (`sra-anim-list.md` §6b) is a sound: number, volume,
+pitch and reach, four `i16`. From volume 1000 on it needs a state of the one who
+plays it, and is skipped for now. Steps and the swing of the blows come from here.
+
+## 5. The engine
+
+`sfx` reads the data. `engine::noises` decides what each object and place does,
+`engine::speakers` mixes, and `engine::soundscape` joins them with the units around
+the player. It only listens: the simulation and its digest do not know of it, and
+`--mute` or a headless run open nothing.
+
+## Limits
+
+- Kinds 2 and 4 and a hit (3) only play when a script asks: the object's own events
+  are not connected.
+- The hours of the day stay at day, and nothing burns.
+- The sounds that code plays, not data, are missing: what Raziel and the monsters
+  say and the hits themselves. So are reverb and music.
+- The original seems to exchange left and right for these sounds. Here what
+  is on the right sounds on the right. It was not compared with the running game.

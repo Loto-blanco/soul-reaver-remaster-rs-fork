@@ -1,0 +1,225 @@
+//! Gathers what sounds around the player and gives it to the speakers: the
+//! objects and places of the units near, what their scripts ask of them, and
+//! the steps and blows of the clips (`docs/notes/sounds.md`).
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use crate::engine::frame::FrameState;
+use crate::engine::noises::{Change, Ears, Listener, Noises, Source};
+use crate::engine::realm::Plane;
+use crate::engine::region::Region;
+use crate::engine::scene::ActorPose;
+use crate::engine::speakers::Speakers;
+use crate::level;
+use crate::object::{self, ModelResolver};
+use crate::sfx::{self, Noise, Spot};
+use crate::sra::AnimEvent;
+
+/// The sounds are counted in frames of the original, two ticks each.
+const TICKS: u64 = 2;
+/// The most frames caught up at once.
+const CATCH_UP: u64 = 4;
+/// An object that is only heard in its own realm.
+const ONE_REALM: u32 = 0x200_0000;
+/// An object of the spectral realm.
+const SPECTRAL: u32 = 8;
+/// The event of a clip that makes a sound.
+const CLIP_SOUND: u8 = 0;
+/// A volume from here on is for those who carry something or stand in water.
+const ONLY_WITH: i16 = 1000;
+/// Raziel's clips name this one for the burning thing he holds.
+const TORCH: u16 = 45;
+
+/// What makes a sound in a unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Maker {
+    Player,
+    /// A placed record.
+    Placed(usize),
+    /// A place with sounds, by its id.
+    Spot(u32),
+}
+
+/// What a script asks: whose sound, which one and what of it.
+pub type SoundOrder = (Maker, usize, Change);
+
+/// What an object's file says of its sounds.
+#[derive(Debug, Default)]
+struct Voice {
+    noises: Vec<Noise>,
+    one_realm: bool,
+    spectral: bool,
+}
+
+/// What makes sounds in a unit.
+#[derive(Debug)]
+struct Unit {
+    number: usize,
+    objects: Vec<(usize, Arc<Voice>)>,
+    spots: Vec<Spot>,
+}
+
+pub struct Soundscape {
+    bigfile: PathBuf,
+    speakers: Speakers,
+    noises: Noises<(usize, Maker)>,
+    objects: Option<ModelResolver>,
+    voices: HashMap<String, Arc<Voice>>,
+    units: HashMap<String, Unit>,
+    listener: Listener,
+    frames: u64,
+}
+
+/// What a clip plays: a sound, its volume, its pitch and from how far.
+fn clip_sound(event: &AnimEvent, player: bool) -> Option<(u16, i32, i32, u16)> {
+    let half = |at: usize| event.data.get(at..at + 2).map(|pair| i16::from_le_bytes([pair[0], pair[1]]));
+    let (sound, volume, pitch, reach) = (half(0)? as u16, half(2)?, half(4)?, half(6)?);
+    let held = player && sound == TORCH;
+    (event.kind == CLIP_SOUND && volume < ONLY_WITH && !held).then_some((sound, volume.into(), pitch.into(), reach as u16))
+}
+
+impl Soundscape {
+    /// The sounds of an archive, and why none is heard.
+    pub fn open(bigfile: &Path) -> (Self, Option<String>) {
+        let (speakers, reason) = Speakers::open(bigfile);
+        let scape = Self {
+            bigfile: bigfile.to_path_buf(),
+            speakers,
+            noises: Noises::default(),
+            objects: ModelResolver::load(bigfile).ok(),
+            voices: HashMap::new(),
+            units: HashMap::new(),
+            listener: Listener::default(),
+            frames: 0,
+        };
+        (scape, reason)
+    }
+
+    /// Note once what makes sounds in the unit of `frame`.
+    fn learn(&mut self, name: &str, frame: &FrameState) {
+        if self.units.contains_key(name) {
+            return;
+        }
+        let objects = frame.world().placed.records_for_boot().iter().enumerate();
+        let objects = objects.map(|(slot, record)| (slot, self.voice(&record.name))).filter(|(_, voice)| !voice.noises.is_empty());
+        let objects = objects.collect();
+        let bytes = frame.world().level.source.bytes(&self.bigfile).ok();
+        let spots = bytes.as_deref().and_then(level::unit_region).map_or_else(Vec::new, sfx::spots);
+        self.units.insert(name.to_string(), Unit { number: self.units.len(), objects, spots });
+    }
+
+    fn voice(&mut self, object: &str) -> Arc<Voice> {
+        let objects = &self.objects;
+        let voice = self.voices.entry(object.to_ascii_lowercase()).or_insert_with(|| {
+            let bytes = objects.as_ref().and_then(|objects| objects.read_bytes(object)).unwrap_or_default();
+            Arc::new(Voice {
+                noises: sfx::object_noises(&bytes),
+                one_realm: object::class_flags(&bytes) & ONE_REALM != 0,
+                spectral: object::header_flags(&bytes) & SPECTRAL != 0,
+            })
+        });
+        voice.clone()
+    }
+
+    /// Follow the units around the player as they are now.
+    pub fn tick(&mut self, main: &mut FrameState, region: &mut Region, listener: Listener) {
+        self.listener = listener;
+        let name = main.world().level.name.to_ascii_lowercase();
+        let places: Vec<(String, [i32; 3])> = region.places().iter().map(|place| (place.name.clone(), place.shift)).collect();
+        let frames = main.ticks() / TICKS;
+        let due = frames.saturating_sub(self.frames).min(CATCH_UP);
+        self.frames = frames;
+        self.unit(&name, main, [0; 3], due);
+        let mut done = vec![name];
+        for (name, shift) in places {
+            // The nearest of the places of a unit is the one that sounds.
+            if !done.contains(&name)
+                && let Some(frame) = region.unit_mut(&name)
+            {
+                self.unit(&name, frame, shift, due);
+                done.push(name);
+            }
+        }
+        if due > 0 {
+            self.noises.settle(&mut self.speakers);
+        }
+    }
+
+    fn unit(&mut self, name: &str, frame: &mut FrameState, shift: [i32; 3], due: u64) {
+        self.learn(name, frame);
+        let raziel = self.voice("raziel");
+        let Some(unit) = self.units.get(name) else { return };
+        for (maker, number, change) in frame.take_sound_orders() {
+            self.noises.ask((unit.number, maker), number, change, &mut self.speakers);
+        }
+        let moved = |at: [i32; 3]| std::array::from_fn(|axis| at[axis] + shift[axis]);
+        let live = |slot: usize| {
+            let id = frame.cast().who(slot)?;
+            let object = frame.live().get(id).ok()?;
+            let spectral = frame.monsters().any(|(monster, brain)| *monster == id && brain.setup.spectral);
+            Some((object.position, object.visible && !frame.cast().undrawn(id), spectral))
+        };
+        let mut sources = Vec::new();
+        for (slot, voice) in &unit.objects {
+            if let Some((at, drawn, spectral)) = live(*slot) {
+                let realm = voice.one_realm.then_some(spectral || voice.spectral);
+                sources.push((Maker::Placed(*slot), Source { noises: &voice.noises, at: moved(at), realm, drawn }));
+            }
+        }
+        for spot in &unit.spots {
+            let realm = spot.one_realm.then_some(spot.spectral);
+            sources.push((Maker::Spot(spot.id), Source { noises: &spot.noises, at: moved(spot.position), realm, drawn: true }));
+        }
+        if let Some(at) = frame.player_position() {
+            sources.push((Maker::Player, Source { noises: &raziel.noises, at: moved(at), realm: None, drawn: true }));
+        }
+        for _ in 0..due {
+            for (maker, source) in &sources {
+                self.noises.tick((unit.number, *maker), source, &self.listener, &mut self.speakers);
+            }
+        }
+    }
+
+    /// Play what the clips of a unit crossed in this picture.
+    pub fn clips(&mut self, frame: &FrameState, shift: [i32; 3], poses: &[ActorPose]) {
+        for pose in poses.iter().filter(|pose| !pose.events.is_empty()) {
+            let Ok(object) = frame.live().get(pose.actor) else { continue };
+            let at = pose.position.unwrap_or(object.position);
+            let at = std::array::from_fn(|axis| at[axis] + shift[axis]);
+            let player = frame.player() == Some(pose.actor);
+            for (sound, volume, pitch, reach) in pose.events.iter().filter_map(|event| clip_sound(event, player)) {
+                if let Some(heard) = self.listener.hears(at, reach, volume, pitch) {
+                    self.speakers.play(sound, heard);
+                }
+            }
+        }
+    }
+}
+
+/// Whether the player is in the spectral realm.
+pub fn spectral(frame: &FrameState) -> bool {
+    frame.realm().player_plane() == Plane::Spectral
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_clip_names_a_sound_its_volume_pitch_and_reach() {
+        let event = |kind: u8, words: [i16; 4]| AnimEvent {
+            section: 0,
+            kind,
+            key: 0,
+            time: 0,
+            data: words.iter().flat_map(|word| word.to_le_bytes()).collect(),
+        };
+        assert_eq!(clip_sound(&event(0, [64, 99, -20, 13000]), true), Some((64, 99, -20, 13000)));
+        assert_eq!(clip_sound(&event(1, [64, 99, 0, 13000]), true), None, "another kind of event");
+        assert_eq!(clip_sound(&event(0, [64, 1099, 0, 13000]), true), None, "only for who carries something");
+        assert_eq!(clip_sound(&event(0, [45, 99, 0, 13000]), true), None);
+        assert!(clip_sound(&event(0, [45, 99, 0, 13000]), false).is_some());
+    }
+}

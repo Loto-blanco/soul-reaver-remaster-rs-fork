@@ -159,6 +159,7 @@ use crate::level::TerrainGroup;
 use crate::engine::movers::Mover;
 use crate::engine::picture::{Fade, Shake};
 use crate::engine::cast::{Cast, CastOrder, Manner};
+use crate::engine::soundscape::SoundOrder;
 use crate::engine::scenes::{PlayerOrder, Puppet, SceneCue, SceneView};
 use crate::engine::switches::{Switch, Use};
 use crate::engine::interaction::{
@@ -188,6 +189,8 @@ pub const PLAYER_NAME: &str = "raziel";
 /// The original's full-stick walk (`player_physics::ground_forward_per_frame`
 /// at keyboard magnitude): 60 units per 1/30 s frame, 30 per tick.
 pub const PLAYER_SPEED_UNITS_PER_TICK: i32 = 30;
+/// Without a window nobody takes them.
+const MAX_SOUND_ORDERS: usize = 256;
 
 /// How far a slope over 45 degrees carries him per tick. The original slides him
 /// too; its speed is UNKNOWN.
@@ -477,6 +480,8 @@ pub struct FrameState {
     fade: Fade,
     shake: Shake,
     scene_cues: Vec<SceneCue>,
+    /// What the scripts asked of the sounds. Only a window takes them.
+    sound_orders: Vec<SoundOrder>,
     /// A script stopped the monsters.
     frozen: bool,
     player: Option<LiveId>,
@@ -613,6 +618,7 @@ impl FrameState {
             fade: Fade::default(),
             shake: Shake::default(),
             scene_cues: Vec::new(),
+            sound_orders: Vec::new(),
             frozen: false,
             player: None,
             player_vertical_velocity: 0,
@@ -868,6 +874,7 @@ impl FrameState {
         std::mem::swap(&mut self.solids, &mut next.solids);
         self.player_rides = None;
         std::mem::swap(&mut self.event_runtime, &mut next.event_runtime);
+        std::mem::swap(&mut self.sound_orders, &mut next.sound_orders);
         // The scripts of the unit he left cannot give him back.
         self.let_go();
         if let Some(events) = &mut self.event_runtime {
@@ -1238,6 +1245,11 @@ impl FrameState {
     /// What the scenes show and say since the last call.
     pub fn take_scene_cues(&mut self) -> Vec<SceneCue> {
         std::mem::take(&mut self.scene_cues)
+    }
+
+    /// What the scripts asked of the sounds since the last call.
+    pub fn take_sound_orders(&mut self) -> Vec<SoundOrder> {
+        std::mem::take(&mut self.sound_orders)
     }
 
     /// Take the player out of a script's hands.
@@ -1985,6 +1997,8 @@ impl FrameState {
             for (slot, order) in events.take_cast_orders() {
                 self.direct(slot, order);
             }
+            self.sound_orders.extend(events.take_sound_orders());
+            self.sound_orders.truncate(MAX_SOUND_ORDERS);
             self.fade.tick();
             self.shake.tick();
             for order in events.take_player_orders() {

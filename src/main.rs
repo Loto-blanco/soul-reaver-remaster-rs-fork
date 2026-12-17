@@ -119,6 +119,7 @@ mod srl;
 // detectors stay test-only for now.
 #[allow(dead_code)]
 mod sra;
+mod sfx;
 mod snd;
 mod textures;
 mod textures_object;

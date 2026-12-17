@@ -357,8 +357,8 @@ pub struct ActorPose {
     pub actor: LiveId,
     pub yaw_binary: f32,
     pub animation: Option<Vec<crate::pose::SlotPose>>,
-    /// Animation events the actor's clip crossed this frame (sound cues and
-    /// other keyed effects; nothing consumes them yet).
+    /// Animation events the actor's clip crossed this frame (sounds and
+    /// other keyed effects; the window plays the sounds).
     pub events: Vec<crate::sra::AnimEvent>,
     /// Presentation-only world position override (cutscene placement); `None`
     /// draws the actor at its live object's position.

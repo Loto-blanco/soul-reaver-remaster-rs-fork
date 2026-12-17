@@ -118,6 +118,27 @@ impl VoicePlayer {
 
 /// Open a 32-bit float output stream at the device's default configuration.
 fn open_stream(shared: Arc<Mutex<Playback>>) -> Result<(cpal::Stream, u32, usize), String> {
+    open_output(move |data: &mut [f32], _, _| {
+        let mut playback = shared
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for slot in data.iter_mut() {
+            *slot = if playback.playing && playback.cursor < playback.samples.len() {
+                let value = playback.samples[playback.cursor];
+                playback.cursor += 1;
+                value
+            } else {
+                0.0
+            };
+        }
+    })
+}
+
+/// Open the default output with `fill`, which gets the buffer, the channels and
+/// the rate.
+pub(crate) fn open_output(
+    mut fill: impl FnMut(&mut [f32], usize, u32) + Send + 'static,
+) -> Result<(cpal::Stream, u32, usize), String> {
     let host = cpal::default_host();
     let device = host
         .default_output_device()
@@ -135,20 +156,7 @@ fn open_stream(shared: Arc<Mutex<Playback>>) -> Result<(cpal::Stream, u32, usize
     let channels = usize::from(supported.channels());
     let config: cpal::StreamConfig = supported.into();
 
-    let data_callback = move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
-        let mut playback = shared
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        for slot in data.iter_mut() {
-            *slot = if playback.playing && playback.cursor < playback.samples.len() {
-                let value = playback.samples[playback.cursor];
-                playback.cursor += 1;
-                value
-            } else {
-                0.0
-            };
-        }
-    };
+    let data_callback = move |data: &mut [f32], _: &cpal::OutputCallbackInfo| fill(data, channels, sample_rate);
     let error_callback = |_error| {};
     let stream = device
         .build_output_stream(config, data_callback, error_callback, None)

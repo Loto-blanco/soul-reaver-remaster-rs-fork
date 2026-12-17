@@ -30,6 +30,8 @@ use crate::engine::doorway::Doorway;
 use crate::engine::follow_camera;
 use crate::engine::next_rooms::{self, NextRooms, Sight};
 use crate::engine::region::Region;
+use crate::engine::noises::Listener;
+use crate::engine::soundscape::{self, Soundscape};
 use crate::engine::subtitles::{Spoken, Subtitles};
 use crate::engine::actor::ActorProfile;
 use crate::engine::monster::MonsterSetup;
@@ -2986,6 +2988,7 @@ fn open_window(
         script_puppet_started: false,
         script_puppet_ended: false,
         scene_voice: None,
+        sounds: None,
         scene_clips: 0,
         explicit_cutscene: options.cutscene.is_some(),
         mute: options.mute,
@@ -2994,7 +2997,13 @@ fn open_window(
         writer: None,
     };
     app.reload_vmo_table();
-    app.reload_vmo_table();
+    if !app.mute {
+        let (sounds, warning) = Soundscape::open(&app.bigfile);
+        if let Some(reason) = warning {
+            outln!("sound effects unavailable: {reason}");
+        }
+        app.sounds = Some(sounds);
+    }
     event_loop
         .run_app(&mut app)
         .map_err(|error| RunError::Window(format!("event loop: {error}")))?;
@@ -3722,6 +3731,8 @@ struct PlayApp {
     /// The voice of the scenes the simulation runs, the clips that other objects
     /// lend the player in them, and how many clips they started.
     scene_voice: Option<VoicePlayer>,
+    /// The sounds around the player; none with `--mute`.
+    sounds: Option<Soundscape>,
     scene_clips: u64,
     /// `--cutscene` was explicit: unit changes never replace its timeline.
     explicit_cutscene: bool,
@@ -3816,6 +3827,22 @@ impl PlayApp {
                 );
             }
         }
+    }
+
+    /// Play what sounds around: heard from the player, and from the camera
+    /// while a scene has one.
+    fn sound_around(&mut self) {
+        let Some(sounds) = &mut self.sounds else { return };
+        let scene = self.frame.events().and_then(EventRuntime::scene_camera);
+        let view = scene.or_else(|| self.frame.follow_view()).unwrap_or_default();
+        let [x, y] = [0, 1].map(|axis| view.target[axis] - view.eye[axis]);
+        let eye = view.eye.map(|value| value.round() as i32);
+        let listener = Listener {
+            at: self.frame.player_position().filter(|_| scene.is_none()).unwrap_or(eye),
+            yaw: crate::pose::binary_yaw_from_direction(x, y).map_or(0, |yaw| yaw.round() as i32),
+            spectral: soundscape::spectral(&self.frame),
+        };
+        sounds.tick(&mut self.frame, &mut self.region, listener);
     }
 
     /// Read the effects of the unit now loaded.
@@ -4679,6 +4706,15 @@ impl ApplicationHandler for PlayApp {
                         Some(Beside { name, shift: *shift, part: *part, live, poses: &around[name] })
                     })
                     .collect();
+                if let Some(sounds) = &mut self.sounds {
+                    sounds.clips(&self.frame, [0; 3], &poses);
+                    for (name, poses) in &around {
+                        let shift = seen.iter().find(|(seen, ..)| seen == name).map_or([0; 3], |(_, shift, _)| *shift);
+                        if let Some(unit) = self.region.unit(name) {
+                            sounds.clips(unit, shift, poses);
+                        }
+                    }
+                }
                 let live = self.frame.live();
                 let scene = self.assets.build_region(live, camera, &poses, &self.rooms, &beside);
                 if let Some(backend) = &mut self.backend {
@@ -4740,6 +4776,7 @@ impl ApplicationHandler for PlayApp {
         }
         self.apply_script_anim();
         self.show_scenes();
+        self.sound_around();
         print_interaction_lines(&mut self.frame);
         if let Some(door) = self.frame.take_crossing()
             && let Err(error) = self.walk_through(&door)
