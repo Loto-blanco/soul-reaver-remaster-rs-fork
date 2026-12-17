@@ -270,6 +270,11 @@ mod tests {
                 &["audio", "music", "ALMA.SND", "--out", "out.wav", "--seconds", "20"],
                 &["--music", "ALMA.SND", "--out", "out.wav", "--seconds", "20"],
             ),
+            (&["audio", "bank", "LAIR10.PMF"], &["--pmf", "LAIR10.PMF"]),
+            (
+                &["audio", "bank", "LAIR10.PMF", "--sound", "177", "--out", "out.wav"],
+                &["--pmf", "LAIR10.PMF", "--sound", "177", "--out", "out.wav"],
+            ),
             (&["audio", "voice-table", "sr1.dll"], &["--voice-table", "sr1.dll"]),
             (
                 &["audio", "voice-table", "sr1.dll", "--id", "284"],
