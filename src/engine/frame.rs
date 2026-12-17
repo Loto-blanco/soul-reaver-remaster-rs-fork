@@ -194,6 +194,7 @@ use crate::engine::interaction::{
 use crate::engine::follow_camera::{FollowCamera, Followed};
 use crate::engine::live::{LiveArena, LiveId, LiveObject};
 use crate::engine::monster::{Duty, GROUND_PROBE_DEPTH, MonsterBrain, MonsterSetup};
+use crate::engine::climb::{self, Climb};
 use crate::engine::monster_fight::{MonsterAct, Play};
 use crate::engine::monster_hurt::Blow;
 use crate::engine::perception::{self, Prey, SenseTurns};
@@ -604,6 +605,13 @@ pub struct FrameState {
     /// Where his walk is, and how many of its clips started.
     stride: Stride,
     strides: u64,
+    /// Raziel on a wall (`climb.rs`), the clips started there, and whether
+    /// he let go of one and has not stood since.
+    player_climb: Option<Climb>,
+    climb_plays: u64,
+    let_go_of_wall: bool,
+    /// His ability bits; the Lost Levels and the demo give him a fixed set.
+    player_abilities: u32,
     /// The unit's event scripts.
     event_runtime: Option<EventRuntime>,
     spawn_queue: Vec<DeferredSpawn>,
@@ -635,6 +643,9 @@ impl FrameState {
     /// record the state stays playerless instead of panicking.
     pub fn new(world: World) -> Self {
         let mut state = Self::without_player(world);
+        if state.world.level.source.file.is_some() {
+            state.player_abilities = climb::LOOSE_ABILITIES;
+        }
         state.bind_player();
         state
     }
@@ -707,6 +718,10 @@ impl FrameState {
             player_hold: None,
             stride: Stride::Still,
             strides: 0,
+            player_climb: None,
+            climb_plays: 0,
+            let_go_of_wall: false,
+            player_abilities: 0,
             player_use: None,
             player_uses: 0,
             event_runtime: None,
@@ -1217,6 +1232,9 @@ impl FrameState {
             // The dying state: clip 214 with 3 interpolation frames, once.
             return Some(PlayerClip::once(214, 3));
         }
+        if let Some(clip) = self.climb_clip() {
+            return Some(clip);
+        }
         if self.player_crouching {
             // The crouch state's hold: clip 4, 8 interpolation frames, loop.
             return Some(PlayerClip::looped(4, 8));
@@ -1265,6 +1283,20 @@ impl FrameState {
                 }
             }),
         }
+    }
+
+    /// The clip of what he does on a wall.
+    fn climb_clip(&self) -> Option<PlayerClip> {
+        let climbs = self.player_moves.climbs.as_ref()?;
+        let climb = self.player_climb.as_ref()?;
+        let gait = match climb {
+            Climb::Grab(_) => &climbs.grab,
+            Climb::Hold(_) => &climbs.hold,
+            Climb::Stop(_) => &climbs.stop,
+            Climb::Move { way, .. } => &climbs.moves[*way],
+        };
+        let clip = if gait.looping { PlayerClip::looped(gait.clips[0], gait.blend) } else { PlayerClip::once(gait.clips[0], gait.blend) };
+        Some(PlayerClip { serial: climb.play().serial(), sections: Some(gait.clips), ..clip })
     }
 
     /// The clip of a turn on the spot, a start or a stop of his walk.
@@ -2517,6 +2549,7 @@ impl FrameState {
             return false;
         };
         plane == crate::engine::realm::Plane::Material
+            && self.player_abilities & climb::SWIM == 0
             && self.realm.morph_time() == crate::engine::realm::MORPH_DONE
             && !self.player_health.dying()
             && at[UP] + self.player_moves.pelvis - water < -SWIM_DEPTH
@@ -2727,6 +2760,10 @@ impl FrameState {
             HealthEvent::None => {}
         }
 
+        if self.player_climb.is_some() {
+            self.tick_climb(player);
+            return;
+        }
         let used = self.tick_use(player);
         let busy = used.is_some();
         let [right, forward] = if busy { [0; 2] } else { self.current_input.move_axis() };
@@ -2963,7 +3000,138 @@ impl FrameState {
         if let Ok(object) = self.live.get_mut(player) {
             object.position[UP] = step.vertical;
         }
+        self.let_go_of_wall &= !self.player_grounded;
+        self.grab_wall();
         self.catch_fall(player);
+    }
+
+    /// The jump, fall and glide states take hold of a climbable wall ahead:
+    /// with the ability, in material, and not after letting go of one before
+    /// standing again (ours: the original pushes him off instead).
+    fn grab_wall(&mut self) {
+        let airborne = !self.player_grounded && matches!(self.player_jump, None | Some(PlayerJump::Air { .. } | PlayerJump::Glide { .. }));
+        if !airborne
+            || self.let_go_of_wall
+            || self.player_abilities & climb::WALL_CRAWL == 0
+            || self.realm.player_plane() != crate::engine::realm::Plane::Material
+            || self.player_health.dying()
+        {
+            return;
+        }
+        let (Some(climbs), Some(at)) = (self.player_moves.climbs.as_ref(), self.player_position()) else {
+            return;
+        };
+        let facing = self.player_facing.unwrap_or(1024);
+        let Some(facing) = climb::grab(&self.world.collision, &self.world.climbable, at, facing) else {
+            return;
+        };
+        self.climb_plays += 1;
+        let play = Play::new(climbs.grab.clips[0], &climbs.grab.motion, false, self.climb_plays);
+        self.player_climb = Some(Climb::Grab(play));
+        self.player_facing = Some(facing);
+        (self.player_jump, self.player_air_clip, self.player_vertical_velocity) = (None, None, 0);
+        self.player_glide_requested = false;
+        self.stride = Stride::Still;
+    }
+
+    /// One tick on a wall (`docs/notes/wall-climbing.md`): the jump button
+    /// lets go; the stick starts a move the wall allows, and letting go of it
+    /// stops; each clip's root motion carries him.
+    fn tick_climb(&mut self, player: LiveId) {
+        let moves = Arc::clone(&self.player_moves);
+        let (Some(climbs), Some(mut at), Some(climb)) = (moves.climbs.as_ref(), self.player_position(), self.player_climb) else {
+            self.player_climb = None;
+            return;
+        };
+        let facing = self.player_facing.unwrap_or(1024);
+        if self.current_input.is_pressed(InputButton::Jump) {
+            self.player_climb = None;
+            self.let_go_of_wall = true;
+            self.player_jump = Some(PlayerJump::Air { speed: 0, angle: facing, control: 0 });
+            self.player_air_clip = Some(PlayerClip::once(climb::DROP_CLIP, 0));
+            return;
+        }
+        let [right, forward] = self.current_input.move_axis();
+        let way = match (forward.signum(), right.signum()) {
+            (1, _) => Some(climb::UP_WAY),
+            (-1, _) => Some(climb::DOWN_WAY),
+            (_, -1) => Some(climb::LEFT_WAY),
+            (_, 1) => Some(climb::RIGHT_WAY),
+            _ => None,
+        };
+        let (world, climbable) = (&self.world.collision, &self.world.climbable);
+        let mut plays = self.climb_plays;
+        let mut start = |gait: &crate::player_moves::Gait| {
+            plays += 1;
+            Play::new(gait.clips[0], &gait.motion, gait.looping, plays)
+        };
+        let mut climb = match (climb, way) {
+            (Climb::Grab(_), _) => climb,
+            (Climb::Move { way: now, .. }, Some(way)) if now == way => climb,
+            (_, Some(way)) if climb::goes_on(world, climbable, at, facing, way, true) == Ok(true) => {
+                Climb::Move { way, play: start(&climbs.moves[way]) }
+            }
+            (Climb::Move { .. }, None) => Climb::Stop(start(&climbs.stop)),
+            _ => climb,
+        };
+        let mut moved = None;
+        let ended = match &mut climb {
+            Climb::Grab(play) => {
+                play.advance(&climbs.grab.motion);
+                play.ended
+            }
+            Climb::Hold(play) => {
+                play.advance(&climbs.hold.motion);
+                false
+            }
+            Climb::Stop(play) => {
+                play.advance(&climbs.stop.motion);
+                play.ended
+            }
+            Climb::Move { way, play } => {
+                let gait = &climbs.moves[*way];
+                moved = Some((*way, play.advance(&gait.motion)));
+                play.ended && !gait.looping
+            }
+        };
+        let mut next = ended.then(|| Climb::Hold(start(&climbs.hold)));
+        self.climb_plays = plays;
+        if let Some((way, travel)) = moved {
+            let step = self.carry(travel);
+            at[HORIZONTAL_A] += step[0];
+            at[HORIZONTAL_B] += step[1];
+            at[UP] += travel[2];
+            match climb::goes_on(&self.world.collision, &self.world.climbable, at, facing, way, false) {
+                Err(()) => {
+                    // Ground under him: he steps off the wall, and drops the
+                    // rest of the way without taking hold again.
+                    self.player_climb = None;
+                    self.let_go_of_wall = true;
+                    self.set_player_at(player, at);
+                    return;
+                }
+                Ok(false) if next.is_none() => {
+                    self.climb_plays += 1;
+                    next = Some(Climb::Stop(Play::new(climbs.stop.clips[0], &climbs.stop.motion, false, self.climb_plays)));
+                }
+                Ok(_) => {}
+            }
+        }
+        self.player_climb = Some(next.unwrap_or(climb));
+        self.set_player_at(player, at);
+        self.player_grounded = false;
+        self.player_vertical_velocity = 0;
+        self.player_moving = false;
+        self.player_idle = 0;
+        let yaw = facing as f32;
+        self.player_yaw = Some(pose::rotation_from_binary_angles(0.0, 0.0, yaw));
+        self.player_yaw_binary = Some(yaw);
+    }
+
+    fn set_player_at(&mut self, player: LiveId, at: [i32; 3]) {
+        if let Ok(object) = self.live.get_mut(player) {
+            object.position = at;
+        }
     }
 
     /// Nothing is under the floors of a unit: a fall that leaves it ends where
@@ -4718,6 +4886,122 @@ mod tests {
         assert_eq!(clip_of(&frame), Some(crate::engine::blocks::LEFT_CLIP));
     }
 
+    /// Wall clips of 10 keys (20 ticks): the moves go 640 up or down, or 200
+    /// to a side.
+    fn climb_moves() -> super::PlayerMoves {
+        use crate::player_moves::{Climbs, Gait};
+        let gait = |clip: usize, looping: bool, travel: [i32; 3]| Gait {
+            clips: [clip, clip, 0],
+            blend: 3,
+            looping,
+            motion: crate::monster_moves::MonsterClip {
+                speed: 0x1000, blend: 0, start: 0, key_time: 100, tail: 100,
+                root: (0..=10).map(|key| travel.map(|part| part * key / 10)).collect(),
+            },
+        };
+        let climbs = Climbs {
+            grab: gait(75, false, [0; 3]),
+            hold: gait(76, true, [0; 3]),
+            stop: gait(106, false, [0; 3]),
+            moves: [gait(104, true, [0, 0, 640]), gait(149, true, [0, 0, -640]), gait(145, false, [200, 0, 0]), gait(146, false, [-200, 0, 0])],
+        };
+        super::PlayerMoves { climbs: Some(climbs), ..Default::default() }
+    }
+
+    /// Raziel 100 from a climbable wall across `y = -300` (`x` from `-1000`
+    /// to `1000`, up to `3000`), facing it, on ground at `0`.
+    fn at_a_wall(abilities: u32) -> FrameState {
+        let mut world = world_with_floor(0, 0);
+        let vertices = vec![
+            [-1000, -300, 0], [1000, -300, 0], [1000, -300, 3000], [-1000, -300, 3000],
+            [-3000, -3000, 0], [3000, -3000, 0], [3000, 3000, 0], [-3000, 3000, 0],
+        ];
+        let wall = [[0u32, 1, 2], [0, 2, 3]];
+        let all: Vec<_> = wall.iter().chain(&[[4u32, 5, 6], [4, 6, 7]]).copied().collect();
+        world.collision = CollisionMesh::from_room_triangles(&vertices, &all);
+        world.climbable = CollisionMesh::from_room_triangles(&vertices, &wall);
+        let mut frame = FrameState::new(world);
+        frame.player_abilities = abilities;
+        frame.set_player_moves(climb_moves());
+        assert!(frame.place_player([0, -100, 0]));
+        frame.player_facing = Some(3072);
+        tick(&mut frame, 0);
+        frame
+    }
+
+    /// Jump and run until he holds the wall; the tick after.
+    fn jump_onto_the_wall(frame: &mut FrameState) -> Option<u64> {
+        frame.queue_input(InputEvent::press(InputButton::Jump));
+        tick(frame, 1);
+        frame.queue_input(InputEvent::release(InputButton::Jump));
+        (2..80).find(|&index| {
+            tick(frame, index);
+            frame.player_climb.is_some()
+        })
+    }
+
+    #[test]
+    fn a_jump_at_a_climbable_wall_takes_hold_and_climbs_it() {
+        let mut frame = at_a_wall(crate::engine::climb::WALL_CRAWL);
+        let held = jump_onto_the_wall(&mut frame).expect("he takes hold");
+        assert_eq!(clip_of(&frame), Some(75));
+        assert_eq!(frame.player_facing, Some(3072));
+        let grabbed = frame.player_position().expect("player");
+        run(&mut frame, held + 1, 21);
+        assert_eq!(clip_of(&frame), Some(76), "then he holds still");
+        assert_eq!(frame.player_position(), Some(grabbed), "without falling");
+        frame.queue_input(InputEvent::press(InputButton::Forward));
+        run(&mut frame, held + 22, 10);
+        assert_eq!(clip_of(&frame), Some(104));
+        let climbed = frame.player_position().expect("player")[crate::engine::axis::UP] - grabbed[crate::engine::axis::UP];
+        assert!((300..=330).contains(&climbed), "half the clip's 640: {climbed}");
+        frame.queue_input(InputEvent::release(InputButton::Forward));
+        tick(&mut frame, held + 32);
+        assert_eq!(clip_of(&frame), Some(106), "letting go of the stick stops");
+        run(&mut frame, held + 33, 21);
+        assert_eq!(clip_of(&frame), Some(76));
+        frame.queue_input(InputEvent::press(InputButton::Left));
+        tick(&mut frame, held + 54);
+        assert_eq!(frame.player_clip().map(|clip| clip.sections), Some(Some([145, 145, 0])));
+        frame.queue_input(InputEvent::release(InputButton::Left));
+        // Down to the ground: he steps off the wall.
+        frame.queue_input(InputEvent::press(InputButton::Back));
+        let off = (held + 55..held + 200).find(|&index| {
+            tick(&mut frame, index);
+            frame.player_climb.is_none()
+        });
+        assert!(off.is_some(), "the ground ends the climb");
+        frame.queue_input(InputEvent::release(InputButton::Back));
+        run(&mut frame, held + 200, 10);
+        assert!(frame.player_grounded);
+    }
+
+    #[test]
+    fn the_jump_button_lets_go_and_he_does_not_take_hold_again_before_landing() {
+        let mut frame = at_a_wall(crate::engine::climb::WALL_CRAWL);
+        let held = jump_onto_the_wall(&mut frame).expect("he takes hold");
+        frame.queue_input(InputEvent::press(InputButton::Jump));
+        tick(&mut frame, held + 1);
+        assert_eq!(frame.player_climb, None);
+        assert_eq!(clip_of(&frame), Some(crate::engine::climb::DROP_CLIP));
+        frame.queue_input(InputEvent::release(InputButton::Jump));
+        let landed = (held + 2..held + 100).find(|&index| {
+            tick(&mut frame, index);
+            assert_eq!(frame.player_climb, None);
+            frame.player_grounded
+        });
+        assert!(landed.is_some());
+    }
+
+    #[test]
+    fn without_the_ability_or_in_spectral_he_does_not_take_hold() {
+        let mut frame = at_a_wall(0);
+        assert_eq!(jump_onto_the_wall(&mut frame), None);
+        let mut frame = at_a_wall(crate::engine::climb::WALL_CRAWL);
+        frame.realm = super::Realm::settled_spectral();
+        assert_eq!(jump_onto_the_wall(&mut frame), None);
+    }
+
     /// Raziel on a floor at `-1000` with water at `water`, his pelvis 317 up.
     fn wading(water: i32) -> FrameState {
         let mut world = world_with_floor(-1000, -1000);
@@ -4764,6 +5048,7 @@ mod tests {
         let gait = |clips: [usize; 3], blend, travel: i32| Gait {
             clips,
             blend,
+            looping: false,
             motion: crate::monster_moves::MonsterClip {
                 speed: 0x1000, blend: 0, start: 0, key_time: 100, tail: 100,
                 root: (0..=10).map(|key| [0, -travel * key / 10, 0]).collect(),

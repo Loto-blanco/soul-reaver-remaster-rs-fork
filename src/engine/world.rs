@@ -47,6 +47,8 @@ pub struct World {
     pub level: LevelData,
     pub placed: PlacedDb,
     pub collision: CollisionMesh,
+    /// The faces Raziel can climb, alone (`docs/notes/wall-climbing.md`).
+    pub climbable: CollisionMesh,
     pub room: RoomTriangles,
     pub morph: RoomMorph,
     /// The ways into the next units; none in a `--group` world.
@@ -108,6 +110,7 @@ impl World {
         (world.level.source, world.level.experience) = (source, experience);
         world.collision =
             CollisionMesh::from_room_triangles(&triangles.vertices, &triangles.solid_faces());
+        world.climbable = CollisionMesh::from_room_triangles(&triangles.vertices, &triangles.climbable);
         world.room = triangles;
         world.morph = morph;
         world.doorways = doorways;
@@ -137,6 +140,7 @@ impl World {
             level: LevelData { name, entry, rooms: 1, unit_id: report.unit_id, ..LevelData::default() },
             placed,
             collision: CollisionMesh::default(),
+            climbable: CollisionMesh::default(),
             room: RoomTriangles::default(),
             morph: RoomMorph::default(),
             doorways: Vec::new(),
@@ -207,6 +211,7 @@ impl World {
             },
             placed: PlacedDb::from_records(records),
             collision: CollisionMesh::from_room_triangles(&vertices, &faces),
+            climbable: CollisionMesh::default(),
             room: RoomTriangles::default(),
             morph: RoomMorph::default(),
             doorways: Vec::new(),
