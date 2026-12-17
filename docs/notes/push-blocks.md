@@ -98,11 +98,36 @@ who):
   `stnblk` and `marker` objects, and `Place.19` on markers.
 - The physical-object query `47` tells whether a block is moving or on.
 
+## 5. In the engine
+
+`src/engine/blocks.rs` and the player's step in `src/engine/frame.rs`:
+
+- An object is a block when its record says family 1, `0xB00B` and type bit
+  `0x8`. It spawns with its solid triangles, or a 640 cube without them, and
+  Raziel and the other blocks collide with it.
+- Taking hold: the button, with a block nearer than 525, at most 255 above or
+  below, and within `0x3C7` of his facing. He stands 461 from its centre on
+  the nearest side, faces it, plays clip 21 (blend 6), then holds clip 22.
+  Letting go of the button lets go of the block.
+- Forward pushes it (clip 46), back pulls it (clip 31). It goes one square of
+  640 in 92 or 82 ticks, its clip's keys, and he goes with it. A move starts
+  when:
+  - the level, or the top of another block, has a floor 704 ahead of the
+    block's base, at most 160 below;
+  - three lines at half height through the next square meet no wall and no
+    other block;
+  - no block is moving;
+  - pulling, the same holds for the square behind Raziel.
+- `stone1` has one block (`frcblk`) and `nighta5` has six. With the level's
+  own geometry each of them has at least one free side.
+
 ## Limits
 
-- Nothing of this runs in the engine yet: this note and the census are the
-  first step.
-- **Raziel's grab is not followed yet:** the distance and the angle at which
-  he takes hold of a block.
+- **The block's move is ours:** the clips of paths 2–6 do not decode yet,
+  so the block slides evenly instead of following its clip.
+- **The wall check is ours:** three lines instead of the original's probes,
+  and the line 320 ahead of Raziel before he takes hold is not checked.
+- **Not done yet:** sideways moves, edges and falls (path 6, clip 23), flips,
+  and the scripts seeing a block in its place.
 - **Not read yet:** the record's two words, and the exact probe of the
   stacked blocks.
