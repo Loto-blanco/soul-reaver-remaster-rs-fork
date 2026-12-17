@@ -315,9 +315,10 @@ original skips such faces is UNKNOWN.
 - **Gliding extras.** The glide's opening-clip release delay, its animation,
   and wall hits during a glide (a message that ramps the speeds over 10
   frames) are not reproduced.
-- **Other jumps and moves.** Wall grab, swimming, the crouch state's own
-  animation, and the short hop (a two-thirds vertical velocity in one branch)
-  are not reproduced.
+- **Other jumps and moves.** Swimming, the crouch state's own animation, and
+  the short hop (a two-thirds vertical velocity in one branch) are not
+  reproduced. Hanging from ledges is in `ledges.md` and climbing walls in
+  `wall-climbing.md`.
 - **Body against walls.** Only the two body spheres are used, as one cylinder
   in the rest pose (§7). The original moves them with the clip, so crouching
   lowers them.

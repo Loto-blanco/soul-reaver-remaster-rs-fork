@@ -43,6 +43,11 @@ const WALL_GRAB: usize = 75;
 const WALL_HOLD: usize = 76;
 const WALL_STOP: usize = 106;
 const WALL_BLEND: u8 = 3;
+/// At a ledge: taking hold (3 blend frames, once), hanging (3, loop; nothing
+/// on the third section) and pulling up (2, once) (`docs/notes/ledges.md`).
+const LEDGE_GRAB: usize = 7;
+const LEDGE_HOLD: usize = 6;
+const LEDGE_PULL: usize = 8;
 /// The clips that turn him on the spot, to his left and to his right, with
 /// their blend-in.
 pub const TURN_CLIPS: [usize; 2] = [53, 54];
@@ -123,6 +128,8 @@ pub struct PlayerMoves {
     pub gaits: Option<Gaits>,
     /// The clips of climbing a wall.
     pub climbs: Option<Climbs>,
+    /// The clips at a ledge: taking hold, hanging, pulling up.
+    pub ledges: Option<[Gait; 3]>,
     /// How high his bone 1 (the pelvis) is above his root at rest; the
     /// water depth is measured there.
     pub pelvis: i32,
@@ -259,8 +266,18 @@ impl PlayerMoves {
         let hand_radius = hands.map(|hand| hand.map_or(0, |hand| hand.radius));
         let gaits = gaits(data, block, animation);
         let climbs = climbs(data, block, animation);
+        let ledge = |clip: usize, sections: [usize; 3], blend: u8, looping: bool| {
+            Some(Gait { looping, ..Gait::of(sections.map(|section| if section == 0 { 0 } else { clip }), blend, animation)? })
+        };
+        let ledges = (|| {
+            Some([
+                ledge(LEDGE_GRAB, [1; 3], WALL_BLEND, false)?,
+                ledge(LEDGE_HOLD, [1, 1, 0], WALL_BLEND, true)?,
+                ledge(LEDGE_PULL, [1; 3], 2, false)?,
+            ])
+        })();
         let pelvis = rest_height(model, 1);
-        Some(Self { combos, clips, hand_radius, fidget_ticks, grab_ticks, flip_ticks, gaits, climbs, pelvis })
+        Some(Self { combos, clips, hand_radius, fidget_ticks, grab_ticks, flip_ticks, gaits, climbs, ledges, pelvis })
     }
 
     /// Read the player's `.SRA` from the `OBJECT` folder beside the archive.
