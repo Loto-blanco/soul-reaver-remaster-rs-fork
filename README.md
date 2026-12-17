@@ -33,7 +33,7 @@ game and its numbers are the same. Where something differs, the note says how.
 | Finishing vampires, eating souls, the Soul Reaver, glyphs | **no** | |
 | Coming back after dying, warp gates, saving | **no** | |
 | Bosses and scenes | **stand-in** | bosses use the rules of common monsters. the 156 scenes of the levels run live, with a window and headless: their own scripts start them, take Raziel, walk and turn him, turn his head toward what he looks at, play his clips, move the camera, fade and shake the picture, speak, and then give him back ([notes](docs/notes/live-scenes.md)). The other characters act too: Kain, the bosses and the enemies take their places, walk where the scene sends them, turn, play their clips, appear and disappear. `--scene <N>` opens a level at one of its scenes. The window writes subtitles; `--lang ES` chooses the language of voices and text (`EN`, `ES`, `FR`, `DE`, `IT`, `PT`, `RU`, `JA`, `CN`), and `--no-subtitles` hides them. `--cutscene <TOKEN>` still plays one scene by name, with subtitles ([camera](docs/notes/cutscene-script-camera.md), [voices](docs/notes/cutscene-script-voice.md), [clips](docs/notes/cutscene-script-animation.md)) |
-| Sound, music, effects, health on screen, menus | **partial** | the voices of the scenes and the sound effects play in the window: steps and blows of every clip, objects and places of each level, and what the scripts ask for, with distance and side, and the sounds the code plays when a blow lands and when Raziel shifts realm or is thrown to the spectral one ([notes](docs/notes/sounds.md)). `--mute` turns them off. The music plays too: the window plays each level's track as the original does, through its sequence driver and a copy of the PlayStation sound chip with its reverb, bridges one track into the next and fades to the other realm's version on a shift ([notes](docs/notes/music.md)). The level's flags and the scripts' modifiers set the music's variables. Missing: the other sounds of the code (gliding, souls, monster voices when stunned or burning), the sound effects' reverb, the music variables that Raziel's state sets, on-screen health and menus. `--music` renders one track to a WAV |
+| Sound, music, effects, health on screen, menus | **partial** | the voices of the scenes and the sound effects play in the window: steps and blows of every clip, objects and places of each level, and what the scripts ask for, with distance and side, and the sounds the code plays when a blow lands and when Raziel shifts realm or is thrown to the spectral one ([notes](docs/notes/sounds.md)). `--mute` turns them off. The music plays too: the window plays each level's track as the original does, through its sequence driver and a copy of the PlayStation sound chip with its reverb, bridges one track into the next and fades to the other realm's version on a shift ([notes](docs/notes/music.md)). The level's flags and the scripts' modifiers set the music's variables. Missing: the other sounds of the code (gliding, souls, monster voices when stunned or burning), the sound effects' reverb, the music variables that two of Raziel's mode bits set, on-screen health and menus. `--music` renders one track to a WAV |
 
 So you can walk through the world, shift between realms and fight. You cannot
 finish it yet.
@@ -442,12 +442,12 @@ The summary is in [State of the game](#state-of-the-game).
   objects with a spectral offset, timing, collision, the clear colour, the
   vertex colour and the fog, but the spectral blue light is not drawn and
   `--group` worlds do not morph.
-- **Music reacts to the level, not yet to Raziel.** The window plays each
-  level's track with the original's driver and chip, and follows level and
-  realm changes. The level's flags and the scripts' `game.87`/`game.88`
-  modifiers set the pieces' variables. Raziel's state (an enemy close by,
-  his fight and swim modes) does not, because the engine does not model it
-  yet (`docs/notes/music.md` §8).
+- **Music reacts to the level and to nearby monsters.** The window plays
+  each level's track with the original's driver and chip, and follows level
+  and realm changes. The level's flags, the scripts' `game.87`/`game.88`
+  modifiers and a monster within 7680 of Raziel set the pieces' variables.
+  Two of his mode bits also set them in the original; the engine does not
+  model those yet (`docs/notes/music.md` §8).
   The music has its reverb; the sound effects do not have theirs yet.
 - **Objects are real archived models, not markers.** `--level-render --objects`
   resolves 375/378 placed names to their `.PCM` OBJECT containers; only

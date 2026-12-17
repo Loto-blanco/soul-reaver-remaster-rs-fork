@@ -12,7 +12,7 @@ use crate::engine::noises::{Change, Ears, Listener, Noises, Source};
 use crate::engine::realm::Plane;
 use crate::engine::region::Region;
 use crate::engine::scene::ActorPose;
-use crate::engine::score::{Player, Score, Tune};
+use crate::engine::score::{Player, SENSE_REACH, Score, Tune};
 use crate::engine::speakers::Speakers;
 use crate::level;
 use crate::object::{self, ModelResolver};
@@ -191,8 +191,9 @@ impl Soundscape {
             let unit = main.world().level.name.to_ascii_lowercase();
             let bigfile = &self.bigfile;
             let (track, flags) = self.score.unit_of(&unit, || main.world().level.source.bytes(bigfile).ok());
+            let player = Player::sensing(main.monster_within(SENSE_REACH), main.player_health(), self.listener.spectral);
             for _ in 0..due {
-                self.score.follow(flags, Player::default());
+                self.score.follow(flags, player);
                 self.score.tick(track.as_deref(), self.listener.spectral);
             }
         }

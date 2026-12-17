@@ -1826,6 +1826,18 @@ impl FrameState {
         self.monsters.iter()
     }
 
+    /// Whether a monster that is not defeated stands within `reach` of Raziel.
+    pub fn monster_within(&self, reach: i64) -> bool {
+        let Some(player) = self.player_position() else { return false };
+        self.monsters.iter().any(|(id, brain)| {
+            !brain.defeated()
+                && self.live.get(*id).is_ok_and(|live| {
+                    let square: i64 = (0..3).map(|axis| (i64::from(live.position[axis]) - i64::from(player[axis])).pow(2)).sum();
+                    square < reach * reach
+                })
+        })
+    }
+
     /// The creation ground probe: a floor within [`GROUND_PROBE_DEPTH`] plus
     /// the variant's extra height of the origin, above or below it (shipped
     /// monsters sit up to ~50 units under their floor).
@@ -4245,6 +4257,20 @@ mod tests {
             tick(&mut frame, index);
         }
         frame
+    }
+
+    #[test]
+    fn a_monster_is_within_reach_only_while_it_stands_near() {
+        let frame = fight(7000, false, 1);
+        assert!(frame.monster_within(0x1E00));
+        assert!(!frame.monster_within(6000));
+        let frame = fight(8000, false, 1);
+        assert!(!frame.monster_within(0x1E00));
+        let mut frame = fight(300, false, 1);
+        for brain in frame.monsters.values_mut() {
+            brain.switch(crate::engine::monster_hurt::DEAD);
+        }
+        assert!(!frame.monster_within(0x1E00), "the dead do not count");
     }
 
     #[test]

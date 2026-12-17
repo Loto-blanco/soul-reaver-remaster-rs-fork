@@ -55,6 +55,11 @@ const MODIFIER_ON: [Option<(usize, u8)>; 16] = [
     Some((0x77, 1)),
 ];
 
+/// How near a monster sets Raziel's senses' flag `0x20`.
+pub const SENSE_REACH: i64 = 0x1E00;
+/// The health below which his senses do not look, in each realm.
+const SENSE_HEALTH: (i64, i64) = (0x18704, 100);
+
 /// What of the player the music hears.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Player {
@@ -62,6 +67,16 @@ pub struct Player {
     pub mode: u32,
     /// His senses' flag `0x20`: an enemy close by.
     pub sensed: bool,
+}
+
+impl Player {
+    /// His senses as the original sets them each frame: a monster within
+    /// [`SENSE_REACH`], looked for only while his health is at least the
+    /// realm's floor.
+    pub fn sensing(monster_near: bool, health: i64, spectral: bool) -> Self {
+        let floor = if spectral { SENSE_HEALTH.1 } else { SENSE_HEALTH.0 };
+        Self { mode: 0, sensed: monster_near && health >= floor }
+    }
 }
 
 /// Realm shifts waiting at most.
@@ -415,6 +430,15 @@ mod tests {
         score.modifier(7, true);
         score.modifier(99, true);
         assert_eq!(variables(&tune, &[0x78]), [0]);
+    }
+
+    #[test]
+    fn his_senses_look_only_above_the_realm_floor_of_health() {
+        assert!(Player::sensing(true, 0x18704, false).sensed);
+        assert!(!Player::sensing(true, 0x18703, false).sensed);
+        assert!(Player::sensing(true, 100, true).sensed);
+        assert!(!Player::sensing(true, 99, true).sensed);
+        assert!(!Player::sensing(false, 200_000, false).sensed);
     }
 
     #[test]
