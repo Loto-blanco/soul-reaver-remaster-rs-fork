@@ -1,6 +1,6 @@
 //! The blocks Raziel pushes and pulls (`docs/notes/push-blocks.md`): their
-//! record, the square they move by, the checks before a move and the move
-//! itself.
+//! record, the square they move by, the checks before a move, the move itself
+//! and the fall over an edge.
 
 use crate::engine::collision::CollisionMesh;
 use crate::engine::live::LiveId;
@@ -18,6 +18,12 @@ pub const SQUARE: i32 = 640;
 /// How far ahead of the block the floor is looked for, and how far down.
 const PROBE_AHEAD: i32 = 0x2C0;
 const PROBE_DOWN: i32 = 0xA0;
+/// How far down the second probe looks for a floor to fall to, past an edge.
+const DROP_DOWN: i32 = 0xA00;
+/// How a block falls: ours, Raziel's gravity of 16 a frame² at 60 ticks a
+/// second, and his top speed.
+const FALL_PULL: i32 = 4;
+const FALL_SPEED: i32 = 128;
 /// How far from its centre Raziel stands to hold it: 320 and 141.
 pub const HOLD_AT: i32 = 0x140 + 0x8D;
 /// Where Raziel can take hold of one: nearer than 525, at most 255 above or
@@ -26,12 +32,24 @@ pub const GRAB_REACH: i64 = 0x20D;
 pub const GRAB_HEIGHT: i32 = 0xFF;
 pub const GRAB_ANGLE: i64 = 0x3C7;
 
-/// The paths of `PATHS.SRA` a block moves with, and their ticks: keys of 50
-/// time units, 50 units a tick.
+/// The paths of `PATHS.SRA` a block moves with. Paths 2 and 3 go along the
+/// side Raziel holds: 2 along (−t₁, t₀) and 3 along (t₁, −t₀), t from the
+/// block to him. Path 6 goes over an edge.
 pub const PUSH_PATH: u8 = 5;
 pub const PULL_PATH: u8 = 4;
-const PUSH_TICKS: u32 = 92;
-const PULL_TICKS: u32 = 82;
+pub const RIGHT_PATH: u8 = 2;
+pub const LEFT_PATH: u8 = 3;
+pub const EDGE_PATH: u8 = 6;
+
+/// The ticks of a path: its keys, 50 time units each, 50 units a tick.
+fn path_ticks(path: u8) -> u32 {
+    match path {
+        RIGHT_PATH | LEFT_PATH => 102,
+        PULL_PATH => 82,
+        EDGE_PATH => 62,
+        _ => 92,
+    }
+}
 
 /// Raziel's clips: taking hold (6 frames of blend), holding, pushing and
 /// pulling.
@@ -40,6 +58,33 @@ pub const GRAB_BLEND: u8 = 6;
 pub const HOLD_CLIP: usize = 22;
 pub const PUSH_CLIP: usize = 46;
 pub const PULL_CLIP: usize = 31;
+/// With paths 2 and 3, and the shove over an edge.
+pub const RIGHT_CLIP: usize = 30;
+pub const LEFT_CLIP: usize = 45;
+pub const EDGE_CLIP: usize = 23;
+
+/// What the floor ahead of a block allows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Way {
+    /// No floor, or one too far down: no move.
+    Shut,
+    /// A floor at most 160 down: a move of one square.
+    Plain,
+    /// A floor at most 2560 down, at this height: over the edge, then down.
+    Edge(i32),
+}
+
+impl Way {
+    /// The way ahead of a block's base at `at`, given the highest floor under
+    /// the point 704 ahead.
+    pub fn of(at: [i32; 3], ground: Option<i32>) -> Self {
+        match ground {
+            Some(ground) if at[2] - ground <= PROBE_DOWN => Self::Plain,
+            Some(ground) if at[2] - ground <= DROP_DOWN => Self::Edge(ground),
+            _ => Self::Shut,
+        }
+    }
+}
 
 /// Raziel holding a block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,14 +121,23 @@ pub struct Slide {
     step: [i32; 2],
     ticks: u32,
     length: u32,
+    /// Its height, the floor it falls to after the path, and how fast.
+    height: i32,
+    floor: i32,
+    speed: i32,
 }
 
 impl Slide {
     /// Where the block is after this many ticks. The clip that carries it is
     /// not decoded yet, so it moves evenly.
     fn at(&self) -> [i32; 3] {
-        let part = |step: i32| step * self.ticks as i32 / self.length as i32;
-        [self.from[0] + part(self.step[0]), self.from[1] + part(self.step[1]), self.from[2]]
+        let part = |step: i32| step * self.ticks.min(self.length) as i32 / self.length as i32;
+        [self.from[0] + part(self.step[0]), self.from[1] + part(self.step[1]), self.height]
+    }
+
+    /// Whether the path is done and the block is not falling.
+    fn over(&self) -> bool {
+        self.ticks >= self.length && self.height == self.floor
     }
 }
 
@@ -113,21 +167,27 @@ impl Block {
     }
 
     /// Start a move of one square along `axis` (each part −1, 0 or 1) with
-    /// `path`. The caller has checked the way ([`floor_ahead`], [`clear_ahead`]).
-    pub fn start(&mut self, at: [i32; 3], axis: [i32; 2], path: u8) -> bool {
+    /// `path`, ending on the floor at height `floor`. The caller has checked
+    /// the way ([`Way`], [`clear_ahead`]).
+    pub fn start(&mut self, at: [i32; 3], axis: [i32; 2], path: u8, floor: i32) -> bool {
         if self.moving() {
             return false;
         }
-        let length = if path == PULL_PATH { PULL_TICKS } else { PUSH_TICKS };
-        self.slide = Some(Slide { path, from: at, step: axis.map(|part| part * SQUARE), ticks: 0, length });
+        let step = axis.map(|part| part * SQUARE);
+        self.slide = Some(Slide { path, from: at, step, ticks: 0, length: path_ticks(path), height: at[2], floor, speed: 0 });
         true
     }
 
-    /// One tick: where the block is now, and whether its move ended.
+    /// One tick: where the block is now, and whether its move ended. After the
+    /// path it falls to its floor.
     pub fn tick(&mut self) -> Option<([i32; 3], bool)> {
         let slide = self.slide.as_mut()?;
         slide.ticks += 1;
-        let (at, over) = (slide.at(), slide.ticks >= slide.length);
+        if slide.ticks > slide.length && slide.height > slide.floor {
+            slide.speed = (slide.speed + FALL_PULL).min(FALL_SPEED);
+            slide.height = (slide.height - slide.speed).max(slide.floor);
+        }
+        let (at, over) = (slide.at(), slide.over());
         if over {
             self.slide = None;
         }
@@ -135,11 +195,26 @@ impl Block {
     }
 }
 
-/// A floor in `mesh` under the point 704 ahead of a block's base, at most
-/// 160 below it: the original's first probe.
-pub fn floor_ahead(at: [i32; 3], axis: [i32; 2], mesh: &CollisionMesh) -> bool {
+/// The highest floor in `mesh` under the point 704 ahead of a block's base,
+/// no higher than 160 above it.
+pub fn ground_ahead(at: [i32; 3], axis: [i32; 2], mesh: &CollisionMesh) -> Option<i32> {
     let ahead = [at[0] + axis[0] * PROBE_AHEAD, at[1] + axis[1] * PROBE_AHEAD];
-    mesh.ground_height(ahead[0], ahead[1], at[2] + PROBE_DOWN).is_some_and(|ground| at[2] - ground <= PROBE_DOWN)
+    mesh.ground_height(ahead[0], ahead[1], at[2] + PROBE_DOWN)
+}
+
+/// A floor in `mesh` at most 160 below that point: the original's first probe.
+pub fn floor_ahead(at: [i32; 3], axis: [i32; 2], mesh: &CollisionMesh) -> bool {
+    Way::of(at, ground_ahead(at, axis, mesh)) == Way::Plain
+}
+
+/// The axis of a path, from the side `toward` Raziel.
+pub fn path_axis(path: u8, toward: [i32; 2]) -> [i32; 2] {
+    match path {
+        PUSH_PATH | EDGE_PATH => toward.map(|part| -part),
+        RIGHT_PATH => [-toward[1], toward[0]],
+        LEFT_PATH => [toward[1], -toward[0]],
+        _ => toward,
+    }
 }
 
 /// Nothing of `mesh` in the square ahead: lines at half height along the
@@ -183,19 +258,51 @@ mod tests {
     fn a_block_moves_one_square_over_its_clip() {
         let mut block = Block::new(0x0E, Shape::from(Vec::new()));
         assert_eq!(block.shape.len(), 12, "the cube stands in for missing triangles");
-        assert!(block.start([0, 0, 0], [1, 0], PUSH_PATH));
-        assert!(!block.start([0, 0, 0], [1, 0], PUSH_PATH), "one move at a time");
+        assert!(block.start([0, 0, 0], [1, 0], PUSH_PATH, 0));
+        assert!(!block.start([0, 0, 0], [1, 0], PUSH_PATH, 0), "one move at a time");
         let mut last = None;
-        for tick in 1..=PUSH_TICKS {
+        for tick in 1..=path_ticks(PUSH_PATH) {
             let (at, over) = block.tick().expect("moving");
-            assert_eq!(over, tick == PUSH_TICKS);
-            if tick == PUSH_TICKS / 2 {
+            assert_eq!(over, tick == path_ticks(PUSH_PATH));
+            if tick == path_ticks(PUSH_PATH) / 2 {
                 assert_eq!(at, [320, 0, 0]);
             }
             last = Some(at);
         }
         assert_eq!(last, Some([SQUARE, 0, 0]));
         assert!(block.tick().is_none() && !block.moving());
+    }
+
+    #[test]
+    fn over_an_edge_it_falls_to_the_floor_below() {
+        let mut block = Block::new(0x0E, Shape::from(Vec::new()));
+        assert_eq!(Way::of([0, 0, 0], Some(-1000)), Way::Edge(-1000));
+        assert_eq!(Way::of([0, 0, 0], Some(-3000)), Way::Shut);
+        assert_eq!(Way::of([0, 0, 0], None), Way::Shut);
+        assert!(block.start([0, 0, 0], [0, 1], EDGE_PATH, -1000));
+        let mut ticks = 0;
+        let end = loop {
+            ticks += 1;
+            let (at, over) = block.tick().expect("moving");
+            if ticks == 62 {
+                assert_eq!(at, [0, SQUARE, 0], "the path first");
+            }
+            if over {
+                break at;
+            }
+        };
+        assert_eq!(end, [0, SQUARE, -1000]);
+        assert!(ticks > 62 && ticks < 62 + 40, "{ticks}");
+    }
+
+    #[test]
+    fn the_side_paths_go_across_the_held_side() {
+        let toward = [0, -1];
+        assert_eq!(path_axis(PUSH_PATH, toward), [0, 1]);
+        assert_eq!(path_axis(PULL_PATH, toward), [0, -1]);
+        // Looking along +y, his right is +x.
+        assert_eq!(path_axis(RIGHT_PATH, toward), [1, 0]);
+        assert_eq!(path_axis(LEFT_PATH, toward), [-1, 0]);
     }
 
     #[test]

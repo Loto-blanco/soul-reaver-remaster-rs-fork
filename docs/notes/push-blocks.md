@@ -55,10 +55,19 @@ for a path:
 | Forward | 5 | `0x2E` on both halves |
 | Forward, but the block goes over an edge | 5, then 6 | `0x17` |
 | Back | 4 | `0x1F` on both halves |
-| Left / right | 2 / 3 | `0x1E` / `0x2D` |
+| Across: path 2 along (−t₁, t₀), path 3 along (t₁, −t₀) | 2 / 3 | `0x1E` / `0x2D` |
+
+t is the axis from the block to Raziel; the push goes along −t and the pull
+along t. Looking at the block, (−t₁, t₀) is his right, so path 2 goes right
+and path 3 left. Which button sends which message is not read; the engine
+goes by the axis.
 
 Before a sideways or backward move, a probe looks at the floor beside or
-behind him, and he moves only if that answer allows it. He enters the
+behind him, and he moves only if that answer allows it.
+
+**Over an edge.** A push answered with bit `0x2` but not `0x4` is an edge:
+he plays clip 23 (`0x17`) and asks the block for path 6. When clip 23 ends
+he leaves the push state. He enters the
 state with clip 21 when he grabs a block.
 
 **The block's side.** A block takes the push message (direction, path,
@@ -68,16 +77,22 @@ who):
 2. The direction is reduced to an axis: each part is −1, 0 or 1, cut at
    ±1024 of 4096.
 3. It checks the move:
-   - Blocks stacked on it must be free to go too.
+   - The push message clears the flip mode (bit `0x8` of its state); only a
+    flip sets it.
+  - Blocks stacked on it must be free to go too.
    - A probe of 640 by 640, 160 down, looks 704 ahead (`0x2C0` a square of
      the axis) for a floor.
    - The probe sorts the result. Normals are compared ± 6:
      - A face ahead that is neither floor (`0xFFD`) nor slope (`0xE4C`) is
        a wall. A block in the flip mode may then tip over it (path 7). The
        answer is `0xB`.
-     - No floor there: a second probe looks 2560 down. When it finds none
-       either, the block in the flip mode goes over the edge (path 14).
-       Otherwise it is refused.
+     - No floor there: a second probe looks 2560 down. With no floor
+       there either, or with a flat one (normal up above `0xF3C`):
+       - a push (path 5) is answered `0x2`, an edge;
+       - a side move (paths 2, 3) is refused;
+       - in the flip mode the block goes over the edge with path 14;
+       - any other path starts as asked.
+       A steeper floor below refuses the move.
      - A floor: the move goes on.
    - Some objects can stand in the square ahead, ±320 around: those with
      the object flag `0x80000`, not hidden, and whose query 0 lacks bit
@@ -109,25 +124,34 @@ who):
   below, and within `0x3C7` of his facing. He stands 461 from its centre on
   the nearest side, faces it, plays clip 21 (blend 6), then holds clip 22.
   Letting go of the button lets go of the block.
-- Forward pushes it (clip 46), back pulls it (clip 31). It goes one square of
-  640 in 92 or 82 ticks, its clip's keys, and he goes with it. A move starts
-  when:
+- Forward pushes it (clip 46), back pulls it (clip 31). Right and left
+  move it across with paths 2 and 3 (clips 30 and 45). It goes one square
+  of 640 in its clip's keys as ticks (92, 82, 102), and he goes with it. A
+  move starts when:
   - the level, or the top of another block, has a floor 704 ahead of the
     block's base, at most 160 below;
   - three lines at half height through the next square meet no wall and no
     other block;
   - no block is moving;
-  - pulling, the same holds for the square behind Raziel.
+  - unless he pushes, the same holds for his own square along the move.
+- A push where that floor is between 160 and 2560 down goes over the edge:
+  he plays clip 23 and stays, and the block goes one square in 62 ticks
+  (path 6), then falls to the floor. He lets go once it lands.
 - `stone1` has one block (`frcblk`) and `nighta5` has six. With the level's
   own geometry each of them has at least one free side.
 
 ## Limits
 
 - **The block's move is ours:** the clips of paths 2–6 do not decode yet,
-  so the block slides evenly instead of following its clip.
+  so the block slides evenly instead of following its clip. Its fall is
+  ours too: Raziel's gravity and top speed.
+- **Edges:** with no floor at all within 2560 the original lets the block
+  go; ours refuses. The slope of the floor below is not checked. Raziel lets
+  go when the block lands, not when clip 23 ends.
 - **The wall check is ours:** three lines instead of the original's probes,
   and the line 320 ahead of Raziel before he takes hold is not checked.
-- **Not done yet:** sideways moves, edges and falls (path 6, clip 23), flips,
-  and the scripts seeing a block in its place.
+- **Not done yet:** flips and tips (paths 1, 7, 14). The scripts already
+  read where a block is (`Instance.05`, live), but not how it is turned
+  (`Instance.09`), which `cathy13` compares with its markers.
 - **Not read yet:** the record's two words, and the exact probe of the
   stacked blocks.
