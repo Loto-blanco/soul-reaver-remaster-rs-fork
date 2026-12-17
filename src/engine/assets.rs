@@ -63,6 +63,8 @@ pub struct ModelAsset {
     /// The flags of its header, and what it is solid with.
     pub header: u32,
     pub shape: crate::engine::movers::Shape,
+    /// How it is before a script touches it.
+    pub manner: crate::engine::cast::Manner,
     /// What walls stop, from the model's collision spheres.
     pub body: Option<crate::engine::collision::Body>,
 }
@@ -199,6 +201,7 @@ impl AssetSource for ImmediateSource {
                     moves,
                     switch,
                     header: object::header_flags(&bytes),
+                    manner: crate::engine::cast::Manner::of(&bytes, matches!(class, RenderClass::Raziel | RenderClass::Monster)),
                     shape: object::solid_triangles(&bytes).into(),
                     body: crate::engine::collision::Body::of(&object::body_spheres(&bytes)),
                 },

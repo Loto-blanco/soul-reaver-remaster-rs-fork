@@ -37,14 +37,18 @@ pub enum PlayerOrder {
     Voice(PathBuf),
 }
 
-/// A clip for the player. With a host it is one of that object's clips.
+/// A clip for someone. With a host it is one of that object's clips.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SceneClip {
     pub host: Option<String>,
     pub clip: usize,
     /// Frames into it.
     pub blend: u8,
+    /// Where it begins, 100 to a frame of most clips.
+    pub start: u16,
     pub looping: bool,
+    /// It stays at the start.
+    pub still: bool,
 }
 
 /// What the window shows and plays for a scene.
@@ -59,8 +63,8 @@ pub enum SceneCue {
 /// How far he goes in a frame with each of his own clips.
 const PACES: [(usize, i64); 3] = [(2, 60), (124, 35), (WALK, 16)];
 const WALK: usize = 123;
-const WALK_CLIP: SceneClip = SceneClip { host: None, clip: WALK, blend: 4, looping: true };
-const STAND_CLIP: SceneClip = SceneClip { host: None, clip: 0, blend: 3, looping: true };
+const WALK_CLIP: SceneClip = SceneClip { host: None, clip: WALK, blend: 4, start: 0, looping: true, still: false };
+const STAND_CLIP: SceneClip = SceneClip { host: None, clip: 0, blend: 3, start: 0, looping: true, still: false };
 /// How far over the feet a camera looks at the player and at other objects.
 const PLAYER_MIDDLE: i32 = 352;
 const OBJECT_MIDDLE: i32 = 512;

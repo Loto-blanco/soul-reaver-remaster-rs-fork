@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::engine::cast::{Cast, Playing};
 use crate::engine::class::RenderClass;
 use crate::engine::frame::{FrameState, PlayerClip};
 use crate::engine::live::{LiveArena, LiveId};
@@ -835,6 +836,8 @@ fn slerp_pose(from: &SlotPose, to: &SlotPose, t: f32) -> SlotPose {
 pub struct StateClip {
     pub clip: usize,
     pub interp_frames: u8,
+    /// The time within the clip where it begins.
+    pub first: u16,
     pub mode: PlaybackLoop,
     /// Interpolation frames into what follows; `0` leaves it to that.
     pub leave_frames: u8,
@@ -849,6 +852,7 @@ impl From<PlayerClip> for StateClip {
         Self {
             clip: clip.clip,
             interp_frames: clip.interp_frames,
+            first: 0,
             mode: if clip.looping { PlaybackLoop::Loop } else { PlaybackLoop::Once },
             leave_frames: clip.leave_frames,
             serial: clip.serial,
@@ -898,6 +902,8 @@ pub struct ActorAnimation {
     acting: Option<Shown>,
     /// The clip and the time a door or switch is at.
     held: Option<(usize, u64)>,
+    /// The clip a script gave this object, and whose it is when not its own.
+    given: Option<(Playing, Option<Arc<SraAnimation>>)>,
     /// Where this monster faces (`0` along the model's `-y`).
     facing: Option<f32>,
 }
@@ -981,6 +987,45 @@ impl ActorAnimation {
         self.facing = Some(brain.facing() as f32);
     }
 
+    /// The pose of the clip a script gave it. A monster's own ones are records of
+    /// its table, and when one ends it goes back to what it does by itself.
+    fn given_pose(&mut self, fps: u32) -> Option<Vec<SlotPose>> {
+        let (playing, host) = self.given.clone().filter(|_| !self.selector.is_fixed())?;
+        let clip = playing.clip;
+        let mode = if clip.looping { PlaybackLoop::Loop } else { PlaybackLoop::Once };
+        let start = playing.serial << 32;
+        let tick = start + playing.ticks;
+        if host.is_none() && !self.records.is_empty() {
+            let (clips, record) = (*self.records.get(clip.clip)?)?;
+            let frames = self.animation.frame_count_of(clips[0]).ok()? as u64;
+            let units = frames * self.animation.divisor_of(clips[0]).ok()?.max(1) as u64 + u64::from(record.interp_frames) * 100;
+            if !clip.looping && playing.ticks * per_tick(fps, Some(record)) >= units {
+                return None;
+            }
+            return self.pose_clip(tick, fps, clips, Some(record), start, mode);
+        }
+        let own = host.map(|host| std::mem::replace(&mut self.animation, host));
+        let record = MonsterAnim {
+            speed: 0x1000,
+            // Nothing runs while it stays at the start.
+            interp_frames: if clip.still { 0 } else { clip.blend },
+            start_frame: 0,
+            alpha: 0,
+            out_interp: 0,
+            out_alpha: 0,
+            clips: [-1; 3],
+        };
+        let pose = if clip.clip < self.animation.clip_count() {
+            self.pose_from(tick, fps, [clip.clip; 3], Some(record), start, mode, u64::from(clip.start))
+        } else {
+            None
+        };
+        if let Some(own) = own {
+            self.animation = own;
+        }
+        pose
+    }
+
     /// The pose of the clip the monster's state plays.
     fn acting_pose(&mut self, fps: u32) -> Option<Vec<SlotPose>> {
         let shown = self.acting.filter(|_| !self.selector.is_fixed())?;
@@ -1056,6 +1101,7 @@ impl ActorAnimation {
             records: Vec::new(),
             acting: None,
             held: None,
+            given: None,
             facing: None,
             event_clock: None,
             fired: Vec::new(),
@@ -1139,11 +1185,16 @@ impl ActorAnimation {
     ///   the new clip only starts advancing once that interpolation ends;
     /// - sections after the first play their own clip on their bone range.
     pub fn poses(&mut self, tick: u64, fps: u32, policy: PlaybackLoop) -> Option<Vec<SlotPose>> {
-        if let Some(poses) = self.acting_pose(fps) {
-            return Some(poses);
-        }
         if let Some((clip, time)) = self.held {
             return self.clip_poses(clip, time, PlaybackLoop::Once);
+        }
+        if self.forced.is_none()
+            && let Some(poses) = self.given_pose(fps)
+        {
+            return Some(poses);
+        }
+        if let Some(poses) = self.acting_pose(fps) {
+            return Some(poses);
         }
         if let Some((state, start)) = self.forced {
             if state.torso {
@@ -1159,7 +1210,7 @@ impl ActorAnimation {
                 out_alpha: 0,
                 clips: [state.clip as i8, -1, -1],
             };
-            return self.pose_clip(tick, fps, [state.clip; 3], Some(record), start, state.mode);
+            return self.pose_from(tick, fps, [state.clip; 3], Some(record), start, state.mode, u64::from(state.first));
         }
         self.map_poses(tick, fps, policy)
     }
@@ -1231,6 +1282,22 @@ impl ActorAnimation {
         start: u64,
         policy: PlaybackLoop,
     ) -> Option<Vec<SlotPose>> {
+        let first = record.map_or(0, |record| u64::from(record.start_frame));
+        self.pose_from(tick, fps, clips, record, start, policy, first)
+    }
+
+    /// [`Self::pose_clip`] from a time within the clip.
+    #[allow(clippy::too_many_arguments)]
+    fn pose_from(
+        &mut self,
+        tick: u64,
+        fps: u32,
+        clips: [usize; 3],
+        record: Option<MonsterAnim>,
+        start: u64,
+        policy: PlaybackLoop,
+        first: u64,
+    ) -> Option<Vec<SlotPose>> {
         let clip = clips[0];
         if self.playing != Some((clip, start)) {
             // The record being left overrides the switch when it names its own
@@ -1250,8 +1317,7 @@ impl ActorAnimation {
         }
         let elapsed = tick.saturating_sub(start).saturating_mul(per_tick(fps, record));
         let interp = self.blend.as_ref().map_or(0, |blend| blend.units);
-        let time = record.map_or(0, |record| u64::from(record.start_frame))
-            + elapsed.saturating_sub(interp);
+        let time = first + elapsed.saturating_sub(interp);
         let prev = match self.event_clock {
             Some((key, prev)) if key == (clip, start) => Some(prev),
             _ => None,
@@ -1609,6 +1675,18 @@ impl ActorAnimations {
             }
         }
         matched
+    }
+
+    /// Pass on the clips that the scripts gave to the objects. `lend` finds the
+    /// clips of a host for the body of another object, by their names.
+    pub fn follow_cast(&mut self, cast: &Cast, mut lend: impl FnMut(&str, &str) -> Option<Arc<SraAnimation>>) {
+        for actor in &mut self.resolved {
+            let playing = cast.part(actor.id).and_then(|part| part.playing.clone());
+            actor.given = playing.and_then(|playing| match &playing.clip.host {
+                Some(host) => lend(host, &actor.name).map(|host| (playing, Some(host))),
+                None => Some((playing, None)),
+            });
+        }
     }
 
     /// Pass the doors' and switches' clips on to the actors that draw them.
@@ -2616,7 +2694,7 @@ mod tests {
         assert_eq!(actor.playing.map(|(clip, _)| clip), Some(55));
 
         let once = crate::sra::PlaybackLoop::Once;
-        let state = |clip, interp_frames| super::StateClip { clip, interp_frames, mode: once, leave_frames: 0, serial: 0, torso: false };
+        let state = |clip, interp_frames| super::StateClip { clip, interp_frames, first: 0, mode: once, leave_frames: 0, serial: 0, torso: false };
         actor.force_clip(3, Some(state(34, 2)));
         actor.poses(3, fps, loop_);
         assert!(actor.blend.is_some(), "the switch interpolates from the idle pose");
@@ -2650,6 +2728,7 @@ mod tests {
         let clip = super::StateClip {
             clip: 2,
             interp_frames: 0,
+            first: 0,
             mode: crate::sra::PlaybackLoop::Once,
             leave_frames: 0,
             serial: 1,

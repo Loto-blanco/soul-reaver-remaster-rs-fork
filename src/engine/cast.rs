@@ -1,0 +1,239 @@
+//! What the scripts ask of the placed objects and monsters of a unit
+//! (`docs/notes/live-scenes.md`).
+
+use std::collections::{BTreeMap, HashMap};
+
+use crate::engine::live::LiveId;
+use crate::engine::scenes::SceneClip;
+use crate::object;
+
+/// The flag of a placed record that hides it until a script shows it.
+const HIDDEN: u32 = 0x80;
+
+/// What a script asks of an object.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CastOrder {
+    /// Draw it, and let it be in the way.
+    Draw(bool),
+    Solid(bool),
+    /// Put it there, or turn it about x, y and z, at once.
+    Place([i32; 3]),
+    Face([i16; 3]),
+    /// Keep a monster from acting by itself, or let it.
+    Take(bool),
+    Clip(SceneClip),
+    /// Stay at the frame it is at.
+    Stop,
+}
+
+/// A clip an object plays by order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Playing {
+    pub clip: SceneClip,
+    /// Ticks into it.
+    pub ticks: u64,
+    /// Tells a repeat of the same clip apart.
+    pub serial: u64,
+    stopped: bool,
+}
+
+/// An object as its scripts have it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Part {
+    /// Not drawn, and in nobody's way.
+    pub undrawn: bool,
+    pub away: bool,
+    pub taken: bool,
+    /// A script took it or put it somewhere: our own patrol leaves it there.
+    pub led: bool,
+    pub playing: Option<Playing>,
+}
+
+/// What the model says about an object before any script does: whether it is
+/// drawn, and the clip it shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Manner {
+    pub undrawn: bool,
+    pub shows: Shows,
+}
+
+/// The clip of an object that no script has touched.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Shows {
+    /// What its state, or its monster's mind, says.
+    #[default]
+    Own,
+    /// The first frame of its first clip.
+    Still,
+    Loop(usize),
+}
+
+impl Manner {
+    /// Of the container `bytes` of a placed object.
+    pub fn of(bytes: &[u8], acts: bool) -> Self {
+        let flags = object::class_flags(bytes);
+        let shows = match object::loops(bytes) {
+            _ if acts || flags & object::UNANIMATED != 0 => Shows::Own,
+            Some(clip) => Shows::Loop(clip),
+            None => Shows::Still,
+        };
+        Self { undrawn: flags & object::UNDRAWN != 0, shows }
+    }
+}
+
+/// The placed objects of a unit: who plays which record, and how it is.
+#[derive(Debug, Clone, Default)]
+pub struct Cast {
+    roles: HashMap<usize, LiveId>,
+    parts: BTreeMap<LiveId, Part>,
+    serial: u64,
+}
+
+impl Cast {
+    /// The object of record `slot` is there now.
+    pub fn enter(&mut self, slot: usize, id: LiveId, flags: u32, manner: Manner) {
+        let hidden = flags & HIDDEN != 0;
+        self.roles.insert(slot, id);
+        let part = Part { undrawn: hidden || manner.undrawn, away: hidden, ..Part::default() };
+        self.parts.insert(id, part);
+        let clip = match manner.shows {
+            Shows::Own => return,
+            Shows::Still => SceneClip { still: true, ..SceneClip::default() },
+            Shows::Loop(clip) => SceneClip { clip, looping: true, ..SceneClip::default() },
+        };
+        self.play(id, clip);
+    }
+
+    pub fn leave(&mut self, id: LiveId) {
+        self.roles.retain(|_, role| *role != id);
+        self.parts.remove(&id);
+    }
+
+    /// The object of a record.
+    pub fn who(&self, slot: usize) -> Option<LiveId> {
+        self.roles.get(&slot).copied()
+    }
+
+    pub fn part(&self, id: LiveId) -> Option<&Part> {
+        self.parts.get(&id)
+    }
+
+    pub fn undrawn(&self, id: LiveId) -> bool {
+        self.parts.get(&id).is_some_and(|part| part.undrawn)
+    }
+
+    pub fn away(&self, id: LiveId) -> bool {
+        self.parts.get(&id).is_some_and(|part| part.away)
+    }
+
+    /// Whether a monster may act by itself.
+    pub fn free(&self, id: LiveId) -> bool {
+        self.parts.get(&id).is_none_or(|part| !part.taken && !part.away)
+    }
+
+    fn play(&mut self, id: LiveId, clip: SceneClip) {
+        self.serial += 1;
+        if let Some(part) = self.parts.get_mut(&id) {
+            let stopped = clip.still;
+            part.playing = Some(Playing { clip, ticks: 0, serial: self.serial, stopped });
+        }
+    }
+
+    /// Whether it may wander without a script or a mind that says so.
+    pub fn wanders(&self, id: LiveId) -> bool {
+        self.parts.get(&id).is_none_or(|part| !part.led && !part.away)
+    }
+
+    /// Do what an order says, but for the places.
+    pub fn obey(&mut self, id: LiveId, order: CastOrder) {
+        if let CastOrder::Clip(clip) = order {
+            return self.play(id, clip);
+        }
+        let Some(part) = self.parts.get_mut(&id) else { return };
+        match order {
+            CastOrder::Draw(on) => part.undrawn = !on,
+            CastOrder::Solid(on) => part.away = !on,
+            CastOrder::Take(on) => (part.taken, part.led) = (on, true),
+            CastOrder::Place(_) => part.led = true,
+            CastOrder::Stop => {
+                if let Some(playing) = &mut part.playing {
+                    playing.stopped = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A monster goes back to what it does by itself.
+    pub fn release(&mut self, id: LiveId) {
+        if let Some(part) = self.parts.get_mut(&id) {
+            part.playing = None;
+        }
+    }
+
+    pub fn tick(&mut self) {
+        for playing in self.parts.values_mut().filter_map(|part| part.playing.as_mut()) {
+            playing.ticks += u64::from(!playing.stopped);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ACTOR: LiveId = LiveId { index: 3, generation: 0 };
+
+    fn cast(flags: u32, manner: Manner) -> Cast {
+        let mut cast = Cast::default();
+        cast.enter(7, ACTOR, flags, manner);
+        cast
+    }
+
+    fn shown(cast: &Cast) -> (usize, u64) {
+        let playing = cast.part(ACTOR).and_then(|part| part.playing.as_ref()).expect("a clip");
+        (playing.clip.clip, playing.ticks)
+    }
+
+    #[test]
+    fn an_object_stands_at_its_first_frame_until_a_script_moves_it() {
+        let mut cast = cast(0, Manner { undrawn: false, shows: Shows::Still });
+        cast.tick();
+        assert_eq!(shown(&cast), (0, 0));
+        cast.obey(ACTOR, CastOrder::Clip(SceneClip { clip: 2, looping: true, ..SceneClip::default() }));
+        cast.tick();
+        cast.tick();
+        assert_eq!(shown(&cast), (2, 2));
+        cast.obey(ACTOR, CastOrder::Stop);
+        cast.tick();
+        assert_eq!(shown(&cast), (2, 2), "it stays at that frame");
+    }
+
+    #[test]
+    fn some_objects_move_by_themselves_and_monsters_do_as_they_think() {
+        let mut waving = cast(0, Manner { undrawn: false, shows: Shows::Loop(1) });
+        waving.tick();
+        assert_eq!(shown(&waving), (1, 1));
+        assert_eq!(cast(0, Manner::default()).part(ACTOR).expect("there").playing, None);
+    }
+
+    #[test]
+    fn a_record_can_hide_an_object_and_a_model_only_its_picture() {
+        let hidden = cast(HIDDEN, Manner::default());
+        assert_eq!((hidden.undrawn(ACTOR), hidden.away(ACTOR), hidden.free(ACTOR)), (true, true, false));
+        let host = cast(0, Manner { undrawn: true, shows: Shows::Own });
+        assert_eq!((host.undrawn(ACTOR), host.away(ACTOR), host.free(ACTOR)), (true, false, true));
+    }
+
+    #[test]
+    fn a_taken_monster_is_not_free_and_a_record_without_an_object_is_nobody() {
+        let mut cast = cast(0, Manner::default());
+        cast.obey(ACTOR, CastOrder::Take(true));
+        assert!(!cast.free(ACTOR));
+        cast.obey(ACTOR, CastOrder::Take(false));
+        assert!(cast.free(ACTOR) && !cast.wanders(ACTOR), "it stays where the scene left it");
+        assert_eq!((cast.who(7), cast.who(8)), (Some(ACTOR), None));
+        cast.leave(ACTOR);
+        assert_eq!(cast.who(7), None);
+    }
+}

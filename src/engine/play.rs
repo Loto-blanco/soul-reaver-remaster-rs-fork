@@ -25,6 +25,7 @@ use winit::window::{Window, WindowId};
 
 use crate::cli_out::outln;
 use crate::campath::{Campath, CampathError};
+use crate::engine::cast::Manner;
 use crate::engine::doorway::Doorway;
 use crate::engine::next_rooms::{self, NextRooms, Sight};
 use crate::engine::region::Region;
@@ -356,6 +357,8 @@ pub struct PlayOptions {
     /// Explicit player position that overrides the authored record
     /// (`--player-pos`, a test aid).
     pub player_pos: Option<[i32; 3]>,
+    /// A scene of the level to start with (`--scene`).
+    pub scene: Option<i16>,
     /// Synthetic non-player locomotion switch (`--no-npc-motion`).
     ///
     /// On by default. Turning it off leaves every actor at its authored
@@ -575,6 +578,7 @@ impl PlayOptions {
             input_script: None,
             player_pos: None,
             npc_motion: true,
+            scene: None,
             cull_report: false,
             cam_distance: None,
             cam_height: None,
@@ -672,6 +676,11 @@ impl PlayOptions {
                 "--clip-assign" => {
                     let raw = value(args, index, "--clip-assign")?;
                     options.clip_assign.push(ClipAssignment::parse(raw)?);
+                }
+                "--scene" => {
+                    let raw = value(args, index, "--scene")?;
+                    let scene = raw.parse::<i16>().ok().filter(|scene| *scene != 0);
+                    options.scene = Some(-scene.ok_or_else(|| PlayError::BadScene(raw.to_string()))?.saturating_abs());
                 }
                 "--input-script" => {
                     let raw = value(args, index, "--input-script")?;
@@ -940,6 +949,7 @@ pub enum PlayError {
     Experience(String),
     UnknownOption(String),
     MissingValue(&'static str),
+    BadScene(String),
     MissingArchive,
     UnitAndGroup,
     InvalidTicks(String),
@@ -985,6 +995,7 @@ impl fmt::Display for PlayError {
         match self {
             Self::UnknownOption(option) => write!(f, "unknown option '{option}' for --play"),
             Self::MissingValue(option) => write!(f, "option '{option}' needs a value"),
+            Self::BadScene(value) => write!(f, "invalid value '{value}' for --scene: expected a number such as 6"),
             Self::Experience(error) => write!(f, "the experience does not load: {error}"),
             Self::MissingArchive => write!(f, "--play requires --bigfile <BIGFILE.DAT>"),
             Self::UnitAndGroup => write!(
@@ -1928,9 +1939,9 @@ pub(super) fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedC
     let mut player_moves = None;
     let mut player_facing = None;
     let mut counts = SeedCounts::default();
-    type Resolved = (bool, Option<ActorProfile>, RenderClass, Option<MonsterAttributes>, Option<Arc<SwitchModel>>, Option<(u32, Shape)>);
+    type Resolved = (bool, Option<ActorProfile>, RenderClass, Option<MonsterAttributes>, Option<Arc<SwitchModel>>, Option<(u32, Shape, Manner)>);
     let mut resolved: BTreeMap<String, Resolved> = BTreeMap::new();
-    let mut spawns: Vec<(String, RenderClass, [i16; 3], [i16; 3], [i16; 3], Option<ActorProfile>, Option<MonsterSetup>, Option<Switch>, Option<Mover>)> =
+    let mut spawns: Vec<(String, RenderClass, [i16; 3], [i16; 3], [i16; 3], Option<ActorProfile>, Option<MonsterSetup>, Option<Switch>, Option<Mover>, (usize, u32, Manner))> =
         Vec::new();
 
     let records = frame.world().placed.records_for_boot();
@@ -1993,7 +2004,7 @@ pub(super) fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedC
                     counts.unresolved += 1;
                 }
                 let switch = asset.and_then(|asset| asset.switch.clone());
-                let moves = asset.map(|asset| (asset.header, asset.shape.clone()));
+                let moves = asset.map(|asset| (asset.header, asset.shape.clone(), asset.manner));
                 let known = (loaded, actor, class, monster, switch, moves);
                 resolved.insert(name.clone(), known.clone());
                 known
@@ -2006,10 +2017,11 @@ pub(super) fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedC
             .map(|setup| MonsterSetup { facing: i64::from(record.rotation[2]), ..setup });
         if loaded {
             let home = record.position.map(i32::from);
+            let manner = moves.as_ref().map_or(Manner::default(), |moves| moves.2);
             let mover = paths
                 .get(&slot)
                 .zip(moves)
-                .map(|(path, (header, shape))| Mover::new(path.clone(), header, shape, home, record.rotation));
+                .map(|(path, (header, shape, _))| Mover::new(path.clone(), header, shape, home, record.rotation));
             spawns.push((
                 name.clone(),
                 class,
@@ -2020,13 +2032,15 @@ pub(super) fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedC
                 monster,
                 switch.map(|model| Switch::new(model, home)),
                 mover,
+                (slot, record.flags, manner),
             ));
         }
     }
 
-    for (name, class, position, rotation, offset, actor, monster, switch, mover) in spawns {
+    for (name, class, position, rotation, offset, actor, monster, switch, mover, (slot, flags, manner)) in spawns {
         frame.queue_spawn_monster(name, Some(class), position, offset, actor, monster);
         frame.furnish_spawn(rotation, switch, mover);
+        frame.cast_spawn(slot, flags, manner);
     }
     if let (Some(player), Some(profile)) = (player, player_profile) {
         let _ = frame.attach_actor(player, profile);
@@ -2045,6 +2059,17 @@ pub(super) fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedC
     }
     frame.set_event_runtime(EventRuntime::load(frame.world(), bigfile));
     Ok(counts)
+}
+
+/// Begin with one of the unit's scenes.
+fn start_scene(frame: &mut FrameState, scene: Option<i16>) -> Result<(), RunError> {
+    match scene {
+        Some(scene) => frame.start_scene(scene).map_err(|known| {
+            let known: Vec<String> = known.iter().map(|scene| scene.unsigned_abs().to_string()).collect();
+            RunError::Scene(format!("{} has no scene {}; its scenes: {}", frame.world().level.name, scene.unsigned_abs(), known.join(", ")))
+        }),
+        None => Ok(()),
+    }
 }
 
 /// The world-swap seam: unload the current unit and load `target`, preserving
@@ -2666,6 +2691,7 @@ fn run_scripted(
     cutscene: Option<&Cutscene>,
 ) -> Result<(), RunError> {
     let _counts = boot_world(&mut frame, &options.bigfile)?;
+    start_scene(&mut frame, options.scene)?;
     let mut tracker = cutscene.map(CutsceneTracker::new);
     if let Some(tracker) = tracker.as_mut() {
         tracker.observe(0);
@@ -2789,7 +2815,7 @@ fn run_windowed(
     cutscene_camera: Option<SceneCamera>,
     script_anim: Option<ScriptAnim>,
 ) -> Result<(), RunError> {
-    boot_before_window(frame, &options.bigfile, |frame| {
+    boot_before_window(frame, &options.bigfile, options.scene, |frame| {
         open_window(
             frame,
             assets,
@@ -2813,11 +2839,12 @@ fn run_windowed(
 /// failure, a seeding error is raised while no window or event loop exists.
 /// The continuation is a closure so the ordering is testable without a
 /// graphics stack.
-fn boot_before_window<F>(mut frame: FrameState, bigfile: &Path, windowed: F) -> Result<(), RunError>
+fn boot_before_window<F>(mut frame: FrameState, bigfile: &Path, scene: Option<i16>, windowed: F) -> Result<(), RunError>
 where
     F: FnOnce(FrameState) -> Result<(), RunError>,
 {
     boot_world(&mut frame, bigfile)?;
+    start_scene(&mut frame, scene)?;
     windowed(frame)
 }
 
@@ -3635,6 +3662,31 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (year + i64::from(month <= 2), month as u32, day as u32)
 }
 
+/// The clips of some objects read for the bodies of others, by both names.
+type LentClips = BTreeMap<(String, String), Option<Arc<crate::sra::SraAnimation>>>;
+
+/// The clips of `host` for the body of `body`, read once.
+fn lent_clips(
+    known: &mut LentClips,
+    assets: &mut SceneAssets,
+    bigfile: &Path,
+    host: &str,
+    body: &str,
+) -> Option<Arc<crate::sra::SraAnimation>> {
+    let key = (host.to_ascii_uppercase(), body.to_ascii_uppercase());
+    if let Some(clips) = known.get(&key) {
+        return clips.clone();
+    }
+    let read = |slots| {
+        let path = clips_beside(bigfile)?.join(format!("{}.SRA", key.0));
+        let bytes = std::fs::read(&path).ok()?;
+        crate::sra::SraAnimation::load_beside(&path, bytes, slots).ok().map(Arc::new)
+    };
+    let clips = assets.bone_count(body).and_then(read);
+    known.insert(key, clips.clone());
+    clips
+}
+
 /// A monster without a clip file still turns.
 fn turn_monsters(poses: &mut Vec<ActorPose>, unit: &FrameState) {
     for (&id, brain) in unit.monsters() {
@@ -3742,7 +3794,7 @@ struct PlayApp {
     /// The voice of the scenes the simulation runs, the clips that other objects
     /// lend the player in them, and how many clips they started.
     scene_voice: Option<VoicePlayer>,
-    scene_hosts: BTreeMap<String, Option<std::sync::Arc<crate::sra::SraAnimation>>>,
+    scene_hosts: LentClips,
     scene_clips: u64,
     /// `--cutscene` was explicit: unit changes never replace its timeline.
     explicit_cutscene: bool,
@@ -3783,10 +3835,7 @@ impl PlayApp {
 
     /// The clips of the object `host`, for the player's skeleton.
     fn host_animation(&mut self, host: &str) -> Option<std::sync::Arc<crate::sra::SraAnimation>> {
-        let slots = self.assets.bone_count(PLAYER_NAME)?;
-        let path = clips_beside(&self.bigfile)?.join(format!("{}.SRA", host.to_ascii_uppercase()));
-        let bytes = std::fs::read(&path).ok()?;
-        crate::sra::SraAnimation::load_beside(&path, bytes, slots).ok().map(std::sync::Arc::new)
+        lent_clips(&mut self.scene_hosts, &mut self.assets, &self.bigfile, host, PLAYER_NAME)
     }
 
     /// Show and play what the scenes of the simulation ask for.
@@ -3820,13 +3869,7 @@ impl PlayApp {
                 }
                 continue;
             };
-            let lent = clip.host.as_deref().and_then(|host| {
-                if !self.scene_hosts.contains_key(host) {
-                    let animation = self.host_animation(host);
-                    self.scene_hosts.insert(host.to_string(), animation);
-                }
-                self.scene_hosts[host].clone()
-            });
+            let lent = clip.host.as_deref().and_then(|host| self.host_animation(host));
             if clip.host.is_some() && lent.is_none() {
                 continue;
             }
@@ -3837,7 +3880,7 @@ impl PlayApp {
                 let mode = if clip.looping { PlaybackLoop::Loop } else { PlaybackLoop::Once };
                 actor.force_cutscene_clip(
                     tick,
-                    StateClip { clip: clip.clip, interp_frames: clip.blend, mode, leave_frames: 0, serial, torso: false },
+                    StateClip { clip: clip.clip, interp_frames: clip.blend, first: clip.start, mode, leave_frames: 0, serial, torso: false },
                 );
             }
         }
@@ -3959,6 +4002,8 @@ impl PlayApp {
         };
         look.actors.follow_monsters(unit.monsters());
         look.actors.follow_switches(unit.switches());
+        let (known, assets, bigfile) = (&mut self.scene_hosts, &mut self.assets, &self.bigfile);
+        look.actors.follow_cast(unit.cast(), |host, body| lent_clips(known, assets, bigfile, host, body));
         let ticks = self.frame.ticks();
         let mut poses = look.actors.poses(unit.live(), ticks, self.anim_fps, self.anim_policy, None, None);
         turn_monsters(&mut poses, unit);
@@ -4123,6 +4168,7 @@ impl PlayApp {
                     let clip = StateClip {
                         clip: puppet.clip,
                         interp_frames: puppet.blend_frames,
+                        first: 0,
                         mode: PlaybackLoop::Loop,
                         leave_frames: 0,
                         serial: 0,
@@ -4151,6 +4197,7 @@ impl PlayApp {
                 // G2: the script end value is the crossfade duration in
                 // 100-unit steps, i.e. the engine's interpolation frames.
                 interp_frames: cue.end_frame.clamp(0, 255) as u8,
+                first: 0,
                 mode: if cue.mode == AnimMode::Loop { PlaybackLoop::Loop } else { PlaybackLoop::Once },
                 leave_frames: 0,
                 serial: cursor as u64 + 1,
@@ -4194,6 +4241,8 @@ impl PlayApp {
         }
         self.actors.follow_monsters(self.frame.monsters());
         self.actors.follow_switches(self.frame.switches());
+        let (known, assets, bigfile) = (&mut self.scene_hosts, &mut self.assets, &self.bigfile);
+        self.actors.follow_cast(self.frame.cast(), |host, body| lent_clips(known, assets, bigfile, host, body));
         let borrowed = self.borrowed_animation();
         self.actors.lend_player(player, borrowed);
         self.actors.follow_player(player, tick, self.frame.player_clip().map(Into::into));
@@ -5695,6 +5744,7 @@ mod tests {
         let error = boot_before_window(
             frame,
             Path::new("definitely-not-an-archive.dat"),
+            None,
             |_frame| {
                 continuation_ran = true;
                 Ok(())
