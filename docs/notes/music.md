@@ -238,10 +238,10 @@ read but not yet played.
   calls back when it reaches the target. The music's master volume is that
   level times the options' music volume over 127; the remaster takes the
   options' volume as 127.
-- **Variables from the game.** A `0x5D` message sets a variable to a value.
-  Level scripts carry orders like `game.42.5D(120,2)`. Whether those are the
-  same message is not checked yet.
-- **Game modes.** Some modes set variables 0–3 and `0x77`–`0x7E` back to 0.
+- **Variables from the game.** The game sets the pieces' variables through
+  16 *music modifiers* (§8). A `0x5D` message also writes a variable
+  directly, but nothing in the levels sends it. The level scripts'
+  `game.42.5D(…)` is a camera shake, not this message.
 - **Reverb.** The music's chip reverb is set once (§6):
   - mode 3 ("studio medium" of the PlayStation library), volume 10000 on
     both sides, on;
@@ -252,12 +252,74 @@ read but not yet played.
   The executable keeps a second reverb, for the sound effects. It uses the
   same presets, set the same way, but a simpler routine, and is not done.
 
+## 8. Music modifiers
+
+Turning a modifier on writes one variable. Turning it off writes 0 to the
+same variable.
+
+| Modifier | Variable = value when on |
+|---|---|
+| 0, 1, 2, 3, 4 | `0` = 0, 1, 3, 4, 2 ("mood": 0 calm … 4 fight) |
+| 5 | `1` = 1 |
+| 6 | `2` = 1 |
+| 9, 10, 11 | `0x7D`, `0x7E`, `0x7C` = 1 |
+| 13 | `0x78` = 1 |
+| 14 | `3` = 1 |
+| 15 | `0x77` = 1 |
+| 7, 8, 12 | none |
+
+`music_census.py --variables` lists what each track tests. All of these
+variables are tested by the area tracks. Raising variable 0 to 3 in
+`ALMA` roughly doubles the notes played.
+
+**Every frame**, Raziel's own update sets the modifiers from the level he
+is in and from his state:
+
+- The level header's flags (`+0xCC`) turn modifiers on and off. They are
+  switched only when they change; the game keeps one bit a modifier.
+
+  | Flag | Modifier |
+  |---|---|
+  | `0x2` | 6 |
+  | `0x200` | 9 |
+  | `0x100` | 10 |
+  | `0x400` | 11 |
+  | `0x4000` | 14 |
+  | `0x40` | 7 |
+  | `0x80` | 8 |
+
+  Flag `0x2` without `0x40` or `0x80` also picks 7 or 8 by the time of
+  day.
+- His mode bit `0x40000` → modifier 5. Being in the spectral plane →
+  modifier 12.
+- The mood is set every frame, first match wins:
+  1. flag `0x10`, or his mode bit `0x2000000` → 3;
+  2. flag `0x8`, or his senses' flag `0x20` (an enemy close by) → 2;
+  3. flag `0x4` → 1;
+  4. flag `0x20` → 4;
+  5. otherwise 0.
+
+**Scripts.**
+- `game.87 = n` turns modifier n on and `game.88 = n` turns it off.
+- In the retail levels only `game.87 = 13` appears: 24 times, in 13 boss and
+  puzzle levels, such as `cathy55`, `boss2`, `skinnr9`, `aluka6`.
+- `game.77 = n` sets the music volume to n²·2. No level uses it.
+
+**A full reset** sets all 128 variables to 0 and stops the music. It happens
+on loading a game, on a new game and on going back to the menu.
+
+The retail levels use flags `0x4` (145 levels), `0x20` (48), `0x2` (47),
+`0x200`, `0x400`, `0x4000` and `0x8`. One level each uses `0x40` and
+`0x100`.
+
 ## Limits
 
 - The window plays the level's track, changes it and follows the realm (§7),
-  but no variable is set by the game yet: the `0x5D` orders and the game
-  modes are left out. `--music` plays one track to a `.wav`, and `--set`
-  changes a variable at a given second.
+  and sets the variables from the level's flags and the scripts' modifiers
+  (§8). The engine does not model Raziel's mode bits or his senses yet, so
+  modifiers 5, 3 and 2 never come from the player. The time-of-day and
+  plane modifiers set no variable and are left out. `--music` plays one
+  track to a `.wav`, and `--set` changes a variable at a given second.
 - The options' music volume is not read; the fades run on the full 127.
 - The envelope (§6) follows the PlayStation's steps. The library's
   emulator counts its level in 31 bits with a table of rates; whether the

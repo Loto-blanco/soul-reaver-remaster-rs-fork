@@ -488,6 +488,7 @@ pub struct FrameState {
     scene_cues: Vec<SceneCue>,
     /// What the scripts asked of the sounds. Only a window takes them.
     sound_orders: Vec<SoundOrder>,
+    music_orders: Vec<(usize, bool)>,
     sound_cues: Vec<Cue>,
     /// A script stopped the monsters.
     frozen: bool,
@@ -628,6 +629,7 @@ impl FrameState {
             shake: Shake::default(),
             scene_cues: Vec::new(),
             sound_orders: Vec::new(),
+            music_orders: Vec::new(),
             sound_cues: Vec::new(),
             frozen: false,
             player: None,
@@ -885,6 +887,7 @@ impl FrameState {
         self.player_rides = None;
         std::mem::swap(&mut self.event_runtime, &mut next.event_runtime);
         std::mem::swap(&mut self.sound_orders, &mut next.sound_orders);
+        std::mem::swap(&mut self.music_orders, &mut next.music_orders);
         std::mem::swap(&mut self.sound_cues, &mut next.sound_cues);
         // The scripts of the unit he left cannot give him back.
         self.let_go();
@@ -1261,6 +1264,11 @@ impl FrameState {
     /// What the scripts asked of the sounds since the last call.
     pub fn take_sound_orders(&mut self) -> Vec<SoundOrder> {
         std::mem::take(&mut self.sound_orders)
+    }
+
+    /// The music modifiers the scripts turned on or off since the last call.
+    pub fn take_music_orders(&mut self) -> Vec<(usize, bool)> {
+        std::mem::take(&mut self.music_orders)
     }
 
     /// The sounds that things which happened make, since the last call.
@@ -2075,6 +2083,8 @@ impl FrameState {
             }
             self.sound_orders.extend(events.take_sound_orders());
             self.sound_orders.truncate(MAX_SOUND_ORDERS);
+            self.music_orders.extend(events.take_music_orders());
+            self.music_orders.truncate(MAX_SOUND_ORDERS);
             self.fade.tick();
             self.shake.tick();
             for order in events.take_player_orders() {

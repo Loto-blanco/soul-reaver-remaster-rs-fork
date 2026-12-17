@@ -12,7 +12,7 @@ use crate::engine::noises::{Change, Ears, Listener, Noises, Source};
 use crate::engine::realm::Plane;
 use crate::engine::region::Region;
 use crate::engine::scene::ActorPose;
-use crate::engine::score::{Score, Tune};
+use crate::engine::score::{Player, Score, Tune};
 use crate::engine::speakers::Speakers;
 use crate::level;
 use crate::object::{self, ModelResolver};
@@ -190,8 +190,9 @@ impl Soundscape {
         if self.speakers.sounding() {
             let unit = main.world().level.name.to_ascii_lowercase();
             let bigfile = &self.bigfile;
-            let track = self.score.track_of(&unit, || main.world().level.source.bytes(bigfile).ok());
+            let (track, flags) = self.score.unit_of(&unit, || main.world().level.source.bytes(bigfile).ok());
             for _ in 0..due {
+                self.score.follow(flags, Player::default());
                 self.score.tick(track.as_deref(), self.listener.spectral);
             }
         }
@@ -209,6 +210,9 @@ impl Soundscape {
         }
         for (maker, number, change) in frame.take_sound_orders() {
             self.noises.ask((unit.number, maker), number, change, &mut self.speakers);
+        }
+        for (modifier, on) in frame.take_music_orders() {
+            self.score.modifier(modifier, on);
         }
         let moved = |at: [i32; 3]| std::array::from_fn(|axis| at[axis] + shift[axis]);
         let live = |slot: usize| {

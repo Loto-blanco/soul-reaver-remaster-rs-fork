@@ -2,7 +2,7 @@
 and the instrument zones (docs/notes/music.md).
 
 Usage: python music_census.py <MUSIC dir> [--dll <sr1.dll>] [--dump TRACK SEQUENCE]
-                                           [--levels <BIGFILE.DAT>]
+                                           [--levels <BIGFILE.DAT>] [--variables]
 
 With --dll it also looks the chip tables up in the executable by their values
 (the pitch run 128, 135, 143, ... and the gaussian weights as the emulator
@@ -143,6 +143,26 @@ def census(folder):
     print('zone bend ranges:', dict(sorted(bends.items())))
 
 
+JUMPS = range(0x39, 0x40)
+
+
+def variables(folder):
+    """The variables each track's conditional jumps test, with the values they
+    compare against."""
+    for path in sorted(glob.glob(os.path.join(folder, '*', '*.SND'))):
+        snd = open(path, 'rb').read()
+        starts, _ = bank(snd)
+        ends_at = limits(snd, starts)
+        tested = collections.defaultdict(set)
+        for start in starts:
+            for track in tracks(snd, start):
+                for _, kind, value, data in events(snd, track, ends_at[track]):
+                    if kind == 'meta' and value in JUMPS and len(data) >= 2:
+                        tested[data[0]].add(data[1])
+        text = ', '.join(f'{variable:#04x} {sorted(values)}' for variable, values in sorted(tested.items()))
+        print(f'{os.path.basename(path)[:-4]:6} {text}')
+
+
 def dump(folder, name, sequence):
     snd = open(os.path.join(folder, name, name + '.SND'), 'rb').read()
     starts, _ = bank(snd)
@@ -213,6 +233,9 @@ def main(argv):
     if '--dump' in argv:
         at = argv.index('--dump')
         dump(folder, argv[at + 1], int(argv[at + 2]))
+        return 0
+    if '--variables' in argv:
+        variables(folder)
         return 0
     if '--levels' in argv:
         levels(folder, argv[argv.index('--levels') + 1])
