@@ -168,6 +168,7 @@ fn error_tag(error: &PlayError) -> u8 {
         PlayError::CutsceneWithCamPath => 35,
         PlayError::CutsceneWithGroup => 36,
         PlayError::CutsceneWithWarp => 37,
+        PlayError::BadScene(_) => 38,
     }
 }
 

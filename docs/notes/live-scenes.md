@@ -47,6 +47,44 @@ He has arrived when he is within two frames of the place. The camera looks at a
 place that follows the real one by an eighth each tick; without `45` it watches
 352 over the feet of the player, or 512 over another object.
 
+## The other characters
+
+Every placed object and monster of the level can take part. `obj` is one a
+script names.
+
+| Order | What it does |
+|---|---|
+| `obj.0A` / `0B` | hide it, out of everybody's way / show it again |
+| `obj.34` / `35` | only not drawn / only not in the way; `= 0` undoes it |
+| `obj.4C` / `4D` | put it at a place / turn it like another object, at once |
+| `obj.4E` / `4F` | keep a monster from acting by itself / let it |
+| `obj.1D.65` / `1E` / `66` / `28` | whose clips / which clip / frames to blend / where it begins, in the time units of the clip |
+| `obj.1D.2A` / `29` / `0D` / `6B` | play it over and over / once / once / stay at that start |
+| `obj.1D.0E` | stop at the frame it is at |
+
+- The orders before the last one put a clip together. Playing it leaves nothing
+  for the next one: each begins again with clip 0, no host and no blend. This is
+  also true for the player.
+- A monster without a host takes `1E` as a record of its own animation table,
+  with the clips of every part of the body and the blend of that record. With a
+  host it is a clip of the host.
+- The flag `0x80` of a placed record hides the object from the start. The class
+  flag `0x80` of a model only keeps it from being drawn: the hosts, which lend
+  their clips, have it.
+- An object that no script touches stays at the first frame of its first clip.
+  Flags and banners wave because a script of the level starts them. Only things
+  with the flags `0x8040` in their physical record, and pickups that name a clip,
+  move by themselves.
+
+`src/engine/cast.rs` keeps how each one is; the window follows it. The scripts of
+a level begin when all of its objects are there.
+
+`--scene N` begins with one of the scenes of the level, to look at it:
+
+```
+cargo run --release -- --play --bigfile <BIGFILE.DAT> --textures <TEXTURES.BIG> --unit chrono1 --scene 6
+```
+
 ## The whole picture
 
 - `game.4A(10, n)` is a fade of |n| frames. With n < 0 the picture goes to black
@@ -77,9 +115,14 @@ gives them back (`huba4`), or because the level's own scene runs at the same tim
 
 ## Limits
 
-- Not done: the angle of the camera afterwards (`09`), the first frame of a clip
-  (`28`), turning the head (`53`/`54`), sounds, and everything that other
-  characters do (`obj.1D`, `4C`, `4D`, `4E`, `4F`).
+- Not done: the angle of the camera afterwards (`09`), turning the head
+  (`53`/`54`), sounds, transparency (`5B`), and monsters that a script makes walk or
+  turn step by step (`4B`, `72`, `50`: 7 orders).
+- When a clip that a monster plays once ends, it goes back to what it does by
+  itself. That is how the idle state seems to work; it was not compared with the
+  running game.
+- What bodies do up and down in a clip is not applied, so the two enemies of
+  `train9` crouch above the floor.
 - A shot that starts from the camera behind Raziel goes from its usual place, not
   from where the mouse turned it. Back from a scene the camera cuts.
 - `chrono1 -5` ends in black on purpose: `game.91` then ends that part of the game,

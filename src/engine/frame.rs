@@ -155,6 +155,7 @@ use crate::engine::event_runtime::{EventRuntime, UNIT_ENTERED};
 use crate::level::TerrainGroup;
 use crate::engine::movers::Mover;
 use crate::engine::picture::{Fade, Shake};
+use crate::engine::cast::{Cast, CastOrder, Manner};
 use crate::engine::scenes::{PlayerOrder, Puppet, SceneCue};
 use crate::engine::switches::{Switch, Use};
 use crate::engine::interaction::{
@@ -399,6 +400,8 @@ pub struct DeferredSpawn {
     pub anchor: Option<RealmAnchor>,
     /// The monster's creation settings, for a monster model.
     pub monster: Option<MonsterSetup>,
+    /// Its place among the records, their flags, and how the model starts.
+    pub role: Option<(usize, u32, Manner)>,
 }
 
 /// What the frame driver can fail on.
@@ -521,6 +524,7 @@ pub struct FrameState {
     patrols: BTreeMap<LiveId, SyntheticPatrol>,
     /// Placed objects that follow the realm shift, keyed by live id.
     anchors: BTreeMap<LiveId, RealmAnchor>,
+    cast: Cast,
     /// Live monsters' AI states (`docs/notes/monster-params.md`).
     monsters: BTreeMap<LiveId, MonsterBrain>,
     /// Whose turn it is to refresh its senses, and the monster that took it.
@@ -623,6 +627,7 @@ impl FrameState {
             npc_motion: true,
             patrols: BTreeMap::new(),
             anchors: BTreeMap::new(),
+            cast: Cast::default(),
             monsters: BTreeMap::new(),
             sense_turns: SenseTurns::default(),
             sense_turn: None,
@@ -782,6 +787,7 @@ impl FrameState {
         std::mem::swap(&mut self.events, &mut next.events);
         std::mem::swap(&mut self.patrols, &mut next.patrols);
         std::mem::swap(&mut self.anchors, &mut next.anchors);
+        std::mem::swap(&mut self.cast, &mut next.cast);
         std::mem::swap(&mut self.monsters, &mut next.monsters);
         std::mem::swap(&mut self.sense_turns, &mut next.sense_turns);
         std::mem::swap(&mut self.sense_turn, &mut next.sense_turn);
@@ -907,6 +913,7 @@ impl FrameState {
         self.tracker = ObjectTracker::new();
         self.patrols.clear();
         self.anchors.clear();
+        self.cast = Cast::default();
         self.monsters.clear();
         self.sense_turns = SenseTurns::default();
         self.sense_turn = None;
@@ -1235,7 +1242,16 @@ impl FrameState {
     /// captured before the next tick's stages run. That makes the view a pure
     /// function of the state the tick starts from, so a replay is identical; a
     /// playerless world keeps whatever view it already has.
+    ///
+    /// While a script holds the camera, that is the eye, and what the camera
+    /// looks at is as near as the rest.
     pub fn cull_to_player(&mut self) {
+        if let Some(shot) = self.event_runtime.as_ref().and_then(EventRuntime::scene_camera) {
+            let away = (0..3).map(|axis| (shot.target[axis] - shot.eye[axis]).powi(2)).sum::<f32>().sqrt();
+            let eye = shot.eye.map(|axis| axis as i32);
+            self.view = CullView { eye, radius: DEFAULT_CULL_RADIUS + away as i32 };
+            return;
+        }
         if let Some(eye) = self.player_position() {
             self.view = CullView {
                 eye,
@@ -1319,6 +1335,7 @@ impl FrameState {
             actor,
             anchor: None,
             monster: None,
+            role: None,
         });
     }
 
@@ -1360,6 +1377,7 @@ impl FrameState {
             actor,
             anchor: RealmAnchor::new(position, spectral_offset),
             monster,
+            role: None,
         });
     }
 
@@ -1367,6 +1385,50 @@ impl FrameState {
     pub fn furnish_spawn(&mut self, rotation: [i16; 3], switch: Option<Switch>, mover: Option<Mover>) {
         if let Some(spawn) = self.spawn_queue.last_mut() {
             (spawn.rotation, spawn.switch, spawn.mover) = (rotation, switch, mover);
+        }
+    }
+
+    /// Which record the spawn queued last is of, so that scripts can name it.
+    pub fn cast_spawn(&mut self, slot: usize, flags: u32, manner: Manner) {
+        if let Some(spawn) = self.spawn_queue.last_mut() {
+            spawn.role = Some((slot, flags, manner));
+        }
+    }
+
+    /// The objects of the unit as its scripts have them.
+    pub fn cast(&self) -> &Cast {
+        &self.cast
+    }
+
+    /// Begin a scene of the unit, by its number. The error has the ones there are.
+    pub fn start_scene(&mut self, scene: i16) -> Result<(), Vec<i16>> {
+        self.event_runtime.as_mut().map_or(Err(Vec::new()), |events| events.start_scene(scene))
+    }
+
+    /// Do what a script asks of the object of a record.
+    fn direct(&mut self, slot: usize, order: CastOrder) {
+        let Some(id) = self.cast.who(slot) else { return };
+        match order {
+            CastOrder::Place(place) => {
+                if let Ok(object) = self.live.get_mut(id) {
+                    object.position = place;
+                }
+                self.set_solid(id);
+                self.cast.obey(id, CastOrder::Place(place));
+            }
+            CastOrder::Face(rotation) => {
+                if let Some(brain) = self.monsters.get_mut(&id) {
+                    brain.face(i64::from(rotation[2]));
+                } else if let Ok(object) = self.live.get_mut(id) {
+                    object.rotation = rotation;
+                }
+                self.set_solid(id);
+            }
+            CastOrder::Take(false) if self.monsters.contains_key(&id) => {
+                self.cast.release(id);
+                self.cast.obey(id, CastOrder::Take(false));
+            }
+            order => self.cast.obey(id, order),
         }
     }
 
@@ -1445,7 +1507,7 @@ impl FrameState {
         let awake: Vec<LiveId> = self
             .monsters
             .iter()
-            .filter(|(_, brain)| brain.setup.spectral == spectral)
+            .filter(|(id, brain)| brain.setup.spectral == spectral && self.cast.free(**id))
             .map(|(id, _)| *id)
             .collect();
         for id in &awake {
@@ -1502,7 +1564,7 @@ impl FrameState {
             let gap = |point: [i32; 3]| perception::relative(object.position, 0, point).0;
             let level = (object.position[UP] - from[UP]).abs() < MONSTER_BODY_HEIGHT;
             let solid = brain.setup.moves.as_ref().is_some_and(|moves| !moves.body.is_empty());
-            level && solid && self.awake(brain) && !brain.defeated() && gap(to) < MONSTER_BODY_GAP && gap(to) < gap(from)
+            level && solid && !self.cast.away(*id) && self.awake(brain) && !brain.defeated() && gap(to) < MONSTER_BODY_GAP && gap(to) < gap(from)
         })
     }
 
@@ -1546,7 +1608,7 @@ impl FrameState {
             return None;
         }
         self.monsters.iter().find_map(|(id, brain)| {
-            if !self.awake(brain) || brain.defeated() {
+            if !self.awake(brain) || brain.defeated() || self.cast.away(*id) {
                 return None;
             }
             let at = self.live.get(*id).ok()?.position;
@@ -1808,7 +1870,10 @@ impl FrameState {
         if self.guest.is_none() && self.realm.step(TICK_TIME_MULT) {
             self.apply_realm_geometry();
         }
-        if let Some(mut events) = self.event_runtime.take() {
+        // The scripts begin when everything they name is there.
+        if self.spawn_queue.is_empty()
+            && let Some(mut events) = self.event_runtime.take()
+        {
             events.poll(self);
             self.set_terrain(events.terrain());
             for (home, order) in events.take_orders() {
@@ -1825,6 +1890,10 @@ impl FrameState {
                 {
                     self.follow_path(id);
                 }
+            }
+            self.cast.tick();
+            for (slot, order) in events.take_cast_orders() {
+                self.direct(slot, order);
             }
             self.fade.tick();
             self.shake.tick();
@@ -1986,7 +2055,7 @@ impl FrameState {
             let Ok(position) = self.live.get(id).map(|object| object.position) else {
                 continue;
             };
-            let hidden = self.interaction.hides(id);
+            let hidden = self.interaction.hides(id) || self.cast.undrawn(id);
             let visible = within_radius(view.eye, position, view.radius) && !hidden;
             if let Ok(object) = self.live.get_mut(id) {
                 object.visible = visible;
@@ -2234,7 +2303,7 @@ impl FrameState {
                 .unwrap_or(&self.world.collision);
             let before = self.live.get(player).map_or([0; 3], |object| object.position);
             let mut after = collision.sweep(before, delta, self.player_body);
-            for solid in self.solids.values() {
+            for (_, solid) in self.solids.iter().filter(|(id, _)| !self.cast.away(**id)) {
                 let free = after;
                 after = solid.sweep(before, [0, 1, 2].map(|axis| after[axis] - before[axis]), self.player_body);
                 if after != free {
@@ -2294,7 +2363,7 @@ impl FrameState {
             self.world.collision.vertical_step_with(position, velocity, acceleration, probe, self.player_body.to)
         };
         self.player_rides = None;
-        for (&id, solid) in &self.solids {
+        for (&id, solid) in self.solids.iter().filter(|(id, _)| !self.cast.away(**id)) {
             let on = solid.vertical_step_with(position, velocity, acceleration, probe, self.player_body.to);
             if on.grounded && (!step.grounded || on.vertical > step.vertical) {
                 (step, self.player_rides) = (on, Some(id));
@@ -2522,7 +2591,7 @@ impl FrameState {
                 Err(_) => continue,
             };
             // A monster that fights moves by its own clips.
-            if self.monsters.get(&id).is_some_and(MonsterBrain::engaged) {
+            if self.monsters.get(&id).is_some_and(MonsterBrain::engaged) || !self.cast.wanders(id) {
                 continue;
             }
             let patrol = match self.patrols.get_mut(&id) {
@@ -2580,6 +2649,7 @@ impl FrameState {
         for id in std::mem::take(&mut self.despawn_queue) {
             if self.live.despawn(id).is_ok() {
                 self.anchors.remove(&id);
+                self.cast.leave(id);
                 self.monsters.remove(&id);
                 self.switches.remove(&id);
                 self.movers.remove(&id);
@@ -2612,6 +2682,9 @@ impl FrameState {
             };
             let position = object.position;
             let id = self.live.spawn(object);
+            if let Some((slot, flags, manner)) = spawn.role {
+                self.cast.enter(slot, id, flags, manner);
+            }
             if let Some(switch) = spawn.switch {
                 self.switches.insert(id, switch);
             }

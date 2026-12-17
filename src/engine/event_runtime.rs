@@ -17,6 +17,7 @@ use crate::engine::realm::Plane;
 use crate::campath::Campath;
 use crate::engine::movers::{Mover, PathOrder, Round};
 use crate::engine::play::{PLAYER_CAMERA_DISTANCE, PLAYER_CAMERA_HEIGHT, player_camera_world};
+use crate::engine::cast::CastOrder;
 use crate::engine::scenes::{middle, PlayerOrder, Roll, SceneClip, SceneView, Shot, Track, Voices};
 use crate::engine::switches::Order;
 use crate::switch_data::{ENABLED, ON, TURNING_OFF, TURNING_ON};
@@ -37,8 +38,8 @@ enum Id {
 enum Val {
     Num(i32),
     Vec3([i32; 3]),
-    /// The way an object looks.
-    Facing(i64),
+    /// How an object is turned about x, y and z.
+    Facing([i16; 3]),
     /// A place and how near to it counts as there.
     Near([i32; 3], Reach),
     /// Bits: equal to a number when they hold all of its bits.
@@ -165,6 +166,24 @@ fn path_orders(attrs: &[(u16, &[i16])], value: Option<i32>) -> Vec<PathOrder> {
 const FOLLOW_SLOWNESS: i32 = 8;
 const NOWHERE: [i32; 3] = [i32::MIN / 2; 3];
 
+/// The placed record a script names.
+#[derive(Debug, Clone)]
+struct Placed {
+    slot: usize,
+    rotation: [i16; 3],
+    name: String,
+    /// The path of those that are cameras.
+    campath: Option<Campath>,
+}
+
+/// Raziel among the objects that scripts name.
+const PLAYER: u32 = u32::MAX;
+
+/// The models look along -y, Raziel's angle 0 along +x.
+fn raziels_angle(rotation: [i16; 3]) -> i64 {
+    (i64::from(rotation[2]) - 1024) & 0xfff
+}
+
 #[derive(Debug, Clone)]
 struct SignalState {
     current_stream: u8,
@@ -188,8 +207,9 @@ pub struct EventRuntime {
     states: Vec<SignalState>,
     /// Authored instance id -> placed record position.
     positions: Vec<(u32, [i32; 3])>,
-    /// The way each looks, its name, and the path of those that are cameras.
-    placed: HashMap<u32, (i64, String, Option<Campath>)>,
+    placed: HashMap<u32, Placed>,
+    /// Where each is now.
+    here: HashMap<u32, [i32; 3]>,
     pending: Vec<Vec<Option<Pending>>>,
     /// The slots that ran and may not run again, and whether the action that
     /// runs is of that kind.
@@ -244,8 +264,9 @@ pub struct EventRuntime {
     voices: Option<Voices>,
     /// When the line that plays is over.
     voice_end: u64,
-    /// The clip the script is putting together for the player.
-    clip: SceneClip,
+    /// The clips the scripts are putting together, each for an object.
+    clips: HashMap<u32, SceneClip>,
+    cast_orders: Vec<(usize, CastOrder)>,
     player_orders: Vec<PlayerOrder>,
 }
 
@@ -351,11 +372,9 @@ impl EventRuntime {
                 && let Some(object) = report.objects.get(slot)
             {
                 positions.push((id, object.position.map(i32::from)));
-                // The models look along -y, Raziel's angle 0 along +x.
-                let facing = (i64::from(object.rotation[2]) - 1024) & 0xfff;
                 let campath = world.campaths.iter().find(|campath| campath.index == slot);
                 let campath = campath.and_then(|campath| Campath::parse(&data, campath.spline_offset).ok());
-                placed.insert(id, (facing, object.name.clone(), campath));
+                placed.insert(id, Placed { slot, rotation: object.rotation, name: object.name.clone(), campath });
             }
         }
         let movie = world.level.name.to_ascii_lowercase().starts_with("movie");
@@ -384,7 +403,7 @@ impl EventRuntime {
         let room = read_u32(&data, 0).filter(|room| *room != 0).map(|room| room as usize).unwrap_or(0);
         let signal_table = if room == 0 { 0 } else { read_u32(&data, room + 0x50).unwrap_or(0) as usize };
         let trigger_faces = level::trigger_faces(&data).unwrap_or_default();
-        let mut runtime = Self { data, script, states, positions, placed, pending, spent: HashSet::new(), once: false, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), movers: HashMap::new(), path_orders: Vec::new(), signal_values: HashMap::new(), signal_blocks, fired: Vec::new(), terrain: world.room.groups.clone(), switches: HashMap::new(), worked: HashMap::new(), orders: Vec::new(), actions: 0, plane: None, trigger_faces, signal_table, previous_player: None, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, behind: SceneView::default(), camera_tilt: 0, camera_roll: 0, camera_distance: 0, camera_focus: [None, None], shot: None, watched: None, roll: Roll::default(), bigfile: bigfile.to_path_buf(), voices: None, voice_end: 0, clip: SceneClip::default(), player_orders: Vec::new() };
+        let mut runtime = Self { data, script, states, positions, placed, here: HashMap::new(), pending, spent: HashSet::new(), once: false, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), movers: HashMap::new(), path_orders: Vec::new(), signal_values: HashMap::new(), signal_blocks, fired: Vec::new(), terrain: world.room.groups.clone(), switches: HashMap::new(), worked: HashMap::new(), orders: Vec::new(), actions: 0, plane: None, trigger_faces, signal_table, previous_player: None, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, behind: SceneView::default(), camera_tilt: 0, camera_roll: 0, camera_distance: 0, camera_focus: [None, None], shot: None, watched: None, roll: Roll::default(), bigfile: bigfile.to_path_buf(), voices: None, voice_end: 0, clips: HashMap::new(), cast_orders: Vec::new(), player_orders: Vec::new() };
         runtime.signal(UNIT_LOADED);
         Some(runtime)
     }
@@ -411,6 +430,11 @@ impl EventRuntime {
         self.roll.tick();
         let (eye, target) = player_camera_world(pos.map(|value| value as f32), frame.player_yaw_binary(), PLAYER_CAMERA_DISTANCE, PLAYER_CAMERA_HEIGHT, 0.0, 0.0);
         self.behind = SceneView { eye, target, roll: 0.0 };
+        for (id, placed) in &self.placed {
+            if let Some(object) = frame.cast().who(placed.slot).and_then(|who| frame.live().get(who).ok()) {
+                self.here.insert(*id, object.position);
+            }
+        }
         let watched = self.watched_point(pos);
         if let Some(shot) = &mut self.shot {
             shot.tick(watched);
@@ -507,6 +531,15 @@ impl EventRuntime {
         if std::mem::take(&mut self.once) {
             self.spent.insert((signal_index, slot));
         }
+    }
+
+    /// Begin the scene with this control word, or say which ones there are.
+    pub fn start_scene(&mut self, scene: i16) -> Result<(), Vec<i16>> {
+        let controls = self.script.signals.iter().map(|signal| signal.control);
+        let found = controls.clone().position(|control| control == scene && scene < 0);
+        let at = found.ok_or_else(|| controls.filter(|control| *control < 0).collect::<Vec<_>>())?;
+        self.states[at].current_stream = 1;
+        Ok(())
     }
 
     /// Begin a scene from its first slot, unless it is at it.
@@ -622,13 +655,13 @@ impl EventRuntime {
 
     fn watched_point(&self, player_pos: [i32; 3]) -> [f32; 3] {
         let Some((home, id)) = self.watched else { return middle(player_pos, true) };
-        middle(self.movers.get(&id).map_or(home, |mover| mover.place().0), false)
+        middle(self.here.get(&id).copied().unwrap_or(home), false)
     }
 
     /// What a camera order names: the path of a camera object, or its place.
     fn track(&self, signal_index: usize, desc: u16) -> Option<Track> {
         let home = self.instance_position(signal_index, desc)?;
-        let path = self.instance_id(signal_index, desc).and_then(|id| self.placed.get(&id)).and_then(|placed| placed.2.clone());
+        let path = self.instance_id(signal_index, desc).and_then(|id| self.placed.get(&id)).and_then(|placed| placed.campath.clone());
         Some(Track { path, home })
     }
 
@@ -639,24 +672,64 @@ impl EventRuntime {
             (0x4B, Val::Vec3(place)) => PlayerOrder::Walk(*place),
             (0x72, Val::Vec3(place)) => PlayerOrder::Go(*place),
             (0x7B, Val::Vec3(place)) => PlayerOrder::TurnTo(*place),
-            (0x4D, Val::Facing(yaw)) => PlayerOrder::Face(*yaw),
-            (0x50, Val::Facing(yaw)) => PlayerOrder::Turn(*yaw),
+            (0x4D, Val::Facing(yaw)) => PlayerOrder::Face(raziels_angle(*yaw)),
+            (0x50, Val::Facing(yaw)) => PlayerOrder::Turn(raziels_angle(*yaw)),
             (0x20, Val::Num(3)) => PlayerOrder::Stand,
             _ => return,
         });
     }
 
-    /// Put together or play a clip of the player.
-    fn order_clip(&mut self, attr: u16, value: Option<&Val>, signal_index: usize) {
+    /// An order for an object. What one puts in its place, the next script reads.
+    fn order_cast(&mut self, id: u32, attr: u16, value: &Val) {
+        let Some(placed) = self.placed.get_mut(&id) else { return };
+        let on = !matches!(value, Val::Num(0));
+        let mut orders = Vec::new();
+        match (attr, value) {
+            (0x0A | 0x0B, _) => orders.extend([CastOrder::Draw(on == (attr == 0x0B)), CastOrder::Solid(on == (attr == 0x0B))]),
+            (0x34, _) => orders.push(CastOrder::Draw(!on)),
+            (0x35, _) => orders.push(CastOrder::Solid(!on)),
+            (0x4C, Val::Vec3(place)) => {
+                self.here.insert(id, *place);
+                orders.push(CastOrder::Place(*place));
+            }
+            (0x4D, Val::Facing(rotation)) => {
+                placed.rotation = *rotation;
+                orders.push(CastOrder::Face(*rotation));
+            }
+            (0x4E | 0x4F, _) => orders.push(CastOrder::Take(on == (attr == 0x4E))),
+            _ => {}
+        }
+        self.cast_orders.extend(orders.into_iter().map(|order| (placed.slot, order)));
+    }
+
+    /// What the scripts asked of the placed objects since the last call, by the
+    /// place of their records.
+    pub fn take_cast_orders(&mut self) -> Vec<(usize, CastOrder)> {
+        std::mem::take(&mut self.cast_orders)
+    }
+
+    /// Put together or play a clip of the player or of an object. Playing it
+    /// leaves nothing for the next one.
+    fn order_clip(&mut self, who: u32, attr: u16, value: Option<&Val>, signal_index: usize) {
         match (attr, value) {
             (0x65, Some(Val::Obj(Kind::Instance, Id::Desc(desc)))) => {
                 let host = self.instance_id(signal_index, *desc).and_then(|id| self.placed.get(&id));
-                self.clip.host = host.map(|placed| placed.1.clone());
+                let host = host.map(|placed| placed.name.clone());
+                self.clips.entry(who).or_default().host = host;
             }
-            (0x1E, Some(Val::Num(clip))) => self.clip.clip = usize::try_from(*clip).unwrap_or(0),
-            (0x66, Some(Val::Num(frames))) => self.clip.blend = (*frames).clamp(0, 255) as u8,
-            (0x0D | 0x29 | 0x2A, _) => {
-                self.player_orders.push(PlayerOrder::Clip(SceneClip { looping: attr == 0x2A, ..self.clip.clone() }));
+            (0x1E, Some(Val::Num(clip))) => self.clips.entry(who).or_default().clip = usize::try_from(*clip).unwrap_or(0),
+            (0x0F | 0x28, Some(Val::Num(start))) => self.clips.entry(who).or_default().start = u16::try_from(*start).unwrap_or(0),
+            (0x66, Some(Val::Num(frames))) => self.clips.entry(who).or_default().blend = (*frames).clamp(0, 255) as u8,
+            (0x0D | 0x0E | 0x29 | 0x2A | 0x6B, _) => {
+                let clip = self.clips.remove(&who).unwrap_or_default();
+                let stop = attr != 0x2A && attr != 0x6B && (attr == 0x0E) != matches!(value, Some(Val::Num(0)));
+                let clip = SceneClip { looping: attr == 0x2A, still: attr == 0x6B, ..clip };
+                if who == PLAYER {
+                    self.player_orders.extend((!stop).then_some(PlayerOrder::Clip(clip)));
+                } else if let Some(placed) = self.placed.get(&who) {
+                    let order = if stop { CastOrder::Stop } else { CastOrder::Clip(clip) };
+                    self.cast_orders.push((placed.slot, order));
+                }
             }
             _ => {}
         }
@@ -716,7 +789,7 @@ impl EventRuntime {
 
     fn instance_key(&self, signal_index: usize, id: Id) -> Option<u32> {
         match id {
-            Id::Player => Some(u32::MAX),
+            Id::Player => Some(PLAYER),
             Id::Desc(desc) => Some(self.instance_id(signal_index, desc).unwrap_or(1 << 31 | u32::from(desc))),
             _ => None,
         }
@@ -772,8 +845,8 @@ impl EventRuntime {
 
     fn instance_position(&self, signal_index: usize, desc: u16) -> Option<[i32; 3]> {
         let instance = self.instance_id(signal_index, desc)?;
-        if let Some(mover) = self.movers.get(&instance).filter(|mover| mover.frame() > 0) {
-            return Some(mover.place().0);
+        if let Some(here) = self.here.get(&instance) {
+            return Some(*here);
         }
         self.positions.iter().find(|(id, _)| *id == instance).map(|(_, position)| *position)
     }
@@ -804,7 +877,7 @@ impl EventRuntime {
                     (Kind::Instance, 5, Id::Player) => Some(Val::Vec3(player_pos)),
                     (Kind::Instance, 5, Id::Desc(desc)) => self.instance_position(signal_index, desc).map(Val::Vec3),
                     (Kind::Instance, 9, Id::Desc(desc)) => {
-                        self.placed.get(&self.instance_id(signal_index, desc)?).map(|placed| Val::Facing(placed.0))
+                        self.placed.get(&self.instance_id(signal_index, desc)?).map(|placed| Val::Facing(placed.rotation))
                     }
                     // Which world he is in, when it is settled.
                     (Kind::Instance, 0x14, Id::Player) => Some(Val::Num(i32::from(self.plane == Some(Plane::Spectral)))),
@@ -974,15 +1047,20 @@ impl EventRuntime {
                         self.game_values.insert((*attr, inline.clone()), value);
                     }
                 }
-                Val::Obj(Kind::Animate, Id::Player) => {
+                Val::Obj(Kind::Animate, id) => {
                     let value = self.resolve(&value, signal_index, word, player_pos);
-                    self.order_clip(*attr, value.as_ref(), signal_index);
+                    if let Some(who) = self.instance_key(signal_index, *id) {
+                        self.order_clip(who, *attr, value.as_ref(), signal_index);
+                    }
                 }
                 Val::Obj(Kind::Instance, id) => {
-                    if let (Id::Player, Some(value)) = (id, self.resolve(&value, signal_index, word, player_pos)) {
-                        self.order_player(*attr, &value);
+                    let key = self.instance_key(signal_index, *id);
+                    match (key, self.resolve(&value, signal_index, word, player_pos)) {
+                        (Some(PLAYER), Some(value)) => self.order_player(*attr, &value),
+                        (Some(key), Some(value)) => self.order_cast(key, *attr, &value),
+                        _ => {}
                     }
-                    if let Some(key) = self.instance_key(signal_index, *id)
+                    if let Some(key) = key
                         && let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos)
                     {
                         self.order(key, *attr, value != 0);
@@ -1126,8 +1204,12 @@ impl EventRuntime {
                             0xA8 if self.voice_end > self.ticks => return Some((self.voice_end - self.ticks, statement)),
                             _ => {}
                         },
-                        Val::Attr { target, attr, .. } if matches!(*target, Val::Obj(Kind::Animate, Id::Player)) => {
-                            self.order_clip(attr, None, signal_index);
+                        Val::Attr { target, attr, .. } if matches!(*target, Val::Obj(Kind::Animate, _)) => {
+                            if let Val::Obj(_, id) = *target
+                                && let Some(who) = self.instance_key(signal_index, id)
+                            {
+                                self.order_clip(who, attr, None, signal_index);
+                            }
                         }
                         Val::Attr { target, attr: 0x48, .. } => {
                             if let Val::Obj(Kind::Camera, _) = *target {
@@ -1147,6 +1229,7 @@ impl EventRuntime {
                             {
                                 let value = if attr == 0x4F { 0 } else { 1 };
                                 self.order(key, attr, true);
+                                self.order_cast(key, attr, &Val::Num(1));
                                 self.instance_values.insert((key, attr, inline), value);
                                 match (id, attr) {
                                     (Id::Player, 0x4E) => {
@@ -1205,6 +1288,7 @@ mod tests {
             ],
             positions: Vec::new(),
             placed: HashMap::new(),
+            here: HashMap::new(),
             pending: vec![vec![None; 1], vec![None; 1]],
             spent: HashSet::new(),
             once: false,
@@ -1239,9 +1323,37 @@ mod tests {
             bigfile: PathBuf::new(),
             voices: Some(Voices::default()),
             voice_end: 0,
-            clip: SceneClip::default(),
+            clips: HashMap::new(),
+            cast_orders: Vec::new(),
             player_orders: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_script_puts_together_a_clip_for_an_object_and_then_starts_over() {
+        let mut events = runtime();
+        events.data[0x28..0x2C].copy_from_slice(&0x60u32.to_le_bytes());
+        events.data[0x60] = 1;
+        events.data[0x68] = 5;
+        let placed = Placed { slot: 9, rotation: [0; 3], name: "kain".to_string(), campath: None };
+        events.placed.insert(5, placed);
+        let of = |kind, attr| Val::Attr { target: Box::new(Val::Obj(kind, Id::Desc(2))), attr, inline: Vec::new() };
+        for (attr, value) in [(0x65, Val::Obj(Kind::Instance, Id::Desc(2))), (0x1E, Val::Num(3)), (0x28, Val::Num(150)), (0x66, Val::Num(30))] {
+            events.assign_target(&of(Kind::Animate, attr), value, 0, 0, [0; 3]);
+        }
+        assert!(events.take_cast_orders().is_empty(), "nothing plays yet");
+        for attr in [0x2A, 0x29, 0x0E] {
+            events.order_clip(5, attr, None, 0);
+        }
+        let clip = SceneClip { host: Some("kain".to_string()), clip: 3, blend: 30, start: 150, looping: true, still: false };
+        let orders = [CastOrder::Clip(clip), CastOrder::Clip(SceneClip::default()), CastOrder::Stop];
+        assert_eq!(events.take_cast_orders(), orders.map(|order| (9, order)));
+
+        events.assign_target(&of(Kind::Instance, 0x0A), Val::Num(1), 0, 0, [0; 3]);
+        events.assign_target(&of(Kind::Instance, 0x4C), Val::Vec3([1, 2, 3]), 0, 0, [0; 3]);
+        let orders = [CastOrder::Draw(false), CastOrder::Solid(false), CastOrder::Place([1, 2, 3])];
+        assert_eq!(events.take_cast_orders(), orders.map(|order| (9, order)));
+        assert_eq!(events.instance_position(0, 2), Some([1, 2, 3]), "the next script finds it there");
     }
 
     #[test]

@@ -336,6 +336,38 @@ pub fn header_flags(bytes: &[u8]) -> u32 {
     object_view(bytes).and_then(|(data, _)| read_u32(data, 0)).unwrap_or(0)
 }
 
+/// The class flags of an object that is not drawn until a script shows it, and
+/// of one whose clips are only for others.
+pub const UNDRAWN: u32 = 0x80;
+pub const UNANIMATED: u32 = 0x4000_0000;
+
+pub fn class_flags(bytes: &[u8]) -> u32 {
+    object_view(bytes).and_then(|(data, _)| read_u32(data, CLASS_FLAGS_AT)).unwrap_or(0)
+}
+
+/// The clip that a thing of its physical record plays by itself, over and over
+/// (`docs/notes/physical-objects.md`).
+pub fn loops(bytes: &[u8]) -> Option<usize> {
+    let (data, _) = object_view(bytes)?;
+    let record = read_u32(data, 0x1C).filter(|&at| at != 0)? as usize;
+    if read_u16(data, record + 4)? != PHYSICAL {
+        return None;
+    }
+    let own = || (read_u16(data, record + 6)? & MOVES_BY_ITSELF != 0).then_some(0);
+    if read_u16(data, record + 2)? == PICKUP
+        && let Some(clip) = data.get(record + 0x10).filter(|&&clip| clip != 0xFF)
+    {
+        return Some(usize::from(*clip));
+    }
+    own()
+}
+
+/// The mark of a physical record, its class of things to take, and the flags of
+/// those that move without an order.
+const PHYSICAL: u16 = 0xB00B;
+const PICKUP: u16 = 5;
+const MOVES_BY_ITSELF: u16 = 0x8040;
+
 /// The triangles an object is solid with at rest: the faces of its bones' own
 /// shapes and the sides of their boxes (`docs/notes/object-paths.md`).
 pub fn solid_triangles(bytes: &[u8]) -> Vec<[[i32; 3]; 3]> {
