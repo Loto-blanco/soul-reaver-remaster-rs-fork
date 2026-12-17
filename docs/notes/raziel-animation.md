@@ -33,8 +33,8 @@ Constant calls give these confirmed parameters:
 four runs where he stood still, and it was taken for the idle clip. The engine
 has no lock-on yet, so it does not play it.
 
-Not played yet either: the clips that end a short walk (`140`, `141`, `142`, by
-the foot in front) and the ones that turn him on the spot (`53`, `54`).
+The start and the end of a walk and the turns on the spot are in §3c. The
+clips `140`, `141` and `142` end a walk with a weapon in hand.
 
 Other constant switches seen in the handlers include anims `0x12/0x11`
 (interp 5, loop), `0x3d` (interp 3 or 9, loop) and `0x3f` (interp 16, loop).
@@ -80,6 +80,50 @@ the idle state, passing the jump record's landing interpolation (`[9]`, **10**
 frames in every shipped record). The idle animation starts there and keeps
 looping when the idle state proper begins. The stored `land = 37` label is
 not what the game plays.
+
+## 3c. Starting, stopping and turning on the spot (CONFIRMED)
+
+**Gait records.** The player data block points (`RAZIEL` file `block +0x1C`)
+to 8-byte records with nothing in hand: the clip of each of the three
+sections, the blend-in, the mode (`1` once, `2` loop), the alpha, and a
+16-bit start frame. With a weapon in hand the states read the held-object
+rows instead (§3a). The shipped records:
+
+| Offset | Clips | Blend | Mode | Alpha | Use |
+|---|---|---|---|---|---|
+| `+0x00` | `42 42 0` | 2 | once | 4 | start of a walk |
+| `+0x08` | `1 1 0` | 3 | loop | 0 | the button run (§3) |
+| `+0x10` | `32 32 70` | 0 | once | 4 | end of a walk |
+| `+0x18` | `25 25 70` | 0 | once | 4 | end of a walk, the other branch |
+
+**The idle state**, with the stick held, compares the stick's angle with
+his facing (`target − facing`, wrapped, positive counter-clockwise):
+- more than `0x200` to his left: clip `53` (2 blend frames, once) and the
+  turn state; more than `0x200` to his right: clip `54`;
+- otherwise: the start state.
+
+**The turn state** stays in place and turns him toward the stick. When he
+faces it, or the clip ends, it goes back to the idle state (3 frames), which
+starts the walk.
+
+**The start state** plays the start record (`42` on sections 0 and 1, `0`
+on section 2). Its clip carries him: 740 units over its 10 keys of 222
+time units (40 engine ticks). When it ends the move state takes over (§3,
+11 frames). Letting go of the stick before then goes back to the idle state
+(5 frames).
+
+**The move state**, when the stick is let go, enters the stop state with
+`0x3C` (it always set that flag when it began), which plays the `+0x10`
+record: `32` on sections 0 and 1 and `70` on section 2, carrying him 124
+units over 26 ticks. The `0x1E` branch plays `+0x18`. When the clip ends
+he is idle (5 frames); the stick during the stop starts a new walk at once.
+
+In the engine (`player_moves::Gaits`, `frame::Stride`):
+- the records are read from the data block, the turn clips are `53`/`54`;
+- the turn uses the move state's turn rate (§5b of `player-physics.md`);
+  the original's rate in the turn state is not read;
+- the start and stop clips move him by their root motion, as attacks do;
+- `blocked_ticks` of `--input-script` counts the ticks of a turn on the spot.
 
 ## 4. Engine
 
@@ -142,3 +186,5 @@ non-zero.
   idle in some branches).
 - Analog magnitude (keyboard is always full), the two move modifiers and
   held objects (§3a).
+- The idle and landing blends after a stop or a broken-off start (5 frames
+  in the original, 3 here), and the `0x1E` stop.

@@ -111,7 +111,9 @@ Effect on the engine:
 - `frame::PLAYER_SPEED_UNITS_PER_TICK` is 30 (was a synthetic 4).
 - The determinism script's golden hash moved to `0x0cb5_aa34_06e7_7722`.
 - The headless no-input digests are unchanged.
-- `--input-script forward:30` on `under1` walks 900 units.
+- `--input-script forward:30` on `skinnr1` goes 362 units: the start clip's
+  root motion carries him before the walk (`raziel-animation.md` §3c).
+  `under1`'s scripts hold him at the start.
 
 ## 5b. Turning (CONFIRMED)
 

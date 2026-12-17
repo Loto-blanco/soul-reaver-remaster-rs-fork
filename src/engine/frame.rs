@@ -131,17 +131,35 @@ pub struct PlayerClip {
     pub serial: u64,
     /// Only the torso plays it; the legs go on with the motion map.
     pub torso: bool,
+    /// A clip for each section when they differ; `None` plays `clip` on all.
+    pub sections: Option<[usize; 3]>,
 }
 
 impl PlayerClip {
     const fn once(clip: usize, interp_frames: u8) -> Self {
-        Self { clip, interp_frames, looping: false, leave_frames: 0, serial: 0, torso: false }
+        Self { clip, interp_frames, looping: false, leave_frames: 0, serial: 0, torso: false, sections: None }
     }
 
     const fn looped(clip: usize, interp_frames: u8) -> Self {
         Self { looping: true, ..Self::once(clip, interp_frames) }
     }
 }
+
+/// Where Raziel's walk is on the ground (`docs/notes/raziel-animation.md`
+/// §3c): standing, turning on the spot toward the stick, starting off,
+/// walking, or coming to a stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Stride {
+    #[default]
+    Still,
+    Turn { side: usize, target: i64, play: Play },
+    Start(Play),
+    Walk,
+    Stop(Play),
+}
+
+/// The stick this far off his facing turns him on the spot first.
+const TURN_ON_THE_SPOT: i64 = 0x200;
 
 /// Nearer than this to its origin he stands in a doorway.
 const DOORWAY_DEPTH: i64 = 200;
@@ -171,7 +189,7 @@ use crate::engine::interaction::{
 use crate::engine::follow_camera::{FollowCamera, Followed};
 use crate::engine::live::{LiveArena, LiveId, LiveObject};
 use crate::engine::monster::{Duty, GROUND_PROBE_DEPTH, MonsterBrain, MonsterSetup};
-use crate::engine::monster_fight::MonsterAct;
+use crate::engine::monster_fight::{MonsterAct, Play};
 use crate::engine::monster_hurt::Blow;
 use crate::engine::perception::{self, Prey, SenseTurns};
 use crate::engine::player_attack::Swing;
@@ -578,6 +596,9 @@ pub struct FrameState {
     /// The blocks Raziel pushes, and the one he holds.
     blocks: BTreeMap<LiveId, Block>,
     player_hold: Option<Hold>,
+    /// Where his walk is, and how many of its clips started.
+    stride: Stride,
+    strides: u64,
     /// The unit's event scripts.
     event_runtime: Option<EventRuntime>,
     spawn_queue: Vec<DeferredSpawn>,
@@ -679,6 +700,8 @@ impl FrameState {
             player_rides: None,
             blocks: BTreeMap::new(),
             player_hold: None,
+            stride: Stride::Still,
+            strides: 0,
             player_use: None,
             player_uses: 0,
             event_runtime: None,
@@ -1213,10 +1236,13 @@ impl FrameState {
         }
         if let Some(used) = &self.player_use {
             let (clip, interp_frames, looping) = used.clip();
-            return Some(PlayerClip { clip, interp_frames, looping, leave_frames: 3, serial: used.serial(), torso: false });
+            return Some(PlayerClip { clip, interp_frames, looping, leave_frames: 3, serial: used.serial(), torso: false, sections: None });
         }
         if let Some(swing) = &self.player_swing {
             return swing.clip(&self.player_moves);
+        }
+        if let Some(clip) = self.stride_clip() {
+            return Some(clip);
         }
         if self.fidgets() {
             return Some(PlayerClip { leave_frames: 3, ..PlayerClip::once(FIDGET_CLIP, FIDGET_BLEND as u8) });
@@ -1234,6 +1260,19 @@ impl FrameState {
                 }
             }),
         }
+    }
+
+    /// The clip of a turn on the spot, a start or a stop of his walk.
+    fn stride_clip(&self) -> Option<PlayerClip> {
+        let gaits = self.player_moves.gaits.as_ref().filter(|_| self.player_jump.is_none())?;
+        let (gait, play) = match &self.stride {
+            Stride::Turn { side, play, .. } => (&gaits.turn[*side], play),
+            Stride::Start(play) => (&gaits.start, play),
+            Stride::Stop(play) => (&gaits.stop, play),
+            Stride::Still | Stride::Walk => return None,
+        };
+        let clip = PlayerClip::once(gait.clips[0], gait.blend);
+        Some(PlayerClip { serial: play.serial(), sections: Some(gait.clips), ..clip })
     }
 
     /// He has stood idle for so long that he moves a little.
@@ -2465,6 +2504,79 @@ impl FrameState {
         Some([0; 2])
     }
 
+    /// One tick of his walk toward `target`, the stick's direction
+    /// (`docs/notes/raziel-animation.md` §3c). Returns the world step.
+    ///
+    /// - Standing, a stick more than `0x200` off his facing turns him on the
+    ///   spot (clip 53 to his left, 54 to his right) until he faces it; one
+    ///   nearer starts the walk with its own clip and root motion.
+    /// - Walking, the move state turns toward the stick at its rate and pushes
+    ///   the root forward along the facing (60 per frame for a key).
+    /// - Letting go stops the walk with its clip; letting go while starting
+    ///   stands him still, and the stick while stopping starts again.
+    fn stride_step(&mut self, target: Option<i64>) -> Option<[i32; 2]> {
+        let moves = Arc::clone(&self.player_moves);
+        let Some(gaits) = moves.gaits.as_ref() else {
+            self.stride = if target.is_some() { Stride::Walk } else { Stride::Still };
+            return target.map(|target| self.walk_toward(target));
+        };
+        let facing = self.player_facing.or(target).unwrap_or(1024);
+        let mut play = |gait: &crate::player_moves::Gait| {
+            self.strides += 1;
+            Play::new(gait.clips[0], &gait.motion, false, self.strides)
+        };
+        let mut stride = match (self.stride, target) {
+            (Stride::Still, Some(target)) if angle_diff(facing, target).abs() > TURN_ON_THE_SPOT => {
+                let side = usize::from(angle_diff(facing, target) < 0);
+                Stride::Turn { side, target, play: play(&gaits.turn[side]) }
+            }
+            (Stride::Still | Stride::Stop(_), Some(_)) => Stride::Start(play(&gaits.start)),
+            (Stride::Start(_), None) => Stride::Still,
+            (Stride::Walk, None) => Stride::Stop(play(&gaits.stop)),
+            (stride, _) => stride,
+        };
+        let mut next = None;
+        let step = match (&mut stride, target) {
+            (Stride::Turn { side, target: last, play }, stick) => {
+                *last = stick.unwrap_or(*last);
+                let facing = approach(facing, *last, turn_step(angle_diff(facing, *last)));
+                self.player_facing = Some(facing);
+                play.advance(&gaits.turn[*side].motion);
+                if facing == *last & 0xfff || play.ended {
+                    next = Some(Stride::Still);
+                }
+                None
+            }
+            (Stride::Start(play), Some(target)) => {
+                self.player_facing = Some(approach(facing, target, turn_step(angle_diff(facing, target))));
+                let travel = play.advance(&gaits.start.motion);
+                if play.ended {
+                    next = Some(Stride::Walk);
+                }
+                Some(self.carry(travel))
+            }
+            (Stride::Walk, Some(target)) => Some(self.walk_toward(target)),
+            (Stride::Stop(play), None) => {
+                let travel = play.advance(&gaits.stop.motion);
+                if play.ended {
+                    next = Some(Stride::Still);
+                }
+                Some(self.carry(travel))
+            }
+            _ => None,
+        };
+        self.stride = next.unwrap_or(stride);
+        step
+    }
+
+    /// The move state's tick: turn toward `target` and push forward.
+    fn walk_toward(&mut self, target: i64) -> [i32; 2] {
+        let facing = self.player_facing.unwrap_or(target);
+        let facing = approach(facing, target, turn_step(angle_diff(facing, target)));
+        self.player_facing = Some(facing);
+        step_along(ground_forward_per_frame(KEYBOARD_MAGNITUDE), facing)
+    }
+
     /// The world step of a clip's travel, what is left over kept for the next.
     fn carry(&mut self, travel: [i32; 3]) -> [i32; 2] {
         let step = perception::turned(travel, self.player_facing.unwrap_or(1024) + 0x400);
@@ -2709,16 +2821,12 @@ impl FrameState {
             Some(PlayerJump::Air { speed, angle, .. }) => {
                 Some(step_along(speed, angle)).filter(|step| *step != [0, 0])
             }
-            // The move state turns toward the stick at its rate and pushes
-            // the root forward along the facing (60 per frame for a key).
             None if self.player_crouching || stood_up_by_stick => None,
-            None => self.aim([right, forward]).map(|target| {
-                let facing = self.player_facing.unwrap_or(target);
-                let facing = approach(facing, target, turn_step(angle_diff(facing, target)));
-                self.player_facing = Some(facing);
-                step_along(ground_forward_per_frame(KEYBOARD_MAGNITUDE), facing)
-            }),
+            None => self.stride_step(self.aim([right, forward])),
         };
+        if self.player_jump.is_some() || led.is_some() || swung.is_some() || self.player_crouching || stood_up_by_stick {
+            self.stride = Stride::Still;
+        }
         // A slope over 45 degrees carries him down faster than he climbs.
         let slide = self.player_position().filter(|_| self.player_grounded && self.player_jump.is_none()).and_then(
             |at| self.world.collision.downhill(at[HORIZONTAL_A], at[HORIZONTAL_B], at[UP]),
@@ -4587,6 +4695,79 @@ mod tests {
         frame.queue_input(InputEvent::press(InputButton::Left));
         run(&mut frame, 113, 2);
         assert_eq!(clip_of(&frame), Some(crate::engine::blocks::LEFT_CLIP));
+    }
+
+    /// Gaits of 10-key clips: a start that goes 400 ahead, a stop that goes
+    /// 100, and turns that stay.
+    fn gait_moves() -> super::PlayerMoves {
+        use crate::player_moves::{Gait, Gaits};
+        let gait = |clips: [usize; 3], blend, travel: i32| Gait {
+            clips,
+            blend,
+            motion: crate::monster_moves::MonsterClip {
+                speed: 0x1000, blend: 0, start: 0, key_time: 100, tail: 100,
+                root: (0..=10).map(|key| [0, -travel * key / 10, 0]).collect(),
+            },
+        };
+        let gaits = Gaits {
+            start: gait([42, 42, 0], 2, 400),
+            stop: gait([32, 32, 70], 0, 100),
+            turn: [gait([53; 3], 2, 0), gait([54; 3], 2, 0)],
+        };
+        super::PlayerMoves { gaits: Some(gaits), ..Default::default() }
+    }
+
+    #[test]
+    fn a_walk_starts_and_stops_with_its_clips_and_their_motion() {
+        let mut world = world_with_floor(0, 0);
+        world.collision = floor_mesh(&[(0, -5000, 5000, -5000, 5000)]);
+        let mut frame = FrameState::new(world);
+        frame.set_player_moves(gait_moves());
+        tick(&mut frame, 0);
+        frame.player_facing = Some(1024);
+        frame.queue_input(InputEvent::press(InputButton::Forward));
+        tick(&mut frame, 1);
+        assert_eq!(frame.player_clip().map(|clip| (clip.clip, clip.sections)), Some((42, Some([42, 42, 0]))));
+        run(&mut frame, 2, 19);
+        let started = frame.player_position().expect("player")[1];
+        assert!((380..=400).contains(&started), "the start clip carries him: {started}");
+        run(&mut frame, 21, 4);
+        assert_eq!(frame.player_clip(), None, "then the walk of the motion map");
+        let walked = frame.player_position().expect("player")[1];
+        run(&mut frame, 25, 10);
+        assert_eq!(frame.player_position().expect("player")[1] - walked, 10 * PLAYER_SPEED_UNITS_PER_TICK);
+        frame.queue_input(InputEvent::release(InputButton::Forward));
+        tick(&mut frame, 35);
+        assert_eq!(frame.player_clip().map(|clip| clip.sections), Some(Some([32, 32, 70])), "the stop, 70 on the last section");
+        let stopping = frame.player_position().expect("player")[1];
+        run(&mut frame, 36, 30);
+        let stopped = frame.player_position().expect("player")[1] - stopping;
+        assert!((80..=100).contains(&stopped), "the stop clip carries him: {stopped}");
+        assert_eq!(frame.player_clip(), None);
+    }
+
+    #[test]
+    fn a_stick_far_off_his_facing_turns_him_on_the_spot_first() {
+        let mut world = world_with_floor(0, 0);
+        world.collision = floor_mesh(&[(0, -5000, 5000, -5000, 5000)]);
+        let mut frame = FrameState::new(world);
+        frame.set_player_moves(gait_moves());
+        tick(&mut frame, 0);
+        frame.player_facing = Some(1024);
+        frame.queue_input(InputEvent::press(InputButton::Right));
+        tick(&mut frame, 1);
+        assert_eq!(frame.player_clip().map(|clip| clip.clip), Some(54), "to his right");
+        assert_eq!(frame.player_position(), Some([0, 0, 0]), "on the spot");
+        let turned = (2..40).find(|&index| {
+            tick(&mut frame, index);
+            frame.player_clip().is_some_and(|clip| clip.clip == 42)
+        });
+        assert!(turned.is_some(), "then he starts off");
+        assert_eq!(frame.player_facing, Some(0), "facing the stick");
+        frame.queue_input(InputEvent::release(InputButton::Right));
+        frame.queue_input(InputEvent::press(InputButton::Left));
+        run(&mut frame, 40, 1);
+        assert_eq!(frame.player_clip().map(|clip| clip.clip), Some(42), "a start is not a stand: the turn waits");
     }
 
     #[test]
