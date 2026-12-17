@@ -294,10 +294,21 @@ is in and from his state:
   modifier 12.
 - The mood is set every frame, first match wins:
   1. flag `0x10`, or his mode bit `0x2000000` → 3;
-  2. flag `0x8`, or his senses' flag `0x20` (an enemy close by) → 2;
+  2. flag `0x8`, or his senses' flag `0x20` → 2;
   3. flag `0x4` → 1;
   4. flag `0x20` → 4;
   5. otherwise 0.
+
+**His senses' flag `0x20`.**
+- Each frame the flag is cleared.
+- Then every instance in his engagement list is looked at. The flag is set
+  if one is under `0x1E00` (7680) away and answers query `0x25`. Every
+  monster answers 1 to that query.
+- The list is looked at only while his health is at least `0x18704` in the
+  material realm, or 100 in the spectral one, and not in some of his states.
+- The engine takes any monster that is not dying or dead within 7680 of
+  him, in 3D. What else enters the original's engagement list is not
+  checked.
 
 **Scripts.**
 - `game.87 = n` turns modifier n on and `game.88 = n` turns it off.
@@ -316,8 +327,9 @@ The retail levels use flags `0x4` (145 levels), `0x20` (48), `0x2` (47),
 
 - The window plays the level's track, changes it and follows the realm (§7),
   and sets the variables from the level's flags and the scripts' modifiers
-  (§8). The engine does not model Raziel's mode bits or his senses yet, so
-  modifiers 5, 3 and 2 never come from the player. The time-of-day and
+  (§8). A monster close by sets the fight mood (2) as his senses do. The
+  engine does not model his mode bits, so modifiers 5 and 3 never come
+  from the player. The time-of-day and
   plane modifiers set no variable and are left out. `--music` plays one
   track to a `.wav`, and `--set` changes a variable at a given second.
 - The options' music volume is not read; the fades run on the full 127.
