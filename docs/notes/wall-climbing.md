@@ -20,9 +20,9 @@ climbable faces. The most are in `tower7` (228), `cathy38` (96) and
 
 ## 2. Who may climb
 
-- The ability bit **`0x2`** (wall crawling). The story grants it. The
-  Lost Levels and the demo start with the fixed set `0x1FFFC7F`, which has
-  it (and `0x10`, swimming).
+- The ability bit **`0x2`** (wall crawling). The script of `cathy55` gives
+  it (`abilities.md`). The Lost Levels and the demo start with the fixed
+  set `0x1FFFC7F`, which has it (and `0x10`, swimming).
 - Only in the material realm, with no weapon of class 3 in hand, and only by
   the first section's state.
 - The check runs in the states that set control flag `0x400`: the jump,
@@ -107,5 +107,5 @@ reproduced here.
   ledge hang state) is not reproduced.
 - The steering mode's exact split of a diagonal stick is not read. Forward
   and back win over the sides.
-- The ability grants of the story are not decoded, so in the released
-  levels Raziel cannot climb yet.
+- There is no save: in the released levels he climbs once `cathy55`'s
+  script has given the ability in the same session.

@@ -776,6 +776,8 @@ impl EventRuntime {
             (0x5B, &Val::Num(group)) if group >= 0 => PlayerOrder::Light(group as u8),
             (0x5C, &Val::Num(group)) if group >= 0 => PlayerOrder::SpectralLight(group as u8),
             (0x67, value) => PlayerOrder::Floor(!matches!(value, Val::Num(0))),
+            // `player.6F = n` gives the ability bit `1 << n`.
+            (0x6F, &Val::Num(bit)) if (0..32).contains(&bit) => PlayerOrder::Ability(bit as u8),
             _ => return,
         });
     }
@@ -1671,6 +1673,21 @@ mod tests {
         assert_eq!(armed, vec![1]);
         assert_eq!(rt.states[1].current_stream, 1);
         assert_eq!(rt.states[1].vars[0], 9);
+    }
+
+    #[test]
+    fn setting_the_players_6f_gives_an_ability() {
+        let mut rt = runtime();
+        let give = |bit| vec![
+            Step { word: 0, op: StepOp::PushPlayer },
+            Step { word: 1, op: StepOp::Attr { target: Kind::Instance, attr: 0x6F, inline: Vec::new() } },
+            Step { word: 2, op: StepOp::PushConst(bit) },
+            Step { word: 3, op: StepOp::Assign },
+        ];
+        let mut armed = Vec::new();
+        assert_eq!(rt.exec_action(&give(1), 0, 0, 0, [0; 3], &mut armed), None);
+        assert_eq!(rt.exec_action(&give(40), 0, 0, 0, [0; 3], &mut armed), None);
+        assert_eq!(rt.take_player_orders(), vec![PlayerOrder::Ability(1)], "a bit past 31 is not one");
     }
 
     #[test]

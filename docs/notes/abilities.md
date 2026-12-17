@@ -1,0 +1,46 @@
+# Raziel's abilities
+
+Status: the way they are given is **CONFIRMED** from the binary's instance
+attribute handler and the event scripts. The meaning of each bit is
+confirmed only where the binary tests it.
+
+## 1. How they are given
+
+- The abilities are a bit field (`Raziel.Abilities` in the KAIN2
+  decompilation).
+- An event script action `player.6F = n` posts message `0x40015` with
+  `1 << n`, and Raziel adds that bit.
+- They stay for the rest of the game. A second copy is kept beside them,
+  probably for the save (INFERRED).
+- The Lost Levels and the demo start with the fixed set `0x1FFFC7F`.
+- The cheat codes give other sets. They are not reproduced.
+
+## 2. The grants in the levels
+
+From `tools/py/ability_grants.py`:
+
+| Unit | `n` | Bit | Used for |
+|---|---|---|---|
+| `skinnr9` | 0 | `0x1` | tested by the idle state at a ledge in spectral (not decoded) |
+| `cathy55` | 1 | `0x2` | **climbing walls** (`wall-climbing.md`) |
+| `boss2` | 2 | `0x4` | tested by the swim state (not decoded) |
+| `pillars1` | 3 | `0x8` | not decoded |
+| `aluka47` | 3, 11, 15 | `0x8`, `0x800`, `0x8000` | not decoded |
+| `aluka6` | 4 | `0x10` | **swimming**: deep water does not drive him out of material (`water.md`) |
+| `nighta4` | 5 | `0x20` | tested by the move state's entry (not decoded) |
+
+## 3. In the engine
+
+- `PlayerOrder::Ability(n)` is the runtime's order for `player.6F = n`.
+- The frame keeps the bits in `player_abilities` across units.
+- A loose unit (the Lost Levels or the demo) adds the fixed set when it is
+  loaded or entered.
+- Tests:
+  - `setting_the_players_6f_gives_an_ability`;
+  - `a_script_gives_the_ability_to_climb`.
+
+## Limits
+
+- There is no save, so the abilities last only for the session. Starting
+  in a later level (`--unit`) begins with none.
+- Only bits `0x2` and `0x10` change what Raziel can do here.

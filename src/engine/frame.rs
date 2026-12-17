@@ -913,6 +913,11 @@ impl FrameState {
         self.player_heading = [0, 1];
         self.player_facing = None;
         self.player_grounded = false;
+        (self.player_climb, self.player_ledge, self.let_go_of_wall) = (None, None, false);
+        // The abilities are the game's; a loose unit plays with the fixed set.
+        if self.world.level.source.file.is_some() {
+            self.player_abilities |= climb::LOOSE_ABILITIES;
+        }
         self.player_moving = false;
         self.player_yaw = None;
         self.player_yaw_binary = None;
@@ -1444,6 +1449,7 @@ impl FrameState {
             PlayerOrder::Place(place) => _ = self.place_player(place),
             PlayerOrder::Face(yaw) => self.face_player(yaw as f32),
             PlayerOrder::Freeze(on) => self.frozen = on,
+            PlayerOrder::Ability(bit) => self.player_abilities |= 1 << bit,
             PlayerOrder::Look(place) => self.gaze = Gaze::At(place),
             PlayerOrder::Light(group) => self.player_shine.groups[0] = group,
             PlayerOrder::SpectralLight(group) => self.player_shine.groups[1] = group,
@@ -5094,6 +5100,14 @@ mod tests {
             frame.player_grounded
         });
         assert!(landed.is_some());
+    }
+
+    #[test]
+    fn a_script_gives_the_ability_to_climb() {
+        let mut frame = at_a_wall(0);
+        frame.obey_scene(crate::engine::scenes::PlayerOrder::Ability(1));
+        assert_eq!(frame.player_abilities, crate::engine::climb::WALL_CRAWL);
+        assert!(jump_onto_the_wall(&mut frame).is_some());
     }
 
     #[test]
