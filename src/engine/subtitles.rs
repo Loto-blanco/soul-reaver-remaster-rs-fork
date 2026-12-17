@@ -18,12 +18,11 @@ pub struct Spoken {
 
 impl Spoken {
     /// The text of a voice file that starts at `tick`: the game keeps
-    /// `TRACKS/<language>/<name>.OGG` and `TEXT/<language>/<name>.TXT`. `None`
-    /// when it has none.
+    /// `TRACKS/<language>/<name>.OGG` and `TEXT/<language>/<name>.TXT`. The text
+    /// is in the chosen language, whatever the voice speaks. `None` without one.
     pub fn of(voice: &Path, tick: u64) -> Option<Self> {
-        let folder = voice.parent()?;
-        let root = folder.parent()?.parent()?;
-        let text = root.join("TEXT").join(folder.file_name()?).join(voice.with_extension("TXT").file_name()?);
+        let root = voice.parent()?.parent()?.parent()?;
+        let text = root.join("TEXT").join(cutscene::language()).join(voice.with_extension("TXT").file_name()?);
         let cues = cutscene::parse_cues(&String::from_utf8_lossy(&std::fs::read(text).ok()?));
         let length = cutscene::ogg_duration_ms(&std::fs::read(voice).ok()?)?;
         Some(Self { cues, start: tick, end: tick + cutscene::tick_at_ms(length) })

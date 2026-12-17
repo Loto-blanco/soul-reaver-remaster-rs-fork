@@ -338,7 +338,9 @@ impl Voices {
     pub fn beside(bigfile: &Path) -> Self {
         let root = bigfile.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let table = VoiceTable::from_dll(&root.join("sr1.dll")).ok();
-        let files = script_voice::voice_files(&root.join("TRACKS").join(cutscene::language())).ok();
+        // Chinese has texts and no voices of its own.
+        let spoken = [cutscene::language(), cutscene::DEFAULT_LANG].map(|lang| root.join("TRACKS").join(lang));
+        let files = spoken.iter().find(|folder| folder.is_dir()).and_then(|folder| script_voice::voice_files(folder).ok());
         Self { files: table.zip(files) }
     }
 
