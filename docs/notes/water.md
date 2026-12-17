@@ -77,9 +77,9 @@ The swim states are not reproduced.
 - Depth is measured at bone 1's rest height, not the animated bone.
 - Swimming, wading and treading are not reproduced. Neither are the
   splashes or the underwater camera.
-- The swim ability comes only with the Lost Levels and the demo
-  (`wall-climbing.md` §2). With it, deep water does nothing yet, because
-  the swim state is not reproduced.
+- The swim ability comes from `aluka6`'s script, or with the Lost Levels
+  and the demo (`abilities.md`). With it, deep water does nothing yet,
+  because the swim state is not reproduced.
 - The unit flag that makes a whole unit water is not read.
 - The water of a moving-water event (scripts that raise or lower it) is not
   followed.

@@ -38,6 +38,8 @@ pub enum PlayerOrder {
     Clip(SceneClip),
     /// Stop every monster, or let them go on.
     Freeze(bool),
+    /// Give him an ability: its bit (`docs/notes/abilities.md`).
+    Ability(u8),
     /// Fade the picture: the kind, and frames (below 0, to black).
     Fade(i32, i32),
     /// Shake the camera: frames, and how much of a full shake in percent.
