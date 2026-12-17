@@ -154,6 +154,7 @@ use crate::engine::input::{InputButton, InputEvent, InputFrame, InputQueue};
 use crate::engine::event_runtime::{EventRuntime, UNIT_ENTERED};
 use crate::level::TerrainGroup;
 use crate::engine::movers::Mover;
+use crate::engine::picture::{Fade, Shake};
 use crate::engine::scenes::{PlayerOrder, Puppet, SceneCue};
 use crate::engine::switches::{Switch, Use};
 use crate::engine::interaction::{
@@ -466,6 +467,8 @@ pub struct FrameState {
     pad: InputFrame,
     /// Raziel in the hands of a script, and what the window owes the scene.
     puppet: Option<Puppet>,
+    fade: Fade,
+    shake: Shake,
     scene_cues: Vec<SceneCue>,
     /// A script stopped the monsters.
     frozen: bool,
@@ -593,6 +596,8 @@ impl FrameState {
             current_input: InputFrame::NONE,
             pad: InputFrame::NONE,
             puppet: None,
+            fade: Fade::default(),
+            shake: Shake::default(),
             scene_cues: Vec::new(),
             frozen: false,
             player: None,
@@ -1128,6 +1133,14 @@ impl FrameState {
         self.pad
     }
 
+    pub fn fade(&self) -> Fade {
+        self.fade
+    }
+
+    pub fn shake(&self) -> Shake {
+        self.shake
+    }
+
     /// Whether a script holds the player.
     pub fn player_held(&self) -> bool {
         self.puppet.is_some()
@@ -1148,6 +1161,11 @@ impl FrameState {
 
     /// Do what a script asks of the player. A unit he is not in asks nothing.
     fn obey_scene(&mut self, order: PlayerOrder) {
+        match order {
+            PlayerOrder::Fade(kind, frames) => return self.fade.set(kind, frames),
+            PlayerOrder::Shake(frames, percent) => return self.shake.set(frames, percent),
+            _ => {}
+        }
         if self.player.is_none() {
             return;
         }
@@ -1808,6 +1826,8 @@ impl FrameState {
                     self.follow_path(id);
                 }
             }
+            self.fade.tick();
+            self.shake.tick();
             for order in events.take_player_orders() {
                 self.obey_scene(order);
             }

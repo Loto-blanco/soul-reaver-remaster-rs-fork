@@ -55,6 +55,7 @@ pub mod interaction;
 pub mod live;
 #[allow(dead_code)]
 pub mod placed;
+pub mod picture;
 pub mod doorway;
 pub mod next_rooms;
 pub mod play;

@@ -126,6 +126,55 @@ fn scissor(part: ScreenPart, width: u32, height: u32) -> [u32; 4] {
 
 /// The level back colour as a clear value. Clear values are linear, so an
 /// sRGB surface gets the byte colour decoded to keep the authored 8-bit value.
+/// The window's colours as they are shown, when the surface allows that view.
+fn shown_format(config: &wgpu::SurfaceConfiguration) -> wgpu::TextureFormat {
+    config.view_formats.first().copied().unwrap_or(config.format)
+}
+
+/// A triangle over the whole picture whose blend constant is taken from it.
+fn black_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("engine fade"),
+        source: wgpu::ShaderSource::Wgsl(
+            "@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+                return vec4<f32>(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);
+            }
+            @fragment fn fs() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }"
+                .into(),
+        ),
+    });
+    let take = wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::Constant,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::ReverseSubtract,
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("engine fade"),
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs"),
+            buffers: &[],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState { color: take, alpha: wgpu::BlendComponent::OVER }),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 fn clear_color(rgb: [u8; 3], format: wgpu::TextureFormat) -> wgpu::Color {
     let [r, g, b] = rgb.map(|byte| linear_channel(byte, format));
     wgpu::Color { r, g, b, a: 1.0 }
@@ -222,6 +271,9 @@ pub struct WgpuBackend {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     pipeline: wgpu::RenderPipeline,
+    /// Takes `black` from the whole picture, for fades.
+    black_pipeline: wgpu::RenderPipeline,
+    black: f32,
     uniform_buffer: wgpu::Buffer,
     uniform_bind_group: wgpu::BindGroup,
     texture_layout: wgpu::BindGroupLayout,
@@ -282,6 +334,7 @@ impl WgpuBackend {
             &texture_layout,
             "engine play",
         );
+        let black_pipeline = black_pipeline(&device, shown_format(&config));
         let depth_view =
             render::make_depth_view(&device, config.width, config.height, "engine depth");
         let flat = material_bind_group(
@@ -311,6 +364,8 @@ impl WgpuBackend {
             queue,
             config,
             pipeline,
+            black_pipeline,
+            black: 0.0,
             uniform_buffer,
             uniform_bind_group,
             texture_layout,
@@ -341,6 +396,11 @@ impl WgpuBackend {
 
     pub(crate) fn format(&self) -> wgpu::TextureFormat {
         self.config.format
+    }
+
+    /// Take this much, 0 to 1, from every colour of the next pictures.
+    pub(crate) fn set_black(&mut self, black: f32) {
+        self.black = black;
     }
 
     /// Whether `page` can be drawn. A scene that names another is refused.
@@ -565,6 +625,27 @@ impl WgpuBackend {
                 pass.set_bind_group(1, bind_group, &[]);
                 pass.draw_indexed(*start..*start + *count, 0, 0..1);
             }
+        }
+        if self.black > 0.0 {
+            let format = shown_format(&self.config);
+            let view = frame.texture.create_view(&wgpu::TextureViewDescriptor { format: Some(format), ..Default::default() });
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("engine fade"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                multiview_mask: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            let black = linear_channel((self.black * 255.0).round() as u8, format);
+            pass.set_pipeline(&self.black_pipeline);
+            pass.set_blend_constant(wgpu::Color { r: black, g: black, b: black, a: 0.0 });
+            pass.draw(0..3, 0..1);
         }
         if let Some((_, overlay)) = overlay {
             overlay.draw(&self.device, &self.queue, &mut encoder, &view);

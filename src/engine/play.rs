@@ -3166,7 +3166,7 @@ fn third_person_mvp_tilt_roll(
 /// behind the player (`-forward`), `height` above the feet, and is raised or
 /// lowered by `distance * sin(pitch)`. The target is `PLAYER_LOOK_HEIGHT` above
 /// the feet. This never reads or writes simulation state.
-fn player_camera_world(
+pub(crate) fn player_camera_world(
     player: [f32; 3],
     yaw_binary: Option<f32>,
     distance: f32,
@@ -4318,6 +4318,12 @@ impl PlayApp {
         window.set_title(&self.inspect_title());
     }
 
+    /// The eye of a camera, off its place while a script shakes it.
+    fn shaken(&self, eye: [f32; 3]) -> [f32; 3] {
+        let offset = self.frame.shake().offset();
+        std::array::from_fn(|axis| eye[axis] + offset[axis])
+    }
+
     fn camera_view(&mut self, aspect: f32) -> CameraView {
         if let Some(cutscene) = &self.cutscene {
             let real_tick = self.cutscene_tick();
@@ -4354,7 +4360,7 @@ impl PlayApp {
             let transform = self.assets.transform();
             self.sight = Sight::Free;
             return CameraView {
-                mvp: third_person_mvp_roll(transform.apply(view.eye), transform.apply(view.target), aspect, view.roll),
+                mvp: third_person_mvp_roll(transform.apply(self.shaken(view.eye)), transform.apply(view.target), aspect, view.roll),
             };
         }
         if let Some(cinematic) = &self.cinematic {
@@ -4430,6 +4436,7 @@ impl PlayApp {
                     self.player_orbit_yaw,
                     self.player_orbit_pitch,
                 );
+                let eye_world = self.shaken(eye_world);
                 let transform = self.assets.transform();
                 let whole = |point: [f32; 3]| point.map(|value| value.round() as i32);
                 self.sight = Sight::Follow { player: whole(target_world), eye: whole(eye_world) };
@@ -4718,6 +4725,7 @@ impl ApplicationHandler for PlayApp {
                 let live = self.frame.live();
                 let scene = self.assets.build_region(live, camera, &poses, &self.rooms, &beside);
                 if let Some(backend) = &mut self.backend {
+                    backend.set_black(self.frame.fade().black());
                     if let Err(error) = backend.draw(&scene) {
                         self.init_error = Some(error.to_string());
                         event_loop.exit();

@@ -205,9 +205,15 @@ pub(crate) async fn open_core(window: Arc<Window>, label: &str) -> Result<GpuCor
 
     let win_size = window.inner_size();
     let (cfg_w, cfg_h) = (win_size.width.max(1), win_size.height.max(1));
-    let config = surface
+    let mut config = surface
         .get_default_config(&adapter, cfg_w, cfg_h)
         .ok_or_else(|| "GPU adapter does not support this window surface".to_string())?;
+    // A fade takes from the values that are shown, not from linear light.
+    let shown = config.format.remove_srgb_suffix();
+    let flags = adapter.get_downlevel_capabilities().flags;
+    if shown != config.format && flags.contains(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS) {
+        config.view_formats.push(shown);
+    }
     surface.configure(&device, &config);
     Ok(GpuCore { surface, device, queue, config })
 }
