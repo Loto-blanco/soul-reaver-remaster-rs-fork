@@ -46,14 +46,38 @@ enum Id {
 enum Val {
     Num(i32),
     Vec3([i32; 3]),
-    /// How an object is turned about x, y and z.
-    Facing([i16; 3]),
+    /// How an object is turned about x, y and z, and the one axis of it a
+    /// comparison looks at (`6`..`8`, or `0x60`..`0x62` either way round);
+    /// `None` looks at x and y.
+    Facing([i16; 3], Option<u16>),
     /// A place and how near to it counts as there.
     Near([i32; 3], Reach),
     /// Bits: equal to a number when they hold all of its bits.
     Bits(i32),
     Obj(Kind, Id),
     Attr { target: Box<Val>, attr: u16, inline: Vec<i16> },
+}
+
+/// Whether two turns match as the scripts compare them: built as matrices,
+/// the axes asked for must point the same way within `3968` of `4096`. With
+/// no axis asked for, x and y must; with `0x60`..`0x62` either way round will
+/// do.
+fn same_turn(a: [i16; 3], b: [i16; 3], axis: Option<u16>) -> bool {
+    let matrix = |turn: [i16; 3]| {
+        let [x, y, z] = turn.map(f32::from);
+        crate::pose::rotation_from_binary_angles(x, y, z)
+    };
+    let (a, b) = (matrix(a), matrix(b));
+    let along = |axis: usize| ((0..3).map(|row| a[row][axis] * b[row][axis]).sum::<f32>() * 4096.0).round() as i32;
+    let same = |dot: i32| (3968..=4224).contains(&dot);
+    match axis {
+        None => same(along(0)) && same(along(1)),
+        Some(axis @ 6..=8) => same(along(usize::from(axis - 6))),
+        Some(axis) => {
+            let dot = along(usize::from(axis.saturating_sub(0x60).min(2)));
+            same(dot) || same(-dot)
+        }
+    }
 }
 
 /// How near another place is the same one.
@@ -256,8 +280,9 @@ pub struct EventRuntime {
     /// Authored instance id -> placed record position.
     positions: Vec<(u32, [i32; 3])>,
     placed: HashMap<u32, Placed>,
-    /// Where each is now.
+    /// Where each is now, and how it is turned.
     here: HashMap<u32, [i32; 3]>,
+    turned: HashMap<u32, [i16; 3]>,
     pending: Vec<Vec<Option<Pending>>>,
     /// The slots that ran and may not run again, and whether the action that
     /// runs is of that kind.
@@ -458,7 +483,7 @@ impl EventRuntime {
         let room = read_u32(&data, 0).filter(|room| *room != 0).map(|room| room as usize).unwrap_or(0);
         let signal_table = if room == 0 { 0 } else { read_u32(&data, room + 0x50).unwrap_or(0) as usize };
         let trigger_faces = level::trigger_faces(&data).unwrap_or_default();
-        let mut runtime = Self { data, script, states, positions, placed, here: HashMap::new(), pending, spent: HashSet::new(), once: false, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), movers: HashMap::new(), path_orders: Vec::new(), signal_values: HashMap::new(), signal_blocks, fired: Vec::new(), terrain: world.room.groups.clone(), switches: HashMap::new(), worked: HashMap::new(), orders: Vec::new(), actions: 0, plane: None, trigger_faces, signal_table, previous_player: None, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, next_levels: NextLevels::around(world), behind: SceneView::default(), camera_tilt: 0, camera_roll: 0, camera_distance: 0, camera_focus: [None, None], shot: None, watched: None, roll: Roll::default(), bigfile: bigfile.to_path_buf(), voices: None, voice_end: 0, clips: HashMap::new(), cast_orders: Vec::new(), sound: 0, sound_orders: Vec::new(), music_orders: Vec::new(), player_orders: Vec::new() };
+        let mut runtime = Self { data, script, states, positions, placed, here: HashMap::new(), turned: HashMap::new(), pending, spent: HashSet::new(), once: false, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), movers: HashMap::new(), path_orders: Vec::new(), signal_values: HashMap::new(), signal_blocks, fired: Vec::new(), terrain: world.room.groups.clone(), switches: HashMap::new(), worked: HashMap::new(), orders: Vec::new(), actions: 0, plane: None, trigger_faces, signal_table, previous_player: None, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, next_levels: NextLevels::around(world), behind: SceneView::default(), camera_tilt: 0, camera_roll: 0, camera_distance: 0, camera_focus: [None, None], shot: None, watched: None, roll: Roll::default(), bigfile: bigfile.to_path_buf(), voices: None, voice_end: 0, clips: HashMap::new(), cast_orders: Vec::new(), sound: 0, sound_orders: Vec::new(), music_orders: Vec::new(), player_orders: Vec::new() };
         runtime.signal(UNIT_LOADED);
         Some(runtime)
     }
@@ -485,8 +510,11 @@ impl EventRuntime {
         self.roll.tick();
         self.behind = frame.follow_view().unwrap_or(self.behind);
         for (id, placed) in &self.placed {
-            if let Some(object) = frame.cast().who(placed.slot).and_then(|who| frame.live().get(who).ok()) {
-                self.here.insert(*id, object.position);
+            if let Some((at, turned)) = frame.cast().who(placed.slot).and_then(|who| frame.script_place(who)) {
+                self.here.insert(*id, at);
+                if let Some(turned) = turned {
+                    self.turned.insert(*id, turned);
+                }
             }
         }
         let watched = self.watched_point(pos);
@@ -740,8 +768,8 @@ impl EventRuntime {
             (0x4B, Val::Vec3(place)) => PlayerOrder::Walk(*place),
             (0x72, Val::Vec3(place)) => PlayerOrder::Go(*place),
             (0x7B, Val::Vec3(place)) => PlayerOrder::TurnTo(*place),
-            (0x4D, Val::Facing(yaw)) => PlayerOrder::Face(raziels_angle(*yaw)),
-            (0x50, Val::Facing(yaw)) => PlayerOrder::Turn(raziels_angle(*yaw)),
+            (0x4D, Val::Facing(yaw, _)) => PlayerOrder::Face(raziels_angle(*yaw)),
+            (0x50, Val::Facing(yaw, _)) => PlayerOrder::Turn(raziels_angle(*yaw)),
             (0x20, Val::Num(3)) => PlayerOrder::Stand,
             (0x53, Val::Vec3(place)) => PlayerOrder::Look(*place),
             (0x54, value) if !matches!(value, Val::Num(0)) => PlayerOrder::LookAway,
@@ -765,16 +793,18 @@ impl EventRuntime {
                 self.here.insert(id, *place);
                 orders.push(CastOrder::Place(*place));
             }
-            (0x4D, Val::Facing(rotation)) => {
+            (0x4D, Val::Facing(rotation, _)) => {
                 placed.rotation = *rotation;
+                self.turned.insert(id, *rotation);
                 orders.push(CastOrder::Face(*rotation));
             }
             (0x4B | 0x72, Val::Vec3(place)) => {
                 self.here.insert(id, *place);
                 orders.push(CastOrder::Walk(*place));
             }
-            (0x50, Val::Facing(rotation)) => {
+            (0x50, Val::Facing(rotation, _)) => {
                 placed.rotation = *rotation;
+                self.turned.insert(id, *rotation);
                 orders.push(CastOrder::Turn(rotation[2]));
             }
             (0x4E | 0x4F, _) => orders.push(CastOrder::Take(on == (attr == 0x4E))),
@@ -946,6 +976,7 @@ impl EventRuntime {
             (Val::Bits(a), Val::Num(b)) | (Val::Num(b), Val::Bits(a)) => Some(a & b == *b),
             (Val::Vec3(a), Val::Vec3(b) | Val::Near(b, _)) => Some(Reach::DEFAULT.holds(*a, *b)),
             (Val::Near(a, reach), Val::Vec3(b) | Val::Near(b, _)) => Some(reach.holds(*a, *b)),
+            (Val::Facing(a, one), Val::Facing(b, other)) => Some(same_turn(*a, *b, one.or(*other))),
             _ => None,
         }
     }
@@ -960,13 +991,14 @@ impl EventRuntime {
 
     fn resolve(&self, val: &Val, signal_index: usize, word: i32, player_pos: [i32; 3]) -> Option<Val> {
         match val {
-            Val::Num(_) | Val::Bits(_) | Val::Vec3(_) | Val::Facing(_) | Val::Near(..) | Val::Obj(_, _) => Some(val.clone()),
+            Val::Num(_) | Val::Bits(_) | Val::Vec3(_) | Val::Facing(..) | Val::Near(..) | Val::Obj(_, _) => Some(val.clone()),
             Val::Attr { target, attr, inline } => {
                 let base = self.resolve(target, signal_index, word, player_pos)?;
                 let (kind, id) = match base {
                     Val::Obj(kind, id) => (kind, id),
                     Val::Vec3(at) | Val::Near(at, _) if matches!(attr, 6..=8) => return Some(Val::Num(at[usize::from(attr - 6)])),
                     Val::Vec3(at) | Val::Near(at, _) => return Reach::new(*attr, inline).map(|reach| Val::Near(at, reach)),
+                    Val::Facing(rotation, _) if matches!(attr, 6..=8 | 0x60..=0x62) => return Some(Val::Facing(rotation, Some(*attr))),
                     _ => return None,
                 };
                 match (kind, *attr, id) {
@@ -984,7 +1016,9 @@ impl EventRuntime {
                     (Kind::Instance, 5, Id::Player) => Some(Val::Vec3(player_pos)),
                     (Kind::Instance, 5, Id::Desc(desc)) => self.instance_position(signal_index, desc).map(Val::Vec3),
                     (Kind::Instance, 9, Id::Desc(desc)) => {
-                        self.placed.get(&self.instance_id(signal_index, desc)?).map(|placed| Val::Facing(placed.rotation))
+                        let id = self.instance_id(signal_index, desc)?;
+                        let turned = self.turned.get(&id).copied().or_else(|| self.placed.get(&id).map(|placed| placed.rotation));
+                        turned.map(|rotation| Val::Facing(rotation, None))
                     }
                     // Which world he is in, when it is settled.
                     (Kind::Instance, 0x14, Id::Player) => Some(Val::Num(i32::from(self.plane == Some(Plane::Spectral)))),
@@ -1390,6 +1424,18 @@ impl EventRuntime {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn turns_compare_by_their_axes() {
+        assert!(super::same_turn([0, 0, 1024], [0, 0, 1024], None));
+        assert!(super::same_turn([0, 0, 1024], [0, 0, 1024 + 60], None), "within 3968 of 4096");
+        assert!(!super::same_turn([0, 0, 0], [0, 0, 1024], None));
+        assert!(super::same_turn([0, 0, 0], [0, 0, 2048], Some(8)), "only z");
+        assert!(!super::same_turn([0, 0, 0], [0, 0, 2048], Some(6)));
+        assert!(super::same_turn([0, 0, 0], [0, 0, 2048], Some(0x60)), "x either way round");
+        assert!(super::same_turn([3072, 0, 0], [1024, 2048, 2048], None), "two spellings of one turn");
+    }
+
     use super::*;
 
     fn runtime() -> EventRuntime {
@@ -1422,6 +1468,7 @@ mod tests {
             positions: Vec::new(),
             placed: HashMap::new(),
             here: HashMap::new(),
+            turned: HashMap::new(),
             pending: vec![vec![None; 1], vec![None; 1]],
             spent: HashSet::new(),
             once: false,
