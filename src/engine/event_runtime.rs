@@ -16,6 +16,7 @@ use crate::engine::input::InputButton;
 use crate::engine::realm::Plane;
 use crate::campath::Campath;
 use crate::engine::movers::{Mover, PathOrder, Round};
+use crate::engine::play::{PLAYER_CAMERA_DISTANCE, PLAYER_CAMERA_HEIGHT, player_camera_world};
 use crate::engine::scenes::{middle, PlayerOrder, Roll, SceneClip, SceneView, Shot, Track, Voices};
 use crate::engine::switches::Order;
 use crate::switch_data::{ENABLED, ON, TURNING_OFF, TURNING_ON};
@@ -160,6 +161,8 @@ fn path_orders(attrs: &[(u16, &[i16])], value: Option<i32>) -> Vec<PathOrder> {
 }
 
 /// Where the player is for a unit he is not in: near nothing.
+/// What the camera behind the player leaves for the next shot.
+const FOLLOW_SLOWNESS: i32 = 8;
 const NOWHERE: [i32; 3] = [i32::MIN / 2; 3];
 
 #[derive(Debug, Clone)]
@@ -226,6 +229,8 @@ pub struct EventRuntime {
     camera_mode: i32,
     camera_saved: Vec<i32>,
     camera_smooth: i32,
+    /// The camera behind the player, where a shot may start from.
+    behind: SceneView,
     camera_tilt: i32,
     camera_roll: i32,
     camera_distance: i32,
@@ -379,7 +384,7 @@ impl EventRuntime {
         let room = read_u32(&data, 0).filter(|room| *room != 0).map(|room| room as usize).unwrap_or(0);
         let signal_table = if room == 0 { 0 } else { read_u32(&data, room + 0x50).unwrap_or(0) as usize };
         let trigger_faces = level::trigger_faces(&data).unwrap_or_default();
-        let mut runtime = Self { data, script, states, positions, placed, pending, spent: HashSet::new(), once: false, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), movers: HashMap::new(), path_orders: Vec::new(), signal_values: HashMap::new(), signal_blocks, fired: Vec::new(), terrain: world.room.groups.clone(), switches: HashMap::new(), worked: HashMap::new(), orders: Vec::new(), actions: 0, plane: None, trigger_faces, signal_table, previous_player: None, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, camera_tilt: 0, camera_roll: 0, camera_distance: 0, camera_focus: [None, None], shot: None, watched: None, roll: Roll::default(), bigfile: bigfile.to_path_buf(), voices: None, voice_end: 0, clip: SceneClip::default(), player_orders: Vec::new() };
+        let mut runtime = Self { data, script, states, positions, placed, pending, spent: HashSet::new(), once: false, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), movers: HashMap::new(), path_orders: Vec::new(), signal_values: HashMap::new(), signal_blocks, fired: Vec::new(), terrain: world.room.groups.clone(), switches: HashMap::new(), worked: HashMap::new(), orders: Vec::new(), actions: 0, plane: None, trigger_faces, signal_table, previous_player: None, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, behind: SceneView::default(), camera_tilt: 0, camera_roll: 0, camera_distance: 0, camera_focus: [None, None], shot: None, watched: None, roll: Roll::default(), bigfile: bigfile.to_path_buf(), voices: None, voice_end: 0, clip: SceneClip::default(), player_orders: Vec::new() };
         runtime.signal(UNIT_LOADED);
         Some(runtime)
     }
@@ -404,6 +409,8 @@ impl EventRuntime {
         let word = controller_word(frame);
         let pos = frame.player_position().unwrap_or(NOWHERE);
         self.roll.tick();
+        let (eye, target) = player_camera_world(pos.map(|value| value as f32), frame.player_yaw_binary(), PLAYER_CAMERA_DISTANCE, PLAYER_CAMERA_HEIGHT, 0.0, 0.0);
+        self.behind = SceneView { eye, target, roll: 0.0 };
         let watched = self.watched_point(pos);
         if let Some(shot) = &mut self.shot {
             shot.tick(watched);
@@ -602,10 +609,14 @@ impl EventRuntime {
             self.camera_saved.push(self.camera_mode);
         }
         self.camera_mode = mode;
+        let from = self.scene_camera().unwrap_or(self.behind);
         self.shot = None;
+        if matches!(mode, 12 | 13 | 16) {
+            self.camera_smooth = FOLLOW_SLOWNESS;
+        }
         if mode == 5 {
             let [eye, look] = std::mem::take(&mut self.camera_focus);
-            self.shot = eye.map(|eye| Shot::new(eye, look, self.watched_point(player_pos)));
+            self.shot = eye.map(|eye| Shot::new(eye, look, self.watched_point(player_pos), from, self.camera_smooth));
         }
     }
 
@@ -1101,6 +1112,15 @@ impl EventRuntime {
                                 return Some((2 * delay as u64, pc + 1));
                             }
                         }
+                        Val::Attr { target, attr: attr @ (0x4A | 0x5D), inline }
+                            if matches!((&*target, attr), (Val::Obj(Kind::Game, _), 0x4A) | (Val::Obj(Kind::Camera, _), 0x5D)) =>
+                        {
+                            if let [first, second] = inline[..] {
+                                let (first, second) = (i32::from(first), i32::from(second));
+                                let order = if attr == 0x4A { PlayerOrder::Fade } else { PlayerOrder::Shake };
+                                self.player_orders.push(order(first, second));
+                            }
+                        }
                         Val::Attr { target, attr, .. } if matches!(*target, Val::Obj(Kind::Game, _)) => match attr {
                             0x51 | 0x52 => self.player_orders.push(PlayerOrder::Freeze(attr == 0x52)),
                             0xA8 if self.voice_end > self.ticks => return Some((self.voice_end - self.ticks, statement)),
@@ -1208,6 +1228,7 @@ mod tests {
             camera_mode: 0,
             camera_saved: Vec::new(),
             camera_smooth: 0,
+            behind: SceneView::default(),
             camera_tilt: 0,
             camera_roll: 0,
             camera_distance: 0,

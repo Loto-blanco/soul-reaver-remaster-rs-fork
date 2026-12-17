@@ -47,6 +47,26 @@ He has arrived when he is within two frames of the place. The camera looks at a
 place that follows the real one by an eighth each tick; without `45` it watches
 352 over the feet of the player, or 512 over another object.
 
+## The whole picture
+
+- `game.4A(10, n)` is a fade of |n| frames. With n < 0 the picture goes to black
+  and stays black; with n > 0 it comes back from black. The grey level is
+  subtracted from the colours as they are shown, not blended with them.
+- `game.4A(11, n)` draws nothing in this version: n < 0 hides the health display
+  and forbids the pause, n > 0 allows them. It takes the place of a fade that
+  runs, so it also ends a black picture.
+- `game.42.5D(a, b)` shakes the eye for a frames: b percent of one of 16 random
+  offsets (-128 to 127 on each axis), the next one each frame. A second order
+  while it shakes keeps the longer time and the larger strength. The original
+  draws the offsets when it starts; here they are always the same.
+- `game.42.43 = n` is how slowly the camera goes to the next shot. With 0 it cuts.
+  Otherwise the eye and the look go a quarter of the way each frame, at most
+  4096 / n units, and the paths of the shot start when both are within 8 on each
+  axis. The camera behind the player leaves an 8.
+
+Fades and shakes belong to `src/engine/picture.rs`, the way to a shot to
+`src/engine/scenes.rs`.
+
 ## Checked
 
 Every one of the 156 scenes was started by itself. 155 come to their end;
@@ -57,10 +77,13 @@ gives them back (`huba4`), or because the level's own scene runs at the same tim
 
 ## Limits
 
-- Not done: fades and black bars (`game.4A`), camera shake (`5D`) and smoothing
-  (`43`), the angle of the camera afterwards (`09`), the first frame of a clip
+- Not done: the angle of the camera afterwards (`09`), the first frame of a clip
   (`28`), turning the head (`53`/`54`), sounds, and everything that other
   characters do (`obj.1D`, `4C`, `4D`, `4E`, `4F`).
+- A shot that starts from the camera behind Raziel goes from its usual place, not
+  from where the mouse turned it. Back from a scene the camera cuts.
+- `chrono1 -5` ends in black on purpose: `game.91` then ends that part of the game,
+  which is not done, so the picture stays black there.
 - The camera behind Raziel does not avoid walls yet. After a scene that leaves
   him next to one (`pillars9`) it can be inside.
 - About 84 shots name a path of a neighbouring level; their camera stays at the

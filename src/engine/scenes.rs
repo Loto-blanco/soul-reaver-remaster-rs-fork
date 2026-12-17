@@ -30,6 +30,10 @@ pub enum PlayerOrder {
     Clip(SceneClip),
     /// Stop every monster, or let them go on.
     Freeze(bool),
+    /// Fade the picture: the kind, and frames (below 0, to black).
+    Fade(i32, i32),
+    /// Shake the camera: frames, and how much of a full shake in percent.
+    Shake(i32, i32),
     Voice(PathBuf),
 }
 
@@ -60,6 +64,8 @@ const STAND_CLIP: SceneClip = SceneClip { host: None, clip: 0, blend: 3, looping
 /// How far over the feet a camera looks at the player and at other objects.
 const PLAYER_MIDDLE: i32 = 352;
 const OBJECT_MIDDLE: i32 = 512;
+/// Units a frame of a camera that goes to its shot, over its slowness.
+const FULL_SPEED: f32 = 4096.0;
 /// How far he turns in a tick, 4096 units per turn.
 const TURN: i64 = 0x80;
 
@@ -159,6 +165,64 @@ pub struct Shot {
     look: Option<Track>,
     ticks: u64,
     looked: [f32; 3],
+    travel: Option<Travel>,
+}
+
+/// A camera on its way to a shot: where the eye and the look are, how fast they
+/// go, and where they were a frame before.
+#[derive(Debug, Clone)]
+struct Travel {
+    at: [[f32; 3]; 2],
+    speed: [[f32; 3]; 2],
+    before: [[f32; 3]; 2],
+    most: f32,
+    ticks: u32,
+}
+
+/// How near to the start of its paths a shot begins.
+const ARRIVED: f32 = 8.0;
+
+fn length(v: [f32; 3]) -> f32 {
+    v.iter().map(|value| value * value).sum::<f32>().sqrt()
+}
+
+impl Travel {
+    /// One tick, two to a frame. Whether both are there.
+    fn tick(&mut self, goals: [[f32; 3]; 2]) -> bool {
+        self.ticks += 1;
+        if self.ticks % 2 != 1 {
+            return false;
+        }
+        self.before = self.at;
+        for (point, goal) in goals.into_iter().enumerate() {
+            let away: [f32; 3] = std::array::from_fn(|axis| goal[axis] - self.at[point][axis]);
+            // It gains speed at once and never brakes toward the place.
+            let mut speed: [f32; 3] = std::array::from_fn(|axis| {
+                let (now, gain) = (self.speed[point][axis], away[axis] / 4.0 - self.speed[point][axis]);
+                if away[axis] * gain >= 0.0 { now + gain } else { now }
+            });
+            let fast = length(speed);
+            if length(away) < fast {
+                self.at[point] = goal;
+            } else {
+                if fast > self.most {
+                    speed = speed.map(|value| value * self.most / fast);
+                }
+                self.at[point] = std::array::from_fn(|axis| self.at[point][axis] + speed[axis]);
+            }
+            self.speed[point] = speed;
+        }
+        let near = |point: usize| (0..3).all(|axis| (goals[point][axis] - self.at[point][axis]).abs() <= ARRIVED);
+        near(0) && near(1)
+    }
+
+    /// Between two frames it is halfway.
+    fn now(&self) -> [[f32; 3]; 2] {
+        if self.ticks % 2 == 0 {
+            return self.at;
+        }
+        std::array::from_fn(|point| std::array::from_fn(|axis| (self.before[point][axis] + self.at[point][axis]) / 2.0))
+    }
 }
 
 /// The point of an object that a camera watches.
@@ -168,7 +232,7 @@ pub fn middle(at: [i32; 3], player: bool) -> [f32; 3] {
 }
 
 /// Where a scene's camera stands, what it looks at, and its roll in degrees.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct SceneView {
     pub eye: [f32; 3],
     pub target: [f32; 3],
@@ -176,14 +240,25 @@ pub struct SceneView {
 }
 
 impl Shot {
-    /// Without a place to look at it looks at `watched`.
-    pub fn new(eye: Track, look: Option<Track>, watched: [f32; 3]) -> Self {
+    /// Without a place to look at it looks at `watched`. With a slowness the
+    /// camera first goes there from where it is; with 0 it cuts.
+    pub fn new(eye: Track, look: Option<Track>, watched: [f32; 3], from: SceneView, slowness: i32) -> Self {
         let looked = look.as_ref().map_or(watched, |look| look.at(0));
-        Self { eye, look, ticks: 0, looked }
+        let at = [from.eye, from.target];
+        let travel = (slowness > 0).then(|| Travel { at, speed: [[0.0; 3]; 2], before: at, most: FULL_SPEED / slowness as f32, ticks: 0 });
+        Self { eye, look, ticks: 0, looked, travel }
     }
 
     /// The eye is on its path; the look goes an eighth of the way each tick.
     pub fn tick(&mut self, watched: [f32; 3]) {
+        if let Some(travel) = &mut self.travel {
+            let look = self.look.as_ref().map_or(watched, |look| look.at(0));
+            if travel.tick([self.eye.at(0), look]) {
+                self.looked = travel.at[1];
+                self.travel = None;
+            }
+            return;
+        }
         self.ticks += 1;
         let wanted = self.look.as_ref().map_or(watched, |look| look.at(self.ticks));
         self.looked = std::array::from_fn(|axis| self.looked[axis] + (wanted[axis] - self.looked[axis]) / 8.0);
@@ -191,11 +266,12 @@ impl Shot {
 
     /// Whether it is at the end of its paths.
     pub fn over(&self) -> bool {
-        self.eye.over(self.ticks) && self.look.as_ref().is_none_or(|look| look.over(self.ticks))
+        self.travel.is_none() && self.eye.over(self.ticks) && self.look.as_ref().is_none_or(|look| look.over(self.ticks))
     }
 
     pub fn view(&self, roll: f32) -> SceneView {
-        SceneView { eye: self.eye.at(self.ticks), target: self.looked, roll }
+        let [eye, target] = self.travel.as_ref().map_or_else(|| [self.eye.at(self.ticks), self.looked], Travel::now);
+        SceneView { eye, target, roll }
     }
 }
 
@@ -289,9 +365,28 @@ mod tests {
     #[test]
     fn the_camera_follows_what_it_watches_by_an_eighth_each_tick() {
         let still = Track { path: None, home: [8, 0, 0] };
-        let mut shot = Shot::new(still, None, [8.0, 0.0, 0.0]);
+        let mut shot = Shot::new(still, None, [8.0, 0.0, 0.0], AT_START, 0);
         shot.tick([16.0, 0.0, 0.0]);
         assert_eq!(shot.view(3.0), SceneView { eye: [8.0, 0.0, 0.0], target: [9.0, 0.0, 0.0], roll: 3.0 });
+    }
+
+    const AT_START: SceneView = SceneView { eye: [0.0; 3], target: [0.0; 3], roll: 0.0 };
+
+    #[test]
+    fn a_camera_goes_to_its_shot_before_the_paths_start() {
+        let far = Track { path: None, home: [4000, 0, 0] };
+        let mut shot = Shot::new(far, None, [0.0; 3], AT_START, 40);
+        shot.tick([0.0; 3]);
+        shot.tick([0.0; 3]);
+        assert!((shot.view(0.0).eye[0] - 102.4).abs() < 0.01, "4096 over 40 in a frame");
+        assert!(!shot.over());
+        let frames = (1..).find(|_| {
+            shot.tick([0.0; 3]);
+            shot.tick([0.0; 3]);
+            shot.over()
+        });
+        assert!(frames.is_some_and(|frames| (35..60).contains(&frames)), "{frames:?}");
+        assert_eq!(shot.view(0.0).eye, [4000.0, 0.0, 0.0]);
     }
 
     #[test]
