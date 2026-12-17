@@ -4,8 +4,7 @@
 //! (8 B each), a zone table (16 B each), then `u32` wave, sequence and
 //! label offset tables, then `QSMa` sequences. The paired `.SMP` is a
 //! `PMSa` header plus a flat array of 16-byte Sony ADPCM frames sliced
-//! by the wave offsets. Only waves are addressed here; sequences are
-//! counted, never interpreted.
+//! by the wave offsets. Sequences are played by `music.rs`.
 //!
 //! Clean-room shape facts only; see `docs/notes/s9-audio-snd.md` and
 //! `docs/changes/audio-snd/design.md`. Tests use synthetic bytes only.
@@ -403,6 +402,19 @@ impl Bank {
 
     pub fn bank_version(&self) -> u32 {
         self.bank_version
+    }
+
+    pub fn program(&self, index: usize) -> Option<Program> {
+        self.programs.get(index).copied()
+    }
+
+    pub fn zone(&self, index: usize) -> Option<Zone> {
+        self.zones.get(index).copied()
+    }
+
+    /// Where a wave starts in the `.SMP` body.
+    pub fn wave_offset(&self, index: usize) -> Option<u32> {
+        self.wave_offsets.get(index).copied()
     }
 
     /// Turn the wave offsets into byte spans against one `.SMP` body.

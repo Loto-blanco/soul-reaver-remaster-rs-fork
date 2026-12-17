@@ -1,0 +1,216 @@
+# Music
+
+How the original plays the music tracks in `MUSIC\<TRACK>\<TRACK>.SND/.SMP`,
+and what the engine does of it. The container itself (header, programs,
+zones, waves, ADPCM) is in [`s9-audio-snd.md`](s9-audio-snd.md). The census
+behind the numbers here is `tools/py/music_census.py`.
+
+The `EXTRA\MUSIC\*.OGG` files are recordings for the extras menu's music
+player. In the game the music is always these sequences, played live by a
+small driver over an emulated PlayStation sound chip. That is how it can
+change with what happens: the sequences read variables that the game sets.
+
+## 1. Sequences
+
+A sequence starts with `QSMa`.
+
+| Offset | Type | Field |
+|---|---|---|
+| `+0x04` | u32 | microseconds a quarter note |
+| `+0x08` | u16 | ticks a quarter note (480 in all 155) |
+| `+0x0A` | u8 | 6 |
+| `+0x0C` | u16 | tracks, up to 16 |
+| `+0x10` | u32 × tracks | where each track starts, from the start of the sequence |
+
+A track is a run of MIDI-like events: a variable-length wait in ticks, then a
+status. Channel events use running status. Their data is two bytes, except
+`0xC0` and `0xD0`, which have one. Only `0x90` (note on, velocity 0 lets go),
+`0xB0` (controller), `0xC0` (program) and `0xE0` (pitch bend) occur.
+`0xFF kind length data` is a meta event of the driver's own (§3).
+
+The `.SND` label table holds places to jump to. A label is counted from the
+start of the track that jumps, not from the sequence.
+
+Every one of the 1364 tracks ends with event `0x44`. In 1311 of them it waits
+more than 1,000,000 ticks, and the driver never plays an event that far off,
+so those tracks just loop for ever.
+
+## 2. Slots, banks and the conductor
+
+- **Banks.** Two `.SND/.SMP` pairs can be loaded at once: bank 0 holds the
+  area's track, bank 1 a transition track (`uwtr`).
+- **Slots.** Four sequences can play at once, one in each slot. Each slot has
+  16 tracks and 16 channels. Notes are tagged with slot × 16 + channel.
+- **Sequence 0 is the conductor.** The game loads it in slot 0 and plays it.
+  Its single track:
+  - sets the starting variables;
+  - gives each slot its tempo and volume, then loads sequences 1 to 3 into
+    slots 1 to 3 and plays them;
+  - loops, reading the 128 shared variables to decide which slots and
+    channels to mute or unmute.
+
+Channels start with no program (`0xFF`, silent), volume 127, pan 63 and bend
+`0x2000`. Loading a sequence keeps the slot's tempo once it has one. Playing it
+again starts its tracks over.
+
+Controllers go by their low four bits:
+- `7` sets the channel volume and `10` its pan. Notes already sounding change
+  only on channels marked live (`0x49`).
+- `11` calls back into the game. The engine does not use it.
+
+## 3. Meta events
+
+| Kind | Bytes | What it does |
+|---|---|---|
+| `00` | channel | later channel meta events change this channel |
+| `01` | slot | later slot meta events change this slot |
+| `02` | sequence | load a sequence of this slot's bank into the chosen slot |
+| `05` | tempo (3, big end first) | chosen slot's tempo |
+| `06` | sequence | chosen slot takes that sequence's tempo |
+| `07` | percent | chosen slot's tempo × 100 / percent |
+| `08` / `09` | — | play / stop the chosen slot |
+| `0E` | volume | chosen slot's volume; sounding notes follow |
+| `10` | volume | chosen channel's volume; sounding notes follow |
+| `14` / `15` | mask (2) | mute / unmute channels of the chosen slot; a mute lets go of their notes |
+| `1A` | program | chosen channel's program |
+| `1C` | keys | chosen channel's transpose (pitch only; the zone is chosen by the written key) |
+| `24` | variable | variable = whether the chosen slot plays |
+| `2E` | count | loop start; 0 loops for ever; up to 4 deep |
+| `2F` | — | loop end |
+| `31` | — | nothing (a mark next to labels) |
+| `32` | label | jump |
+| `33` | value, variable | set |
+| `34` | from, to | copy |
+| `35` / `36` | amount, variable | add / subtract |
+| `39`–`3E` | variable, value, label | jump if `==`, `!=`, `<`, `>`, `<=`, `>=` |
+| `3F` | variable, bits, label | jump if any of the bits is set |
+| `41`–`43` | — | the next meta event takes its byte 0, 1 or 2 from the variable it names |
+| `44` | — | end: the slot stops, lets go of its notes and tells the game |
+| `49` | — | chosen channel becomes live (volume changes reach sounding notes) |
+| `4C` / `4D` | mask (2) | hold / release mutes of channels; held mutes and unmutes wait until released |
+
+`2E` and `44` also stop the driver reading ahead until they are played. Events
+are read in passes. In each pass every track plays up to three events that are
+due, and passes repeat until none is due.
+
+## 4. Time
+
+The driver steps once every 1024 output samples. Its step is worked out in
+whole numbers:
+
+- a step lasts 1,024,000,000 / rate microseconds;
+- a tick lasts tempo / ticks-a-quarter microseconds, also cut to a whole number;
+- the leftover is added up in units of 1/65536 of a tick.
+
+The step is cut to a whole number of ticks. What is cut off is then added back
+against a tick 65,536 times too large, so almost none of it ever comes back.
+
+At 44100 Hz and 600,000 µs a quarter, that is 18 ticks a step instead of 18.58,
+so the music plays about 3% slower than written. The engine copies this.
+
+## 5. Notes and voices
+
+A note on a channel with a program goes through the program's zones. Every
+zone whose key range holds the written key starts a voice.
+
+**Voices.** 24 voices are kept for music, apart from the sound effects. To
+find a voice the driver takes:
+1. a free one;
+2. else the let-go voice of lowest priority, if it is not above the new zone's
+   priority;
+3. else the playing voice of lowest priority, on the same condition.
+
+Otherwise the note is dropped.
+
+**Volume.** Every part goes by squares: (v + 1)² − 1, from 0 to 16383.
+1. Start from the velocity.
+2. Pan by the channel's pan: left (pan > 64) scales down the left side,
+   right (pan < 63) the right side.
+3. Scale by the zone volume.
+4. Pan by the zone's pan. Here each side is worked from the other side.
+5. Scale, one after the other, by the channel volume, the program volume, the
+   slot volume and the master volume, each `>> 14`.
+
+When a live channel changes later, the velocity counts as v² instead.
+
+**Pitch.**
+- Look up (written key + transpose − zone root) in a table running from −60 to
+  +24 semitones. Each semitone multiplies the pitch by 2^(1/12), and the root
+  is 4096: one sample of the wave for each output sample.
+- Add the zone's fine tune: fine × 100 × (the step to the next semitone) ×
+  2²³ / 12800, then `>> 23`. That is about fine/128 of a semitone.
+- When the channel is bent and the zone has a bend range, the bend
+  (0..`0x3FFF`, middle `0x2000`) moves the key by whole semitones of
+  `0x2000 / range`, plus a share of the next step.
+
+The tables are in `src/music.rs`. `music_census.py --dll` finds them in the
+executable by their values.
+
+## 6. The chip
+
+The executable carries a sound chip emulator that runs at the output rate.
+Pitch is scaled by 44100 / rate, so 4096 means 44100 samples a second, which
+answers the rate question in `s9-audio-snd.md`. `src/spu.rs` does the same
+work at 44100.
+
+- **Blocks.** A voice reads 16-byte ADPCM blocks from the bank. The flags of
+  each block work as on the PlayStation:
+  - 4 marks the repeat point;
+  - 1 ends the block, and with 2 the voice goes back to the repeat point;
+  - 1 without 2 silences the voice.
+- **Interpolation.** Four samples go through the chip's 512 gaussian weights,
+  by the counter's bits 4–11. The emulator keeps the weights four a phase;
+  they are the PlayStation's own table.
+- **Envelope.** The ADSR envelope follows the two zone words:
+  - **attack:** linear or exponential, shift and step from bits 8–15 of the
+    first word;
+  - **decay:** exponential, shift from bits 4–7, down to (low nibble + 1) × `0x800`;
+  - **sustain:** shift, step, direction and mode from bits 6–15 of the second word;
+  - **release:** shift from bits 0–4, linear or exponential by bit 5.
+
+  A shift above 11 waits 2^(shift−11) samples between steps, and a rising
+  exponential envelope waits four times as long above `0x6000`. A falling
+  exponential envelope steps by step × level `>> 15`. The shift rounds down,
+  so the level always reaches 0. A division would stall it above 0, and the
+  voices would never free.
+- **Mixing.** sample × level `>> 15`, then × volume `>> 14` on each side.
+  Voices add up and are clamped.
+
+## 7. The game
+
+The parts below are read but not yet played by the engine.
+
+- **Which track.** Every 30 frames the game looks at the current level:
+  - The header pointer at `0xF4` names a two-letter track: 371 levels in the
+    retail archive.
+  - It adds `ma` or `sp` for the realm it started in (`ALMA`, `ALSP`, ...).
+  - If no name is given, the music fades out.
+- **Changing track.**
+  - Nothing loaded: load the track into bank 0, load sequence 0 in slot 0
+    and play it.
+  - Another track loaded: load the transition bank `uwtr` into bank 1, set
+    variable `0x7F` to 1 (the conductor then plays its way to an end event),
+    then load the new track into bank 0.
+- **Realm shift.** The game fades the music out, unloads bank 0 and loads the
+  other realm's version.
+- **Variables from the game.** A `0x5D` message sets a variable to a value.
+  Level scripts carry orders like `game.42.5D(120,2)`. Whether those are the
+  same message is not checked yet.
+- **Game modes.** Some modes set variables 0–3 and `0x77`–`0x7E` back to 0.
+- **Reverb.** The chip's reverb is set once:
+  - mode 3 ("studio medium" of the PlayStation library), depth 10000;
+  - a voice feeds it when its zone's mode is 4 (1790 of 2486 zones).
+
+  The `.SND` header's reverb mode and depth (`+0x20`, `+0x24`) are never read.
+
+## Limits
+
+- The engine plays the music only through `--music`: one track, as the game
+  starts it, written to a `.wav`; `--set` changes a variable at a given second.
+  The window does not play it yet (§7).
+- No reverb yet, so voices of zones with mode 4 sound dry.
+- The driver steps on 1024 samples at 44100 Hz. The remaster steps on 1024
+  samples at the device rate, so at 48000 Hz its steps are shorter and hold
+  17 ticks instead of 18.
+- The music has its own 24 voices and its own mix, apart from the effects.
+- Controller 11 (a call into the game) and the pause flag are not used.

@@ -266,6 +266,10 @@ mod tests {
                 &["audio", "wave", "bank.SND", "2", "--out", "out.wav"],
                 &["--audio", "bank.SND", "--wave", "2", "--out", "out.wav"],
             ),
+            (
+                &["audio", "music", "ALMA.SND", "--out", "out.wav", "--seconds", "20"],
+                &["--music", "ALMA.SND", "--out", "out.wav", "--seconds", "20"],
+            ),
             (&["audio", "voice-table", "sr1.dll"], &["--voice-table", "sr1.dll"]),
             (
                 &["audio", "voice-table", "sr1.dll", "--id", "284"],
