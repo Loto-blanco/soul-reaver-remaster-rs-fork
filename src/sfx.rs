@@ -1,5 +1,6 @@
-//! The sound effects: the banks of the archive and what the objects and the
-//! levels play from them (`docs/notes/sounds.md`). Reads, never writes.
+//! The sound effects: the banks of the archive, the loose banks next to it,
+//! and what the objects and the levels play from them (`docs/notes/sounds.md`).
+//! Reads, never writes.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -29,6 +30,8 @@ const MAX_SPOTS: usize = 1024;
 /// How a sound is played: its place in the archive, and its tone.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Tone {
+    /// The file the samples are in: 0 is the archive, then the loose banks.
+    file: u16,
     at: u64,
     bytes: u32,
     rate: u32,
@@ -61,21 +64,31 @@ pub struct Wave {
 #[derive(Debug, Default)]
 pub struct Sounds {
     path: PathBuf,
+    loose: Vec<PathBuf>,
     tones: HashMap<u16, Tone>,
     waves: HashMap<u16, Option<Arc<Wave>>>,
 }
 
 impl Sounds {
+    /// The banks of the archive, then the loose banks beside it. As in the
+    /// original, the first bank to bring a number keeps it.
     pub fn load(path: &Path) -> Result<Self, BigfileError> {
         let entries = bigfile::load_index(path)?;
         let mut sounds = Self { path: path.to_path_buf(), ..Self::default() };
         if let Ok(mut file) = File::open(path) {
             for entry in entries {
-                read_bank(&mut file, entry.offset, entry.length, &mut sounds.tones);
+                read_bank(&mut file, 0, entry.offset, entry.length, &mut sounds.tones);
             }
+        }
+        for loose in loose_banks(path.parent().unwrap_or(Path::new("."))) {
+            let Ok(mut file) = File::open(&loose) else { continue };
+            let length = file.metadata().map_or(0, |meta| meta.len());
+            sounds.loose.push(loose);
+            read_bank(&mut file, sounds.loose.len() as u16, 0, length, &mut sounds.tones);
         }
         Ok(sounds)
     }
+
 
     pub fn tone(&self, sound: u16) -> Option<Tone> {
         self.tones.get(&sound).copied()
@@ -83,9 +96,81 @@ impl Sounds {
 
     pub fn wave(&mut self, sound: u16) -> Option<Arc<Wave>> {
         let tone = self.tone(sound)?;
-        let path = &self.path;
+        let path = match tone.file {
+            0 => &self.path,
+            file => self.loose.get(usize::from(file) - 1)?,
+        };
         self.waves.entry(sound).or_insert_with(|| read_wave(path, &tone).map(Arc::new)).clone()
     }
+}
+
+/// The loose banks beside the archive: `AREA\<area>\BIN\*.PMF` and
+/// `OBJECT\<name>\*.PMF`, in name order. The original reads a bank from the
+/// disk when the archive has no entry for it.
+pub fn loose_banks(game: &Path) -> Vec<PathBuf> {
+    let pmf = |path: &Path| path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pmf"));
+    let children = |dir: &Path| -> Vec<PathBuf> {
+        let mut found: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path()).collect();
+        found.sort();
+        found
+    };
+    let named = |dir: &Path, name: &str| children(dir).into_iter().find(|path| path.file_name().is_some_and(|file| file.eq_ignore_ascii_case(name)));
+    let mut banks = Vec::new();
+    if let Some(areas) = named(game, "AREA") {
+        for area in children(&areas) {
+            if let Some(bin) = named(&area, "BIN") {
+                banks.extend(children(&bin).into_iter().filter(|path| pmf(path)));
+            }
+        }
+    }
+    if let Some(objects) = named(game, "OBJECT") {
+        for object in children(&objects).into_iter().filter(|path| path.is_dir()) {
+            banks.extend(children(&object).into_iter().filter(|path| pmf(path)));
+        }
+    }
+    banks
+}
+
+/// What a loose bank holds: each sound's number, wave, rate, loop, tone
+/// fields and samples.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BankSound {
+    pub number: u16,
+    pub wave: u16,
+    pub rate: u32,
+    pub volume: u8,
+    pub pan: u8,
+    pub samples: Vec<i16>,
+    pub turns: Option<(usize, usize)>,
+}
+
+/// Every sound of one bank's bytes, or why it is no bank.
+pub fn bank_sounds(bytes: &[u8]) -> Result<Vec<BankSound>, String> {
+    if bytes.get(..4) != Some(&WAVES[..]) {
+        return Err("not a sound bank: no FMPa mark".into());
+    }
+    let count = half(bytes, 8).ok_or("bank header cut short")?;
+    let mut at = BANK_HEADER as usize;
+    let mut sounds = Vec::with_capacity(usize::from(count));
+    for index in 0..count {
+        let entry = bytes.get(at..at + ENTRY).ok_or(format!("sound {index} cut short"))?;
+        let (number, tone) = parse_entry(entry, at as u64).ok_or(format!("sound {index} has a bad size"))?;
+        let start = tone.at as usize;
+        let data = bytes.get(start..start + tone.bytes as usize).ok_or(format!("sound {index} runs past the end"))?;
+        let samples: Vec<i16> = data.chunks_exact(2).map(|pair| i16::from_le_bytes([pair[0], pair[1]])).collect();
+        let (first, last) = (tone.turns.0 as usize, (tone.turns.1 as usize).min(samples.len()));
+        sounds.push(BankSound {
+            number,
+            wave: half(entry, 2).unwrap_or_default(),
+            rate: tone.rate,
+            volume: tone.volume,
+            pan: tone.pan,
+            turns: (first < last).then_some((first, last)),
+            samples,
+        });
+        at = start + tone.bytes as usize;
+    }
+    Ok(sounds)
 }
 
 fn read_at<const N: usize>(file: &mut File, at: u64) -> Option<[u8; N]> {
@@ -95,11 +180,12 @@ fn read_at<const N: usize>(file: &mut File, at: u64) -> Option<[u8; N]> {
 }
 
 /// Note the sounds of one bank. The first one of a number stays.
-fn read_bank(file: &mut File, start: u64, length: u64, tones: &mut HashMap<u16, Tone>) {
+fn read_bank(file: &mut File, source: u16, start: u64, length: u64, tones: &mut HashMap<u16, Tone>) {
     let Some(header) = read_at::<{ BANK_HEADER as usize }>(file, start).filter(|header| header[..4] == WAVES) else { return };
     let mut at = start + BANK_HEADER;
     for _ in 0..half(&header, 8).unwrap_or(0) {
-        let Some((sound, tone)) = read_at::<ENTRY>(file, at).and_then(|entry| parse_entry(&entry, at)) else { return };
+        let Some((sound, mut tone)) = read_at::<ENTRY>(file, at).and_then(|entry| parse_entry(&entry, at)) else { return };
+        tone.file = source;
         at = tone.at + u64::from(tone.bytes);
         if at > start + length {
             return;
@@ -112,6 +198,7 @@ fn parse_entry(entry: &[u8], at: u64) -> Option<(u16, Tone)> {
     let bytes = word(entry, 20)?.checked_sub(COUNTED).filter(|&bytes| bytes <= LONGEST)?;
     let rate = if half(entry, 2)? == SLOW_WAVE.0 { SLOW_WAVE.1 } else { word(entry, 24)? };
     let tone = Tone {
+        file: 0,
         at: at + ENTRY as u64,
         bytes,
         rate,
@@ -254,6 +341,53 @@ mod tests {
         bytes.extend([1, 1, 0, 0x20, 0, 0, 0, 0, 0, 0, 50, 0, 0, 0, 11, 0]);
         bytes.extend([3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 60, 0, 8, 1, 12, 0]);
         bytes
+    }
+
+    /// A bank of two sounds: number 7 with a loop, number 9 without.
+    fn bank_bytes() -> Vec<u8> {
+        let mut bytes = b"FMPa".to_vec();
+        bytes.extend_from_slice(&[0, 1, 0, 0]);
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&[0; 6]);
+        for (number, samples, turns) in [(7u16, [1i16, -2, 3, -4], (1u32, 3u32)), (9, [5, 6, 7, 8], (0, 0))] {
+            bytes.extend_from_slice(&number.to_le_bytes());
+            bytes.extend_from_slice(&0x40u16.to_le_bytes());
+            bytes.extend_from_slice(&[0, 0, 100, 64, 60, 0, 60, 127, 0, 0, 0, 0, 0, 0, 0, 0]);
+            bytes.extend_from_slice(&(12 + 2 * samples.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(&11_025u32.to_le_bytes());
+            bytes.extend_from_slice(&turns.0.to_le_bytes());
+            bytes.extend_from_slice(&turns.1.to_le_bytes());
+            samples.iter().for_each(|sample| bytes.extend_from_slice(&sample.to_le_bytes()));
+        }
+        bytes
+    }
+
+    #[test]
+    fn a_bank_lists_its_sounds_with_their_samples() {
+        let sounds = bank_sounds(&bank_bytes()).expect("bank");
+        assert_eq!(sounds.len(), 2);
+        assert_eq!((sounds[0].number, sounds[0].wave, sounds[0].rate, sounds[0].volume, sounds[0].pan), (7, 0x40, 11_025, 100, 64));
+        assert_eq!((sounds[0].samples.as_slice(), sounds[0].turns), (&[1, -2, 3, -4][..], Some((1, 3))));
+        assert_eq!((sounds[1].number, sounds[1].samples.as_slice(), sounds[1].turns), (9, &[5, 6, 7, 8][..], None));
+        assert!(bank_sounds(b"FNPa\0\0\0\0").is_err());
+        assert!(bank_sounds(&bank_bytes()[..60]).is_err());
+    }
+
+    #[test]
+    fn loose_banks_are_found_in_area_bin_and_object_folders() {
+        let root = std::env::temp_dir().join(format!("sr-loose-{}", std::process::id()));
+        let make = |path: &str| {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bank_bytes()).unwrap();
+        };
+        make("AREA/LAIR/BIN/LAIR10.PMF");
+        make("AREA/LAIR/BIN/LAIR10.PNF");
+        make("AREA/CITY/BIN/city4.pmf");
+        make("OBJECT/BOX/BOX.PMF");
+        let names: Vec<String> = loose_banks(&root).iter().map(|path| path.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        std::fs::remove_dir_all(&root).ok();
+        assert_eq!(names, ["city4.pmf", "LAIR10.PMF", "BOX.PMF"]);
     }
 
     #[test]

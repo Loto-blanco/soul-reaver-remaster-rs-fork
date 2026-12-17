@@ -62,6 +62,7 @@ your own install; nothing is bundled.
 | One-bone pose | `cargo run -- --mesh <FILE.SRM> --pose <BONE>:<DEG>` | Rotates exactly one decoded weighted bone slot (`0..=127`, `\|deg\| <= 360`) and shows the deformed mesh. A local cluster rotation, not a full pose. |
 | Textured meshes + mesh gallery | `cargo run -- --mesh-textured <FILE.SRM> --tex-dir <DIR>` / `cargo run -- --mesh-all <OBJECT_DIR> --tex-dir <DIR>` | Loads UVs, material indices and the three DDS textures per material; renders lit. `--mesh-all` browses a directory (`←`/`→`, Esc). |
 | `.SND`/`.SMP` audio → WAV | `cargo run -- --audio <FILE.SND> --alist` / `cargo run -- --audio <FILE.SND> --wave <N> --out <FILE.wav>` | Lists each wave's offset, bytes, frames, duration and loop span; decodes one wave as Sony 4-bit ADPCM to a canonical PCM16 mono WAV (44100 Hz chosen). The writer refuses paths inside a git work tree. |
+| Sound bank (`.PMF`) → list / WAV | `cargo run -- --pmf <AREA/LAIR/BIN/LAIR10.PMF> [--sound <N> --out <FILE.wav>]` | Lists the sounds of a bank (number, wave, rate, volume, pan, length, loop), or writes one as mono 16-bit at its own rate, outside the repository. The engine also plays the 23 loose banks under `AREA\` that the archive lacks, after the archive's own (`docs/notes/sounds.md`). |
 | Music track → WAV | `cargo run -- --music <MUSIC/ALMA/ALMA.SND> --out <FILE.wav> [--seconds <N>] [--set <VAR>=<VALUE>@<SECONDS>]` | Plays a track the way the game starts it: sequence 0, the conductor, in slot 0, which starts the others. It goes through the original's driver (tempo, loops, jumps, 128 variables, mutes) and a copy of the PlayStation sound chip (gaussian interpolation, ADSR), and writes stereo 44100 Hz. `--set 127=1@20` asks the piece to end at second 20, as the game does when the area changes. Prints notes, jumps and variable writes. Voices of zones with mode 4 go through the chip's "studio medium" reverb (`docs/notes/music.md`). |
 | `BIGFILE.DAT` index | `cargo run -- --bigfile <BIGFILE.DAT> --list` / `--show <SEL>` | Prints `index hash offset length` per entry; `--show` reads one entry in memory and shows it if it is a DDS. |
 | Archive-entry and group level access | `cargo run -- --level-geometry --bigfile <BIGFILE.DAT> --entry 115` / `cargo run -- --level-geometry --bigfile <BIGFILE.DAT> --group under` | Reads one entry slice in memory as a `.PCM` unit (entry 115 is `under1`, 1,468 V / 2,922 F), or resolves every matching entry in a group. `--level-objects`, `--level-links` and `--level-render` accept both forms. No extraction, no temp file. |
@@ -92,7 +93,7 @@ your own install; nothing is bundled.
 offset zones draw their actors (`docs/notes/play-culling.md`). Current 60-tick
 digests: `under1` `cc806bbc7fbad465`, `skinnr1` `4ad395fd0ad3d5e6`. |
 
-| Unified CLI | `cargo run -- --help` / `cargo run -- menu` / `cargo run -- texture list <BIG>` | `--help` lists the 51 capabilities in six groups (`texture` 4, `archive` 3, `mesh` 10, `audio` 4, `level` 25, `game` 5); grouped commands rewrite to the exact legacy argv; `menu` is a numbered terminal picker (`q` quits). |
+| Unified CLI | `cargo run -- --help` / `cargo run -- menu` / `cargo run -- texture list <BIG>` | `--help` lists the 52 capabilities in six groups (`texture` 4, `archive` 3, `mesh` 10, `audio` 5, `level` 25, `game` 5); grouped commands rewrite to the exact legacy argv; `menu` is a numbered terminal picker (`q` quits). |
 
 `<PATH>` accepts a `.PCM` file or a room directory. The level arms also accept
 `--bigfile <DAT> --entry <INDEX>` or `--bigfile <DAT> --group <PREFIX>`.
@@ -416,7 +417,7 @@ The summary is in [State of the game](#state-of-the-game).
   mesh tears at cluster seams. `.SRL` is a confirmed **voice-line animation
   container** (header, frame count, fps, duration and 48-byte per-frame 3x4
   cells; `docs/notes/srl-animation.md`) but has no channel-to-bone table. `.PMF`
-  remains undecoded. The consolidated verdict - what was searched, every carrier
+  is decoded: it is a sound bank (`docs/notes/sounds.md`). The consolidated verdict - what was searched, every carrier
   ruled out with its counts, and why the authored data simply does not exist - is
   in `docs/notes/animation-conclusion.md`. The decoder keeps the conservative
   named `Saturate` policy; playback chooses `Loop`/`Once` explicitly because the
@@ -468,7 +469,7 @@ The summary is in [State of the game](#state-of-the-game).
   and a full mip-chain UI are deferred.
 - **Binary startup beyond `run` stays UNKNOWN**, and the loader's post-open error
   rows remain HELD with their existing prefixes pinned by regression tests.
-- **`.PMF` is undecoded**; the SR2 side is unscoped.
+- **The SR2 side is unscoped.**
 - **Menu prompts show only the operand token** (no path hint), so a menu-style
   number typed as a path fails downstream by design.
 
@@ -488,7 +489,7 @@ realm and the deformation, with a table of which clip every character plays.
 - `tools/py/doors_in_walls.py`: whether doors, turned as their records say, fit their walls. Run it inside `tools/py` without `-I`.
 - `tools/py/terrain_groups.py`: the groups of faces that scripts hide and open, per level, and which one closes each door. Run it inside `tools/py` without `-I`.
 - `tools/py/event_attributes.py`: what the event scripts of every level read and do, or one level's scripts as text. Run it inside `tools/py` without `-I`.
-- `tools/py/sound_census.py`: the sound banks, and what objects and levels play from them. Run it inside `tools/py` without `-I`.
+- `tools/py/sound_census.py`: the sound banks, and what objects and levels play from them; `--loose` compares the loose `.PMF` banks with the archive. Run it inside `tools/py` without `-I`.
 - `tools/py/light_census.py`: the light groups of every level and of Raziel, and the groups the placed objects name. Run it inside `tools/py` without `-I`.
 - `tools/py/music_census.py`: every music sequence's events and the instrument zones, one sequence as text, a check of the chip and reverb tables against the executable, and every level's track with `--levels`.
 - `tools/py/body_spheres.py`: collision spheres of every model and the monsters' health. Run it inside `tools/py` without `-I`.

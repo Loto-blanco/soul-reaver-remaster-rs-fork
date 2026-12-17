@@ -63,6 +63,7 @@ impl Capability {
                 ))
             || (self.name == "match-unmapped" && matches!(token, "--sra-dir" | "--slots"))
             || (self.name == "music" && token == "--seconds")
+            || (self.name == "bank" && token == "--sound")
             || (self.name == "clip-metrics"
                 && matches!(token, "--sra" | "--sra-dir" | "--slots" | "--top"))
             || (self.name == "play"
@@ -112,7 +113,7 @@ impl Capability {
 pub const GROUPS: [&str; 6] = ["texture", "archive", "mesh", "audio", "level", "game"];
 
 /// Every existing mode, exactly once. This is the single source for help.
-pub const CAPABILITIES: [Capability; 51] = [
+pub const CAPABILITIES: [Capability; 52] = [
     Capability { group: "texture", name: "list", legacy: "--textures <BIG> --tlist [--map <MAP>]", summary: "List the remaster .BIG header and slot classes.", window: false },
     Capability { group: "texture", name: "show", legacy: "--textures <BIG> --tshow <SEL> [--map <MAP>]", summary: "Show one slot as its raw 256x256 image.", window: true },
     Capability { group: "texture", name: "file", legacy: "<FILE.DDS>", summary: "Show one .DDS texture file.", window: true },
@@ -132,6 +133,7 @@ pub const CAPABILITIES: [Capability; 51] = [
     Capability { group: "audio", name: "list", legacy: "--audio <SND> --alist", summary: "List the waves in a .SND bank.", window: false },
     Capability { group: "audio", name: "wave", legacy: "--audio <SND> --wave <N> --out <OUT>", summary: "Write one .SND wave to a .wav file.", window: false },
     Capability { group: "audio", name: "music", legacy: "--music <SND> --out <OUT> [--seconds <N>]", summary: "Play a music track's sequences through the original's driver and write the first seconds to a stereo .wav file; --set <VAR>=<VALUE>@<SECONDS> changes a music variable on the way.", window: false },
+    Capability { group: "audio", name: "bank", legacy: "--pmf <PMF> [--sound <N>] [--out <OUT>]", summary: "List the sounds of a .PMF sound bank (number, wave, rate, loop, length), or write one sound to a mono .wav file.", window: false },
     Capability { group: "audio", name: "voice-table", legacy: "--voice-table <SR1_DLL> [--id <N>]", summary: "Resolve the remaster voice-name table from the executable at runtime (longest pointer-to-name run) and print its entry count, or one id's OGG stem; read-only.", window: false },
     Capability { group: "level", name: "info", legacy: "--level-info <PATH>", summary: "Print the level header summary.", window: false },
     Capability { group: "level", name: "records", legacy: "--level-records <PATH>", summary: "Print the per-unit block census.", window: false },
@@ -211,7 +213,7 @@ pub fn render_help(group: Option<&str>) -> String {
 mod tests {
     use super::{catalog, is_known_group, render_help, GROUPS};
 
-    const EXPECTED: [(&str, &str); 51] = [
+    const EXPECTED: [(&str, &str); 52] = [
         ("texture", "list"),
         ("texture", "show"),
         ("texture", "file"),
@@ -232,6 +234,7 @@ mod tests {
         ("audio", "list"),
         ("audio", "wave"),
         ("audio", "music"),
+        ("audio", "bank"),
         ("audio", "voice-table"),
         ("level", "info"),
         ("level", "records"),

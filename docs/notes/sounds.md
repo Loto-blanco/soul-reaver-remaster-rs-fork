@@ -23,13 +23,34 @@ original's own code and are written here in our words.
 | `+2` | `u16` wave number |
 | `+4` | priority, parent, volume, pan, centre note, fine (signed, 1/128), note, highest note, mode, padding: 16 bytes |
 | `+20` | `u32` size; the samples are 12 bytes less |
-| `+24` | `u32` rate, always 22050. The remaster plays wave `0xD3` at 7358 |
+| `+24` | `u32` rate: 22050 in the archive, 11025 in seven loose copies. The remaster plays wave `0xD3` at 7358 |
 | `+28`, `+32` | `u32` loop start and end, in samples; both 0 for none |
 | `+36` | mono 16-bit samples; the next entry starts after them |
 
 - There are 433 numbers in 1081 copies. Only 5 and 177 differ between copies, and
   no number that the data asks for is missing. So the engine keeps one index of
   all the banks, and reads the samples when a sound is first played.
+- **Loose banks.** The game folder also has 23 banks as loose files, every
+  one in `AREA\<area>\BIN\<level>.PMF` next to its `.PNF`. None of them has
+  an entry in the archive.
+  - The original asks for a file by its `\kain2\...` path. When the archive
+    index has no entry for that path, it reads the file from the disk
+    instead. So these banks are what those levels load.
+  - 18 of the 23 levels exist only as loose files too: `lair`, `undrct`,
+    `movie`, `retreat9` and others.
+  - Their 49 sounds all use numbers the archive already has. 42 are
+    identical copies.
+  - The other 7 are older takes of the same sounds: sounds 326, 184 and 425
+    at 11025 Hz, with 425's loop halved.
+- **Which copy plays.** When a bank loads, the original registers each of its
+  sounds only if the number is not registered yet, so the first bank loaded
+  keeps a number. The engine reads the archive's banks first and the loose
+  ones after, in name order, so the 11025 Hz takes are never heard. The
+  original would play them only if their level's bank were the first to bring
+  the number. Banks that always stay loaded, like Raziel's, make that unlikely.
+- `--pmf <FILE.PMF>` lists a bank's sounds. `--sound <N> --out <FILE.wav>`
+  writes one of them. `sound_census.py --loose` compares the loose banks with
+  the archive.
 
 ## 2. Pitch, volume and side
 

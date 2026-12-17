@@ -224,6 +224,9 @@ fn dispatch(args: &[String]) -> ExitCode {
     if args.first().is_some_and(|a| a == "--music") {
         return run_music(&args[1..]);
     }
+    if args.first().is_some_and(|a| a == "--pmf") {
+        return run_pmf(&args[1..]);
+    }
     if args.first().is_some_and(|a| a == "--level-info") {
         return run_level_info(&args[1..]);
     }
@@ -2500,6 +2503,75 @@ fn run_audio(args: &[String]) -> ExitCode {
 /// `--music <SND> --out <OUT> [--seconds <N>] [--set <VAR>=<VALUE>@<SECONDS>]...`:
 /// play a track through the original's music driver, as the game starts it
 /// (sequence 0 in slot 0), and write the first seconds to a stereo `.wav`.
+/// List a `.PMF` sound bank, or write one of its sounds to a `.wav`.
+fn run_pmf(args: &[String]) -> ExitCode {
+    let usage = || {
+        eprintln!("usage: soul-reaver-remaster-rs --pmf <FILE.PMF> [--sound <N> --out <FILE.wav>]");
+        ExitCode::from(1)
+    };
+    let Some(bank_arg) = args.first() else { return usage() };
+    let (mut sound, mut out) = (None, None);
+    for pair in args[1..].chunks(2) {
+        let [flag, value] = pair else { return usage() };
+        match flag.as_str() {
+            "--sound" => match value.parse::<u16>() {
+                Ok(number) => sound = Some(number),
+                Err(_) => return usage(),
+            },
+            "--out" => out = Some(Path::new(value)),
+            _ => return usage(),
+        }
+    }
+    let sounds = std::fs::read(bank_arg).map_err(|error| format!("cannot read {bank_arg}: {error}")).and_then(|bytes| sfx::bank_sounds(&bytes));
+    let sounds = match sounds {
+        Ok(sounds) => sounds,
+        Err(error) => {
+            eprintln!("pmf: {error}");
+            return ExitCode::from(1);
+        }
+    };
+    match (sound, out) {
+        (None, None) => {
+            outln!("{bank_arg}: {} sounds", sounds.len());
+            for sound in &sounds {
+                let turns = sound.turns.map_or("none".to_string(), |(first, last)| format!("{first}..{last}"));
+                outln!(
+                    "sound {} wave {:#x} rate {} volume {} pan {} samples {} ({:.2}s) loop {turns}",
+                    sound.number,
+                    sound.wave,
+                    sound.rate,
+                    sound.volume,
+                    sound.pan,
+                    sound.samples.len(),
+                    sound.samples.len() as f64 / f64::from(sound.rate.max(1))
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        (Some(number), Some(out_path)) => {
+            let Some(sound) = sounds.iter().find(|sound| sound.number == number) else {
+                eprintln!("pmf: no sound {number} in {bank_arg}");
+                return ExitCode::from(1);
+            };
+            if let Err(error) = wav::ensure_outside_git_tree(out_path) {
+                eprintln!("pmf: {error}");
+                return ExitCode::from(1);
+            }
+            match wav::write_mono_pcm16(out_path, &sound.samples, sound.rate) {
+                Ok(()) => {
+                    outln!("wrote {}: sound {number}, {} samples @ {} Hz", out_path.display(), sound.samples.len(), sound.rate);
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("pmf: cannot write {}: {error}", out_path.display());
+                    ExitCode::from(1)
+                }
+            }
+        }
+        _ => usage(),
+    }
+}
+
 fn run_music(args: &[String]) -> ExitCode {
     let usage = || {
         eprintln!(
