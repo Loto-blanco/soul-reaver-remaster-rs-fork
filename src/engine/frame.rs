@@ -161,7 +161,7 @@ enum Stride {
 /// His bone 1 this far under the water's surface is deep water: the swim
 /// state with the ability, otherwise death in material
 /// (`docs/notes/water.md`). The game's own swim data sets it.
-const SWIM_DEPTH: i32 = 0x100;
+use crate::engine::swim::SWIM_DEPTH;
 
 /// The stick this far off his facing turns him on the spot first.
 const TURN_ON_THE_SPOT: i64 = 0x200;
@@ -610,6 +610,8 @@ pub struct FrameState {
     player_climb: Option<Climb>,
     /// Raziel at a ledge (`climb.rs`).
     player_ledge: Option<climb::Hang>,
+    /// Raziel swimming (`swim.rs`).
+    player_swim: Option<crate::engine::swim::Swim>,
     climb_plays: u64,
     let_go_of_wall: bool,
     /// His ability bits; the Lost Levels and the demo give him a fixed set.
@@ -722,6 +724,7 @@ impl FrameState {
             strides: 0,
             player_climb: None,
             player_ledge: None,
+            player_swim: None,
             climb_plays: 0,
             let_go_of_wall: false,
             player_abilities: 0,
@@ -914,6 +917,7 @@ impl FrameState {
         self.player_facing = None;
         self.player_grounded = false;
         (self.player_climb, self.player_ledge, self.let_go_of_wall) = (None, None, false);
+        self.player_swim = None;
         // The abilities are the game's; a loose unit plays with the fixed set.
         if self.world.level.source.file.is_some() {
             self.player_abilities |= climb::LOOSE_ABILITIES;
@@ -1240,7 +1244,7 @@ impl FrameState {
             // The dying state: clip 214 with 3 interpolation frames, once.
             return Some(PlayerClip::once(214, 3));
         }
-        if let Some(clip) = self.climb_clip() {
+        if let Some(clip) = self.climb_clip().or_else(|| self.swim_clip()) {
             return Some(clip);
         }
         if let (Some(ledges), Some(hang)) = (self.player_moves.ledges.as_ref(), self.player_ledge.as_ref()) {
@@ -2563,14 +2567,79 @@ impl FrameState {
     /// it), and his bone 1 is deeper than [`SWIM_DEPTH`] under the unit's
     /// water. The water is not there while the world morphs.
     fn in_deep_water(&self, plane: crate::engine::realm::Plane) -> bool {
+        self.player_abilities & climb::SWIM == 0 && self.deep_water(plane)
+    }
+
+    fn deep_water(&self, plane: crate::engine::realm::Plane) -> bool {
         let (Some(water), Some(at)) = (self.world.level.water, self.player_position()) else {
             return false;
         };
         plane == crate::engine::realm::Plane::Material
-            && self.player_abilities & climb::SWIM == 0
             && self.realm.morph_time() == crate::engine::realm::MORPH_DONE
             && !self.player_health.dying()
             && at[UP] + self.player_moves.pelvis - water < -SWIM_DEPTH
+    }
+
+    /// The swim clip playing (`swim.rs`).
+    fn swim_clip(&self) -> Option<PlayerClip> {
+        let (swims, swim) = (self.player_moves.swims.as_ref()?, self.player_swim.as_ref()?);
+        let gait = swim.stroke.gait(swims);
+        let clip = PlayerClip::looped(gait.clips[0], gait.blend);
+        Some(PlayerClip { serial: swim.play.serial(), sections: Some(gait.clips), ..clip })
+    }
+
+    /// Swimming (`docs/notes/swimming.md`): with the swim ability, in
+    /// material, deep water takes him in. Returns whether he swims this tick.
+    fn tick_swim(&mut self, player: LiveId, plane: crate::engine::realm::Plane) -> bool {
+        use crate::engine::swim::{Buttons, Out, Swim};
+        let moves = Arc::clone(&self.player_moves);
+        let (Some(swims), Some(water)) = (moves.swims.as_ref(), self.world.level.water) else {
+            self.player_swim = None;
+            return false;
+        };
+        let facing = self.player_facing.unwrap_or(1024);
+        let mut swim = match self.player_swim.take() {
+            Some(swim) if plane == crate::engine::realm::Plane::Material && !self.player_health.dying() => swim,
+            Some(_) => {
+                self.player_jump = Some(PlayerJump::Air { speed: 0, angle: facing, control: 0 });
+                return false;
+            }
+            None if self.player_abilities & climb::SWIM != 0 && self.deep_water(plane) => {
+                let Some(at) = self.player_position() else { return false };
+                let speed = match self.player_jump {
+                    Some(PlayerJump::Air { speed, .. }) => speed,
+                    _ => 0,
+                };
+                let pelvis = [at[0], at[1], at[UP] + moves.pelvis];
+                (self.player_jump, self.player_crouching, self.player_air_clip) = (None, false, None);
+                Swim::sink(swims, pelvis, facing, speed, self.player_vertical_velocity)
+            }
+            None => return false,
+        };
+        let buttons = Buttons {
+            stick: self.current_input.move_axis(),
+            jump_pressed: self.current_input.is_pressed(InputButton::Jump),
+            jump_held: self.current_input.is_held(InputButton::Jump),
+        };
+        let out = swim.tick(swims, buttons, water, &self.world.collision);
+        self.set_player_at(player, swim.root(moves.pelvis));
+        self.player_facing = Some(swim.facing);
+        let (pitch, yaw) = (swim.pitch as f32, swim.facing as f32);
+        self.player_yaw = Some(pose::rotation_from_binary_angles(pitch, 0.0, yaw));
+        self.player_yaw_binary = Some(yaw);
+        (self.player_grounded, self.player_vertical_velocity, self.player_moving, self.player_idle) = (false, 0, false, 0);
+        match out {
+            Out::Swims => self.player_swim = Some(swim),
+            Out::Falls(rise) => {
+                // The fall state with clip 35.
+                self.player_jump = Some(PlayerJump::Air { speed: 0, angle: swim.facing, control: 0 });
+                self.player_vertical_velocity = rise;
+                self.player_air_clip = Some(PlayerClip::once(35, 0));
+            }
+            // The idle state: he stands on the floor.
+            Out::Stands => self.player_yaw = Some(pose::rotation_from_binary_angles(0.0, 0.0, yaw)),
+        }
+        true
     }
 
     /// One tick of his walk toward `target`, the stick's direction
@@ -2784,6 +2853,9 @@ impl FrameState {
         }
         if self.player_ledge.is_some() {
             self.tick_ledge(player);
+            return;
+        }
+        if self.tick_swim(player, plane) {
             return;
         }
         let used = self.tick_use(player);
@@ -5194,6 +5266,27 @@ mod tests {
         let mut frame = FrameState::new(world);
         frame.set_player_moves(super::PlayerMoves { pelvis: 317, ..Default::default() });
         frame
+    }
+
+    #[test]
+    fn with_the_ability_he_swims_up_to_the_surface() {
+        use crate::engine::swim::{tests::swims, Phase, Stroke, SURFACE_DEPTH};
+        let mut frame = wading(0);
+        frame.set_player_moves(super::PlayerMoves { pelvis: 317, swims: Some(swims()), ..Default::default() });
+        frame.obey_scene(crate::engine::scenes::PlayerOrder::Ability(4));
+        let full = frame.player_health.full(Plane::Material);
+        run(&mut frame, 0, 2);
+        let swim = frame.player_swim.as_ref().expect("he swims");
+        assert_eq!((swim.phase, swim.stroke), (Phase::Under, Stroke::Float));
+        assert_eq!(clip_of(&frame), Some(63));
+        assert!(frame.player_health.value() > full - 100, "the water does not drive him out");
+        frame.queue_input(InputEvent::press(InputButton::Jump));
+        let surfaced = (2..200).find(|&index| {
+            tick(&mut frame, index);
+            frame.player_swim.as_ref().is_some_and(|swim| swim.phase == Phase::Surface)
+        });
+        assert!(surfaced.is_some(), "a held kick takes him up");
+        assert_eq!(frame.player_swim.as_ref().map(|swim| swim.pelvis()[2]), Some(-SURFACE_DEPTH));
     }
 
     #[test]
