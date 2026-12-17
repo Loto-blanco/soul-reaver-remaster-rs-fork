@@ -121,6 +121,8 @@ mod srl;
 mod sra;
 mod sfx;
 mod snd;
+mod spu;
+mod music;
 mod textures;
 mod textures_object;
 mod voice_table;
@@ -217,6 +219,9 @@ fn dispatch(args: &[String]) -> ExitCode {
     }
     if args.first().is_some_and(|a| a == "--audio") {
         return run_audio(&args[1..]);
+    }
+    if args.first().is_some_and(|a| a == "--music") {
+        return run_music(&args[1..]);
     }
     if args.first().is_some_and(|a| a == "--level-info") {
         return run_level_info(&args[1..]);
@@ -2487,6 +2492,102 @@ fn run_audio(args: &[String]) -> ExitCode {
         out_path.display(),
         pcm.len(),
         snd::PLAYBACK_RATE
+    );
+    ExitCode::SUCCESS
+}
+
+/// `--music <SND> --out <OUT> [--seconds <N>] [--set <VAR>=<VALUE>@<SECONDS>]...`:
+/// play a track through the original's music driver, as the game starts it
+/// (sequence 0 in slot 0), and write the first seconds to a stereo `.wav`.
+fn run_music(args: &[String]) -> ExitCode {
+    let usage = || {
+        eprintln!(
+            "usage: soul-reaver-remaster-rs --music <FILE.SND> --out <FILE.wav> [--seconds <N>] [--set <VAR>=<VALUE>@<SECONDS>]..."
+        );
+        ExitCode::from(1)
+    };
+    let Some(snd_arg) = args.first() else { return usage() };
+    let mut out = None;
+    let mut seconds = 30.0f64;
+    let mut sets: Vec<(usize, usize, u8)> = Vec::new();
+    for pair in args[1..].chunks(2) {
+        let [flag, value] = pair else { return usage() };
+        match flag.as_str() {
+            "--out" => out = Some(Path::new(value)),
+            "--seconds" => match value.parse::<f64>() {
+                Ok(value) if value > 0.0 && value <= 3600.0 => seconds = value,
+                _ => return usage(),
+            },
+            "--set" => {
+                let parsed = value.split_once('=').and_then(|(variable, rest)| {
+                    let (number, at) = rest.split_once('@')?;
+                    let at = at.parse::<f64>().ok().filter(|at| *at >= 0.0)?;
+                    Some(((at * f64::from(spu::RATE)) as usize, variable.parse().ok()?, number.parse().ok()?))
+                });
+                match parsed {
+                    Some(set @ (_, variable, _)) if variable < music::VARIABLES => sets.push(set),
+                    _ => return usage(),
+                }
+            }
+            _ => return usage(),
+        }
+    }
+    let Some(out_path) = out else { return usage() };
+    let snd_path = Path::new(snd_arg);
+    let read = |path: &Path| std::fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.display()));
+    let song = read(snd_path)
+        .and_then(|snd| read(&snd_path.with_extension("SMP")).map(|smp| (snd, smp)))
+        .and_then(|(snd, smp)| music::Song::parse(snd, &smp));
+    let song = match song {
+        Ok(song) => song,
+        Err(error) => {
+            eprintln!("music: {error}");
+            return ExitCode::from(1);
+        }
+    };
+    if let Err(message) = wav::ensure_outside_git_tree(out_path) {
+        eprintln!("music: {message}");
+        return ExitCode::from(1);
+    }
+    let sequences = song.sequences();
+    let mut player = music::Music::default();
+    player.load(0, std::sync::Arc::new(song));
+    if !player.start(0, 0, 0) {
+        eprintln!("music: the bank has no sequence 0");
+        return ExitCode::from(1);
+    }
+    player.play(0);
+    sets.sort_unstable();
+    let total = (seconds * f64::from(spu::RATE)) as usize;
+    let mut samples = Vec::with_capacity(total * 2);
+    let mut pending = sets.iter().peekable();
+    let mut ended = 0u8;
+    for at in 0..total {
+        while let Some(&(_, variable, value)) = pending.next_if(|(when, ..)| *when <= at) {
+            player.variables[variable] = value;
+        }
+        samples.extend_from_slice(&player.next());
+        ended |= player.take_ended();
+    }
+    if let Err(error) = wav::write_pcm16(out_path, &samples, spu::RATE, 2) {
+        eprintln!("music: cannot write {}: {error}", out_path.display());
+        return ExitCode::from(1);
+    }
+    let peak = samples.iter().map(|sample| sample.unsigned_abs()).max().unwrap_or(0);
+    let squares: f64 = samples.iter().map(|&sample| f64::from(sample) * f64::from(sample)).sum();
+    let rms = (squares / samples.len().max(1) as f64).sqrt();
+    let tally = player.tally;
+    let playing: Vec<String> = (0..music::SLOTS).filter(|&slot| player.playing(slot)).map(|slot| slot.to_string()).collect();
+    outln!(
+        "wrote {}: {} sequences, {seconds:.1}s stereo @ {} Hz, notes {}, dropped {}, jumps {}, variable writes {}, ended slots {ended:#06b}, playing slots [{}], peak {peak}, rms {rms:.0}",
+        out_path.display(),
+        sequences,
+        spu::RATE,
+        tally.notes,
+        tally.dropped,
+        tally.jumps,
+        tally.variables,
+        playing.join(" ")
     );
     ExitCode::SUCCESS
 }

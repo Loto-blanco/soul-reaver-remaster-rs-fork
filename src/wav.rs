@@ -1,4 +1,4 @@
-//! Canonical RIFF/WAVE PCM16 mono writer plus the in-repo output guard.
+//! Canonical RIFF/WAVE PCM16 writer plus the in-repo output guard.
 //!
 //! The audio slice writes at most one scratch WAV, to a path the user
 //! names. The writer refuses any path inside a git working tree so game
@@ -11,13 +11,13 @@ use std::path::Path;
 pub const WAV_HEADER_BYTES: usize = 44;
 
 const PCM_FORMAT: u16 = 1;
-const CHANNELS: u16 = 1;
 const BITS_PER_SAMPLE: u16 = 16;
 
-/// Build the canonical 44-byte header plus little-endian PCM16 samples.
-pub fn mono_pcm16(samples: &[i16], rate: u32) -> Vec<u8> {
+/// Build the canonical 44-byte header plus little-endian PCM16 samples,
+/// `channels` interleaved samples a frame.
+pub fn pcm16(samples: &[i16], rate: u32, channels: u16) -> Vec<u8> {
     let data_bytes = samples.len() * 2;
-    let block_align = CHANNELS * BITS_PER_SAMPLE / 8;
+    let block_align = channels * BITS_PER_SAMPLE / 8;
     let byte_rate = rate * u32::from(block_align);
     let mut out = Vec::with_capacity(WAV_HEADER_BYTES + data_bytes);
     out.extend_from_slice(b"RIFF");
@@ -26,7 +26,7 @@ pub fn mono_pcm16(samples: &[i16], rate: u32) -> Vec<u8> {
     out.extend_from_slice(b"fmt ");
     out.extend_from_slice(&16u32.to_le_bytes());
     out.extend_from_slice(&PCM_FORMAT.to_le_bytes());
-    out.extend_from_slice(&CHANNELS.to_le_bytes());
+    out.extend_from_slice(&channels.to_le_bytes());
     out.extend_from_slice(&rate.to_le_bytes());
     out.extend_from_slice(&byte_rate.to_le_bytes());
     out.extend_from_slice(&block_align.to_le_bytes());
@@ -41,7 +41,11 @@ pub fn mono_pcm16(samples: &[i16], rate: u32) -> Vec<u8> {
 
 /// Write one complete WAV image. A failed write removes the partial file.
 pub fn write_mono_pcm16(path: &Path, samples: &[i16], rate: u32) -> io::Result<()> {
-    let bytes = mono_pcm16(samples, rate);
+    write_pcm16(path, samples, rate, 1)
+}
+
+pub fn write_pcm16(path: &Path, samples: &[i16], rate: u32, channels: u16) -> io::Result<()> {
+    let bytes = pcm16(samples, rate, channels);
     let mut file = File::create(path)?;
     let written = file.write_all(&bytes).and_then(|()| file.flush());
     if let Err(error) = written {
@@ -82,7 +86,7 @@ mod tests {
 
     #[test]
     fn header_is_canonical_and_sizes_match() {
-        let bytes = mono_pcm16(&[0x1234, -1], 44_100);
+        let bytes = pcm16(&[0x1234, -1], 44_100, 1);
         assert_eq!(bytes.len(), WAV_HEADER_BYTES + 4);
         assert_eq!(&bytes[0..4], b"RIFF");
         assert_eq!(u32_at(&bytes, 4), 40);
@@ -128,7 +132,7 @@ mod tests {
         write_mono_pcm16(&path, &samples, 44_100).expect("wav must write");
         assert_eq!(
             std::fs::read(&path).expect("wav must read"),
-            mono_pcm16(&samples, 44_100)
+            pcm16(&samples, 44_100, 1)
         );
     }
 }
