@@ -773,16 +773,26 @@ impl FrameState {
         }
     }
 
-    /// One tick of that camera. While a scene has its own, it waits there.
-    fn tick_camera(&mut self) {
-        let (Some([distance, tilt]), Some(feet)) = (self.follows, self.player_position()) else { return };
+    /// Put that camera behind him when there is none, or when it has lost him.
+    fn meet_camera(&mut self) -> Option<Followed> {
+        let ([distance, tilt], feet) = (self.follows?, self.player_position()?);
         let who = Followed {
             feet,
             facing: self.player_facing.unwrap_or(1024),
             in_the_air: !self.player_grounded,
             slow: self.player_crouching,
         };
-        let mut camera = self.camera.take().filter(|camera| camera.near(who)).unwrap_or_else(|| FollowCamera::behind(who, distance, tilt));
+        match &mut self.camera {
+            Some(camera) => camera.keep(who),
+            None => self.camera = Some(FollowCamera::behind(who, distance, tilt)),
+        }
+        Some(who)
+    }
+
+    /// One tick of that camera. While a scene has its own, it waits there.
+    fn tick_camera(&mut self) {
+        let Some(who) = self.meet_camera() else { return };
+        let Some(mut camera) = self.camera.take() else { return };
         match self.event_runtime.as_ref().and_then(EventRuntime::scene_camera) {
             Some(view) => camera.lend(view, who),
             None => camera.tick(who, &self.world.collision),
@@ -1243,6 +1253,13 @@ impl FrameState {
         match order {
             PlayerOrder::Fade(kind, frames) => return self.fade.set(kind, frames),
             PlayerOrder::Shake(frames, percent) => return self.shake.set(frames, percent),
+            PlayerOrder::Camera(order, at_once) => {
+                self.meet_camera();
+                if let Some(camera) = &mut self.camera {
+                    camera.obey(order, at_once);
+                }
+                return;
+            }
             _ => {}
         }
         if self.player.is_none() {

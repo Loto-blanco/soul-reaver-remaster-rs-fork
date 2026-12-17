@@ -16,7 +16,7 @@ Read-only slice 4 note: clean-room value/action model only, no addresses, no gam
 - `math` (2 operands) now evaluates the original operation ids: 1 add, 2 sub, 3 mul, 4 div, 5 mod, 6 gt, 7 lt, 8 ge, 9 le, 10 eq, 11 ne, 12 bit-and; numeric operands only. `block` ends the current record (dry-run, condition fails closed, action stops); `dupeq` remains `UnsupportedStep` in the stateless dry-run (the runtime implements its increment/decrement assignment). The decoder now pops two operands (the per-opcode numbers 2,3,4,6,8,7,9,5 are operation ids, not operand counts).
 ## Action names
 `Game 0x76` -> `voice <n>`, `0x31` -> `timer <inline0>`, `0x96` -> `movie <n>`.
-`Camera 0x10` mode, `0x43` smooth, `0x44/0x45` focus1/focus2, `0x47` distance, `0x48` restore, `0x09/0x46` tilt, `0x68/0x69` roll.
+`Camera 0x10` mode, `0x43` smooth, `0x44/0x45` focus1/focus2, `0x47` distance, `0x48` restore, `0x09` yaw, `0x46` tilt, `0x68/0x69` roll.
 `Animate 0x65` host, `0x1E` index, `0x66` end_frame, `0x0F/0x28` start, `0x29` play, `0x2A` play_mode2, `0x6B` commit, `0x0E` stop.
 Fallback: `<kind> 0x<attr> [inline...] [= <value>]`; values render `desc<i>`/`player`/`game`/`list<i>` or `<target>.0x<attr>`.
 ## CLI and check

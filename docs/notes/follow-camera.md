@@ -46,6 +46,12 @@ the tilt. The same lens serves the scenes.
   the direction of the view) the picture turns up to 80 toward where he goes.
   The stick does not notice it.
 
+- **Scripts** move it, mostly after a scene: `game.42.47` is the distance (512 to
+  4096; 1600 and 1200 are the most common), `game.42.46` the degrees it looks
+  down, `game.42.09` the degrees of its yaw, `0` along world `+Y`. With
+  `game.42.43` at 0 it is there at once, otherwise it goes there little by
+  little. It stays so, also in the next levels, until a script changes it.
+
 ## 4. In the engine
 
 - `FrameState::follow_player` starts it, for the window and for headless runs.
@@ -63,5 +69,4 @@ the tilt. The same lens serves the scenes.
   the eye, and 120 units of room. The original also looks for a free view by
   turning to both sides.
 - There is no button to put it behind him, and no closer or farther presets.
-- Scripts that ask for a distance or for another mode of this camera are only
-  recorded.
+- The other modes that scripts ask for are only recorded.

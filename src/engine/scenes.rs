@@ -35,6 +35,18 @@ pub enum PlayerOrder {
     /// Shake the camera: frames, and how much of a full shake in percent.
     Shake(i32, i32),
     Voice(PathBuf),
+    /// Move the camera that follows him, at once or little by little.
+    Camera(CameraOrder, bool),
+}
+
+/// What a script changes of the camera that follows Raziel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CameraOrder {
+    Distance(i32),
+    /// Degrees: how far it looks down, and the way it looks, `0` along world
+    /// `+Y`.
+    Tilt(i32),
+    Yaw(i32),
 }
 
 /// A clip for someone. With a host it is one of that object's clips.
@@ -149,12 +161,17 @@ impl Puppet {
 pub struct Track {
     pub path: Option<Campath>,
     pub home: [i32; 3],
+    /// The number of the doorway it lies behind, and what to add to the path to
+    /// get this level's coordinates.
+    pub behind: Option<(i32, [i32; 3])>,
 }
 
 impl Track {
     fn at(&self, ticks: u64) -> [f32; 3] {
         let frame = u32::try_from(ticks / 2).unwrap_or(u32::MAX);
-        self.path.as_ref().and_then(|path| path.position_at(frame)).unwrap_or(self.home.map(|value| value as f32))
+        let on_path = self.path.as_ref().and_then(|path| path.position_at(frame));
+        let shift = self.behind.map_or([0; 3], |(_, shift)| shift);
+        on_path.map_or(self.home.map(|value| value as f32), |at| [0, 1, 2].map(|axis| at[axis] + shift[axis] as f32))
     }
 
     fn over(&self, ticks: u64) -> bool {
@@ -273,6 +290,11 @@ impl Shot {
         self.travel.is_none() && self.eye.over(self.ticks) && self.look.as_ref().is_none_or(|look| look.over(self.ticks))
     }
 
+    /// The doorway that its eye is behind, once it is there.
+    pub fn doorway(&self) -> Option<i32> {
+        self.eye.behind.filter(|_| self.travel.is_none()).map(|(door, _)| door)
+    }
+
     pub fn view(&self, roll: f32) -> SceneView {
         let [eye, target] = self.travel.as_ref().map_or_else(|| [self.eye.at(self.ticks), self.looked], Travel::now);
         SceneView { eye, target, roll }
@@ -368,7 +390,7 @@ mod tests {
 
     #[test]
     fn the_camera_follows_what_it_watches_by_an_eighth_each_tick() {
-        let still = Track { path: None, home: [8, 0, 0] };
+        let still = Track { path: None, home: [8, 0, 0], behind: None };
         let mut shot = Shot::new(still, None, [8.0, 0.0, 0.0], AT_START, 0);
         shot.tick([16.0, 0.0, 0.0]);
         assert_eq!(shot.view(3.0), SceneView { eye: [8.0, 0.0, 0.0], target: [9.0, 0.0, 0.0], roll: 3.0 });
@@ -378,7 +400,7 @@ mod tests {
 
     #[test]
     fn a_camera_goes_to_its_shot_before_the_paths_start() {
-        let far = Track { path: None, home: [4000, 0, 0] };
+        let far = Track { path: None, home: [4000, 0, 0], behind: None };
         let mut shot = Shot::new(far, None, [0.0; 3], AT_START, 40);
         shot.tick([0.0; 3]);
         shot.tick([0.0; 3]);

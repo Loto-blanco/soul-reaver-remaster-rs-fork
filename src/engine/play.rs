@@ -4323,7 +4323,7 @@ impl PlayApp {
         }
         if let Some(view) = self.frame.events().and_then(EventRuntime::scene_camera) {
             let transform = self.assets.transform();
-            self.sight = Sight::Free;
+            self.sight = self.frame.events().and_then(EventRuntime::scene_doorway).map_or(Sight::Free, Sight::Behind);
             return CameraView {
                 mvp: third_person_mvp_roll(transform.apply(self.shaken(view.eye)), transform.apply(view.target), aspect, view.roll, transform.scale),
             };
@@ -4388,8 +4388,7 @@ impl PlayApp {
                 let transform = self.assets.transform();
                 let whole = |point: [f32; 3]| point.map(|value| value.round() as i32);
                 self.sight = Sight::Follow { player: whole(target_world), eye: whole(eye_world) };
-                let runtime_tilt = self.frame.events().map_or(0, |runtime| runtime.camera_tilt());
-                let tilt = self.cutscene.as_ref().map_or(runtime_tilt as f32, |cutscene| match &cutscene.camera {
+                let tilt = self.cutscene.as_ref().map_or(0.0, |cutscene| match &cutscene.camera {
                     SceneCamera::Script(script) => script.tilt(self.cutscene_tick()),
                     SceneCamera::Shots(_) | SceneCamera::Chain(_) => 0.0,
                 });

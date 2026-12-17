@@ -472,7 +472,7 @@ The summary is in [State of the game](#state-of-the-game).
 `docs/how-it-was-deciphered.md` tells the story for the animations, the spectral
 realm and the deformation, with a table of which clip every character plays.
 `docs/tools/reverse-engineering.md` documents the tools and how the game's behaviour is worked out. The tools themselves are committed:
-- `tools/py/`: the Python research scripts (`level_params.py`, `param_census.py`, `monster_variants.py`, `pe_va_read.py`, `pe_find_refs.py`, `placed_rotation.py`, `unit_ids.py`, `loose_levels.py`, `floor_points.py`, `unit_portals.py`, `room_gaps.py`), standard library only, read-only, run with `python -I`;
+- `tools/py/`: the Python research scripts (`level_params.py`, `param_census.py`, `monster_variants.py`, `pe_va_read.py`, `pe_find_refs.py`, `placed_rotation.py`, `unit_ids.py`, `loose_levels.py`, `floor_points.py`, `unit_portals.py`, `room_gaps.py`, `foreign_objects.py`), standard library only, read-only, run with `python -I`;
 - `tools/ghidra/`: generic `DumpAll.java` and `Refs.java`.
 - `tools/py/monster_attacks.py`: the monsters' attack records. It imports another script, so run it inside `tools/py` without `-I`.
 - `tools/py/player_attacks.py`: Raziel's attack combos. It imports another script, so run it inside `tools/py` without `-I`.

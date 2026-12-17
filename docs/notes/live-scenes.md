@@ -97,6 +97,9 @@ cargo run --release -- --play --bigfile <BIGFILE.DAT> --textures <TEXTURES.BIG> 
   offsets (-128 to 127 on each axis), the next one each frame. A second order
   while it shakes keeps the longer time and the larger strength. The original
   draws the offsets when it starts; here they are always the same.
+- A shot can name a camera of the next level: 104 of them do, always one doorway
+  away (`tools/py/foreign_objects.py`). The camera stands there, and that level is
+  drawn whole. Five more, in `cathy69`, name cameras that no level has.
 - `game.42.43 = n` is how slowly the camera goes to the next shot. With 0 it cuts.
   Otherwise the eye and the look go a quarter of the way each frame, at most
   4096 / n units, and the paths of the shot start when both are within 8 on each
@@ -115,9 +118,8 @@ gives them back (`huba4`), or because the level's own scene runs at the same tim
 
 ## Limits
 
-- Not done: the angle of the camera afterwards (`09`), turning the head
-  (`53`/`54`), sounds, transparency (`5B`), and monsters that a script makes walk or
-  turn step by step (`4B`, `72`, `50`: 7 orders).
+- Not done: turning the head (`53`/`54`), sounds, transparency (`5B`), and monsters
+  that a script makes walk or turn step by step (`4B`, `72`, `50`: 7 orders).
 - When a clip that a monster plays once ends, it goes back to what it does by
   itself. That is how the idle state seems to work; it was not compared with the
   running game.
@@ -125,8 +127,6 @@ gives them back (`huba4`), or because the level's own scene runs at the same tim
   (`follow-camera.md`).
 - `chrono1 -5` ends in black on purpose: `game.91` then ends that part of the game,
   which is not done, so the picture stays black there.
-- About 84 shots name a path of a neighbouring level; their camera stays at the
-  place of the object.
 - Subtitles are only shown with `--cutscene <TOKEN>`, which keeps its own player.
 - Two scenes (`cathy55`, `nighta4`) stop an action where it counts in a variable of
   a level that is not loaded.
