@@ -127,6 +127,9 @@ gives them back (`huba4`), or because the level's own scene runs at the same tim
   (`follow-camera.md`).
 - `chrono1 -5` ends in black on purpose: `game.91` then ends that part of the game,
   which is not done, so the picture stays black there.
-- Subtitles are only shown with `--cutscene <TOKEN>`, which keeps its own player.
+- The window writes what the voices say (`engine::subtitles`): the cues of
+  `TEXT/<language>/<name>.TXT`, next to `TRACKS/<language>/<name>.OGG`, each until
+  the next one or the end of the voice. The letters and their place are ours.
+  Chinese and Japanese take the letters of the Windows fonts.
 - Two scenes (`cathy55`, `nighta4`) stop an action where it counts in a variable of
   a level that is not loaded.
