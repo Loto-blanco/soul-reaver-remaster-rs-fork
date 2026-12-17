@@ -1196,8 +1196,16 @@ impl FrameState {
         if let Some(hold) = &self.player_hold {
             let serial = hold.serial;
             return Some(match hold.path {
-                Some(blocks::PUSH_PATH) => PlayerClip { serial, ..PlayerClip::once(blocks::PUSH_CLIP, 0) },
-                Some(_) => PlayerClip { serial, ..PlayerClip::once(blocks::PULL_CLIP, 0) },
+                Some(path) => {
+                    let clip = match path {
+                        blocks::PUSH_PATH => blocks::PUSH_CLIP,
+                        blocks::PULL_PATH => blocks::PULL_CLIP,
+                        blocks::RIGHT_PATH => blocks::RIGHT_CLIP,
+                        blocks::LEFT_PATH => blocks::LEFT_CLIP,
+                        _ => blocks::EDGE_CLIP,
+                    };
+                    PlayerClip { serial, ..PlayerClip::once(clip, 0) }
+                }
                 None if hold.ticks < self.player_moves.grab_ticks => PlayerClip::once(blocks::GRAB_CLIP, blocks::GRAB_BLEND),
                 None => PlayerClip::looped(blocks::HOLD_CLIP, 3),
             });
@@ -2147,7 +2155,8 @@ impl FrameState {
     }
 
     /// One tick of the moving blocks: each goes on with its move, and Raziel
-    /// with the one he holds.
+    /// with the one he holds. Over an edge he stays, and lets go once it
+    /// lands.
     fn tick_blocks(&mut self) {
         let moved: Vec<(LiveId, [i32; 3], bool)> =
             self.blocks.iter_mut().filter_map(|(&id, block)| block.tick().map(|(at, over)| (id, at, over))).collect();
@@ -2158,6 +2167,12 @@ impl FrameState {
                 self.solids.insert(id, block.solid(at));
             }
             let Some(hold) = self.player_hold.as_mut().filter(|hold| hold.block == id) else { continue };
+            if hold.path == Some(blocks::EDGE_PATH) {
+                if over {
+                    self.player_hold = None;
+                }
+                continue;
+            }
             if over {
                 hold.path = None;
             }
@@ -2168,24 +2183,25 @@ impl FrameState {
         }
     }
 
-    /// Whether a block at `at` can move one square along `axis`: a floor of the
-    /// level or the top of another block ahead, and nothing of either in the
+    /// Where a block at `at` can go along `axis`: the highest floor ahead, of
+    /// the level or the top of another block, with nothing of either in the
     /// way. No block may move while another does.
-    fn block_way_open(&self, id: LiveId, at: [i32; 3], axis: [i32; 2]) -> bool {
-        if self.blocks.values().any(Block::moving) {
-            return false;
-        }
+    fn block_way(&self, id: LiveId, at: [i32; 3], axis: [i32; 2]) -> blocks::Way {
         let others = || self.solids.iter().filter(move |(other, _)| **other != id).map(|(_, solid)| solid);
         let collision = &self.world.collision;
-        (blocks::floor_ahead(at, axis, collision) || others().any(|solid| blocks::floor_ahead(at, axis, solid)))
-            && blocks::clear_ahead(at, axis, collision)
-            && others().all(|solid| blocks::clear_ahead(at, axis, solid))
+        let clear = blocks::clear_ahead(at, axis, collision) && others().all(|solid| blocks::clear_ahead(at, axis, solid));
+        if self.blocks.values().any(Block::moving) || !clear {
+            return blocks::Way::Shut;
+        }
+        let ground = others().chain([collision]).filter_map(|mesh| blocks::ground_ahead(at, axis, mesh)).max();
+        blocks::Way::of(at, ground)
     }
 
     /// Raziel and the blocks (`docs/notes/push-blocks.md`): the button takes
-    /// hold of one in front of him; while he holds it, forward pushes it and
-    /// back pulls it one square, and letting go of the button lets go of it.
-    /// Returns the world step while he holds one.
+    /// hold of one in front of him. While he holds it, forward pushes it, back
+    /// pulls it and the sides move it one square across; a push where the
+    /// floor ends shoves it over the edge. Letting go of the button lets go of
+    /// it. Returns the world step while he holds one.
     fn tick_hold(&mut self, player: LiveId) -> Option<[i32; 2]> {
         let at = self.player_position()?;
         if let Some(mut hold) = self.player_hold {
@@ -2196,19 +2212,27 @@ impl FrameState {
                 self.player_hold = None;
                 return Some([0; 2]);
             }
-            let [_, forward] = self.current_input.move_axis();
-            if let (false, Some(block_at)) = (busy, block_at)
-                && forward != 0
-            {
-                let (path, axis) = if forward > 0 { (blocks::PUSH_PATH, hold.toward.map(|part| -part)) } else { (blocks::PULL_PATH, hold.toward) };
-                // Pulling, he steps back a square himself.
+            let path = match self.current_input.move_axis() {
+                [_, 1] => Some(blocks::PUSH_PATH),
+                [_, -1] => Some(blocks::PULL_PATH),
+                [1, _] => Some(blocks::RIGHT_PATH),
+                [-1, _] => Some(blocks::LEFT_PATH),
+                _ => None,
+            };
+            if let (false, Some(block_at), Some(path)) = (busy, block_at, path) {
+                let axis = blocks::path_axis(path, hold.toward);
+                // Unless he pushes, he steps a square along with it himself.
                 let his_way = path == blocks::PUSH_PATH || {
-                    let behind = [block_at[0] + hold.toward[0] * blocks::SQUARE, block_at[1] + hold.toward[1] * blocks::SQUARE, block_at[2]];
-                    blocks::floor_ahead(behind, axis, &self.world.collision) && blocks::clear_ahead(behind, axis, &self.world.collision)
+                    let his = [block_at[0] + hold.toward[0] * blocks::SQUARE, block_at[1] + hold.toward[1] * blocks::SQUARE, block_at[2]];
+                    blocks::floor_ahead(his, axis, &self.world.collision) && blocks::clear_ahead(his, axis, &self.world.collision)
                 };
-                if his_way
-                    && self.block_way_open(hold.block, block_at, axis)
-                    && self.blocks.get_mut(&hold.block).is_some_and(|block| block.start(block_at, axis, path))
+                let start = match self.block_way(hold.block, block_at, axis) {
+                    blocks::Way::Plain => Some((path, block_at[2])),
+                    blocks::Way::Edge(floor) if path == blocks::PUSH_PATH => Some((blocks::EDGE_PATH, floor)),
+                    _ => None,
+                };
+                if let Some((path, floor)) = start.filter(|_| his_way)
+                    && self.blocks.get_mut(&hold.block).is_some_and(|block| block.start(block_at, axis, path, floor))
                 {
                     (hold.path, hold.serial) = (Some(path), hold.serial + 1);
                 }
@@ -4396,9 +4420,14 @@ mod tests {
     /// Raziel at the origin looking along +y, on a floor that ends at `edge`
     /// along y, with a block whose base is at `[0, y, 0]`.
     fn with_block(y: i32, edge: i32) -> (FrameState, LiveId) {
+        with_block_on(y, &[(0, -5000, 5000, -5000, edge)])
+    }
+
+    /// The same on floors of `floor_mesh` quads.
+    fn with_block_on(y: i32, quads: &[(i32, i32, i32, i32, i32)]) -> (FrameState, LiveId) {
         use crate::engine::blocks::Block;
         let mut world = world_with_floor(0, 0);
-        world.collision = floor_mesh(&[(0, -5000, 5000, -5000, edge)]);
+        world.collision = floor_mesh(quads);
         let mut frame = FrameState::new(world);
         tick(&mut frame, 0);
         let mut object = frame.live.get(frame.player.expect("player")).expect("live").clone();
@@ -4455,6 +4484,39 @@ mod tests {
         run(&mut frame, 123, 100);
         assert_eq!(block_at(&frame, id), [0, 500 - crate::engine::blocks::SQUARE, 0]);
         assert_eq!(frame.player_position().map(|at| at[1]), Some(500 - crate::engine::blocks::SQUARE - crate::engine::blocks::HOLD_AT));
+    }
+
+    #[test]
+    fn a_push_where_the_floor_ends_shoves_it_over_the_edge() {
+        let (mut frame, id) = with_block_on(500, &[(0, -5000, 5000, -5000, 1000), (-1000, -5000, 5000, 1000, 5000)]);
+        frame.queue_input(InputEvent::press(InputButton::Action));
+        tick(&mut frame, 1);
+        frame.queue_input(InputEvent::press(InputButton::Forward));
+        tick(&mut frame, 2);
+        frame.queue_input(InputEvent::release(InputButton::Forward));
+        assert_eq!(frame.player_hold().and_then(|hold| hold.path), Some(crate::engine::blocks::EDGE_PATH));
+        assert_eq!(clip_of(&frame), Some(crate::engine::blocks::EDGE_CLIP));
+        run(&mut frame, 3, 150);
+        assert_eq!(block_at(&frame, id), [0, 500 + crate::engine::blocks::SQUARE, -1000], "over and down");
+        assert_eq!(frame.player_position().map(|at| at[1]), Some(500 - crate::engine::blocks::HOLD_AT), "he stays");
+        assert!(frame.player_hold().is_none(), "and lets go once it lands");
+    }
+
+    #[test]
+    fn the_sides_move_it_across() {
+        let (mut frame, id) = with_block(500, 5000);
+        frame.queue_input(InputEvent::press(InputButton::Action));
+        tick(&mut frame, 1);
+        frame.queue_input(InputEvent::press(InputButton::Right));
+        tick(&mut frame, 2);
+        frame.queue_input(InputEvent::release(InputButton::Right));
+        assert_eq!(clip_of(&frame), Some(crate::engine::blocks::RIGHT_CLIP));
+        run(&mut frame, 3, 110);
+        assert_eq!(block_at(&frame, id), [crate::engine::blocks::SQUARE, 500, 0], "looking along +y, right is +x");
+        assert_eq!(frame.player_position().map(|at| at[0]), Some(crate::engine::blocks::SQUARE), "he goes with it");
+        frame.queue_input(InputEvent::press(InputButton::Left));
+        run(&mut frame, 113, 2);
+        assert_eq!(clip_of(&frame), Some(crate::engine::blocks::LEFT_CLIP));
     }
 
     #[test]
