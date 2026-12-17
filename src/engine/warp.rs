@@ -212,6 +212,7 @@ mod tests {
             spectral_offset: [0; 3],
             params: Vec::new(),
             spline_offset: 0,
+            light_groups: [0; 2],
         }
     }
 

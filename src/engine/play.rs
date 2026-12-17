@@ -2032,7 +2032,7 @@ pub(super) fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedC
             .map(|setup| MonsterSetup { facing: i64::from(record.rotation[2]), ..setup });
         if loaded {
             let home = record.position.map(i32::from);
-            let manner = moves.as_ref().map_or(Manner::default(), |moves| moves.2);
+            let manner = Manner { light: record.light_groups, ..moves.as_ref().map_or(Manner::default(), |moves| moves.2) };
             let mover = paths
                 .get(&slot)
                 .zip(moves)
@@ -4705,6 +4705,7 @@ impl ApplicationHandler for PlayApp {
                 let camera = self.camera_view(aspect);
                 let poses = self.actor_poses();
                 self.assets.apply_realm(self.frame.world(), self.frame.realm());
+                self.assets.set_shine(self.frame.live().iter().map(|(id, _)| (id, self.frame.shine(id))).collect());
                 self.rooms.apply_realm(&self.region);
                 let seen: Vec<_> = next_rooms::seen(self.region.places(), &camera.mvp, &self.assets.transform(), self.sight)
                     .into_iter()
@@ -5057,6 +5058,7 @@ mod tests {
             spectral_offset: [0; 3],
             params: Vec::new(),
             spline_offset: 0,
+            light_groups: [0; 2],
         }
     }
 

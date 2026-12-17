@@ -27,6 +27,11 @@ pub enum PlayerOrder {
     Walk([i32; 3]),
     Go([i32; 3]),
     Stand,
+    /// Light him with another group of the level's lights, or let the floor
+    /// under him colour him or not.
+    Light(u8),
+    SpectralLight(u8),
+    Floor(bool),
     /// Turn his head to a place, or stop following it.
     Look([i32; 3]),
     LookAway,

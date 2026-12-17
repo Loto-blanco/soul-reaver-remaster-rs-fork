@@ -22,6 +22,7 @@ game and its numbers are the same. Where something differs, the note says how.
 | Raziel against walls, steps and slopes | **works** | his real size, as one simple shape |
 | Animations | **like the original** for what each one already does | [how they were deciphered](docs/how-it-was-deciphered.md) |
 | Material and spectral realm, deformation, colours and fog | **like the original** | [how they were deciphered](docs/how-it-was-deciphered.md) |
+| Light on objects | **like the original** in its data | each object takes its group of the level's three lights in each realm, and Raziel and the monsters the colour of the floor under them; the scripts change both. The models' own normals and the time of day are not used ([notes](docs/notes/object-lighting.md)) |
 | Health, damage, dying | **like the original**, without coming back to life | [notes](docs/notes/player-health.md) |
 | Fighting with claws | **like the original** | combos standing and running, no held weapons ([notes](docs/notes/player-combat.md)) |
 | Monsters: see, hear, chase, attack, dodge, be stunned, die | **mostly** | no path around obstacles, projectiles, grabs or fleeing ([notes](docs/notes/monster-combat.md)) |
@@ -484,6 +485,7 @@ realm and the deformation, with a table of which clip every character plays.
 - `tools/py/terrain_groups.py`: the groups of faces that scripts hide and open, per level, and which one closes each door. Run it inside `tools/py` without `-I`.
 - `tools/py/event_attributes.py`: what the event scripts of every level read and do, or one level's scripts as text. Run it inside `tools/py` without `-I`.
 - `tools/py/sound_census.py`: the sound banks, and what objects and levels play from them. Run it inside `tools/py` without `-I`.
+- `tools/py/light_census.py`: the light groups of every level and of Raziel, and the groups the placed objects name. Run it inside `tools/py` without `-I`.
 - `tools/py/body_spheres.py`: collision spheres of every model and the monsters' health. Run it inside `tools/py` without `-I`.
 
 The guide covers:

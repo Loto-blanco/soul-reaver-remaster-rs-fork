@@ -73,10 +73,12 @@ pub(crate) fn merge_scene(scene: &RenderScene) -> MergedMesh {
             ]);
             let uv = mesh.uvs.get(index).copied().unwrap_or([0, 0]);
             let [r, g, b] = mesh.colors.get(index).copied().unwrap_or([255, 255, 255]);
+            // An alpha of 0 marks an object that carries the level's light.
+            let alpha = if mesh.lit { 0 } else { 255 };
             vertices.push(render::TVertex {
                 pos: point,
                 uv: [f32::from(uv[0]) / 255.0, f32::from(uv[1]) / 255.0],
-                color: u32::from_le_bytes([r, g, b, 255]),
+                color: u32::from_le_bytes([r, g, b, alpha]),
             });
         }
         for triangle in mesh.indices.chunks_exact(3) {
@@ -674,6 +676,7 @@ mod tests {
             indices: vec![0, 1, 2],
             material_indices: vec![material, material, material],
             colors: Vec::new(),
+            lit: false,
         }
     }
 
