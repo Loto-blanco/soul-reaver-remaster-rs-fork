@@ -610,6 +610,26 @@ pub struct RoomTriangles {
     /// The place in `groups` of the group each face belongs to. Faces past its
     /// end belong to none: an edited level may add them.
     pub face_groups: Vec<u16>,
+    /// The faces Raziel can climb: their texture's attribute has
+    /// [`TEXTURE_CLIMBABLE`] (`docs/notes/wall-climbing.md`).
+    pub climbable: Vec<[u32; 3]>,
+}
+
+/// Texture record `+0x0A`: the attribute word; its bit `0x200` makes the
+/// face a wall Raziel can climb.
+const TEXTURE_ATTRIBUTES: usize = 0x0A;
+pub const TEXTURE_CLIMBABLE: u16 = 0x200;
+
+/// Whether the face at `face` has a climbable texture.
+fn is_climbable(data: &[u8], record: usize, face: usize) -> bool {
+    let Some(texture) = read_u16(data, face + FACE_TEXTURE_OFFSET).filter(|&texture| texture != u16::MAX) else {
+        return false;
+    };
+    let Some(start) = read_u32(data, record + ROOM_TEXTURE_START) else {
+        return false;
+    };
+    read_u16(data, start as usize + usize::from(texture) + TEXTURE_ATTRIBUTES)
+        .is_some_and(|bits| bits & TEXTURE_CLIMBABLE != 0)
 }
 
 /// Faces that level scripts hide, show and open together
@@ -820,6 +840,9 @@ fn all_room_triangles(data: &[u8]) -> Result<(RoomTriangles, Vec<(u16, [u32; 3])
         } else {
             triangles.faces.push(face);
             triangles.face_groups.extend(owners.get(number));
+            if is_climbable(data, record, at) {
+                triangles.climbable.push(face);
+            }
         }
     }
     Ok((triangles, triggers))

@@ -34,6 +34,15 @@ pub const RUNNING: usize = 10;
 const GAITS: usize = 0x1C;
 const START_GAIT: usize = 0x00;
 const STOP_GAIT: usize = 0x10;
+/// The same table's records of the moves on a wall: up, down, to his left
+/// and to his right (`docs/notes/wall-climbing.md`).
+const CLIMB_GAITS: [usize; 4] = [0xC8, 0xD0, 0xD8, 0xE0];
+/// The clips of taking hold of a wall, holding still on it and stopping a
+/// move there, all with 3 blend frames.
+const WALL_GRAB: usize = 75;
+const WALL_HOLD: usize = 76;
+const WALL_STOP: usize = 106;
+const WALL_BLEND: u8 = 3;
 /// The clips that turn him on the spot, to his left and to his right, with
 /// their blend-in.
 pub const TURN_CLIPS: [usize; 2] = [53, 54];
@@ -112,6 +121,8 @@ pub struct PlayerMoves {
     pub flip_ticks: u64,
     /// The clips that start, end and turn his walk.
     pub gaits: Option<Gaits>,
+    /// The clips of climbing a wall.
+    pub climbs: Option<Climbs>,
     /// How high his bone 1 (the pelvis) is above his root at rest; the
     /// water depth is measured there.
     pub pelvis: i32,
@@ -122,19 +133,31 @@ pub struct PlayerMoves {
 pub struct Gait {
     pub clips: [usize; 3],
     pub blend: u8,
+    /// The record's mode is `2`: the clip loops.
+    pub looping: bool,
     pub motion: MonsterClip,
 }
 
 impl Gait {
     fn parse(record: &[u8], animation: &SraAnimation) -> Option<Self> {
         let clips = [record[0], record[1], record[2]].map(usize::from);
-        Self::of(clips, *record.get(3)?, animation)
+        Some(Self { looping: *record.get(4)? == 2, ..Self::of(clips, *record.get(3)?, animation)? })
     }
 
     fn of(clips: [usize; 3], blend: u8, animation: &SraAnimation) -> Option<Self> {
         let motion = MonsterClip::read(animation, clips[0], 0x1000, i64::from(blend), 0)?;
-        Some(Self { clips, blend, motion })
+        Some(Self { clips, blend, looping: false, motion })
     }
+}
+
+/// Taking hold of a wall, holding still, stopping, and the moves up, down,
+/// to his left and to his right.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Climbs {
+    pub grab: Gait,
+    pub hold: Gait,
+    pub stop: Gait,
+    pub moves: [Gait; 4],
 }
 
 /// The start of a walk, its end, and the turns on the spot (left, right).
@@ -143,6 +166,23 @@ pub struct Gaits {
     pub start: Gait,
     pub stop: Gait,
     pub turn: [Gait; 2],
+}
+
+fn climbs(data: &[u8], block: usize, animation: &SraAnimation) -> Option<Climbs> {
+    let table = u32_at(data, block + GAITS).filter(|&table| table != 0)?;
+    let record = |at: usize| data.get(table + at..table + at + 8);
+    let wall = |clip: usize, sections: [usize; 3], looping: bool| {
+        Some(Gait { looping, ..Gait::of(sections.map(|section| if section == 0 { 0 } else { clip }), WALL_BLEND, animation)? })
+    };
+    let moves = CLIMB_GAITS.map(|at| record(at).and_then(|record| Gait::parse(record, animation)));
+    let [Some(up), Some(down), Some(left), Some(right)] = moves else { return None };
+    Some(Climbs {
+        grab: wall(WALL_GRAB, [1; 3], false)?,
+        // The hold plays nothing on the third section.
+        hold: wall(WALL_HOLD, [1, 1, 0], true)?,
+        stop: wall(WALL_STOP, [1; 3], false)?,
+        moves: [up, down, left, right],
+    })
 }
 
 /// The height of a bone above the root in the rest pose.
@@ -218,8 +258,9 @@ impl PlayerMoves {
         let flip_ticks = flip.map_or(0, |clip| (clip.duration() / 100) as u64 * 2);
         let hand_radius = hands.map(|hand| hand.map_or(0, |hand| hand.radius));
         let gaits = gaits(data, block, animation);
+        let climbs = climbs(data, block, animation);
         let pelvis = rest_height(model, 1);
-        Some(Self { combos, clips, hand_radius, fidget_ticks, grab_ticks, flip_ticks, gaits, pelvis })
+        Some(Self { combos, clips, hand_radius, fidget_ticks, grab_ticks, flip_ticks, gaits, climbs, pelvis })
     }
 
     /// Read the player's `.SRA` from the `OBJECT` folder beside the archive.

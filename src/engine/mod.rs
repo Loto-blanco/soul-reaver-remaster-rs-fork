@@ -34,6 +34,7 @@ pub mod cast;
 pub mod event_runtime;
 /// Doors and switches, and Raziel while he uses one.
 pub mod blocks;
+pub mod climb;
 pub mod movers;
 pub mod switches;
 #[allow(dead_code)]
