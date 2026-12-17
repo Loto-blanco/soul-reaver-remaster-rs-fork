@@ -160,7 +160,7 @@ use crate::engine::movers::Mover;
 use crate::engine::picture::{Fade, Shake};
 use crate::engine::cast::{Cast, CastOrder, Manner};
 use crate::engine::gaze::Gaze;
-use crate::engine::soundscape::SoundOrder;
+use crate::engine::soundscape::{Cue, SoundOrder};
 use crate::engine::scenes::{PlayerOrder, Puppet, SceneCue, SceneView};
 use crate::engine::switches::{Switch, Use};
 use crate::engine::interaction::{
@@ -485,6 +485,7 @@ pub struct FrameState {
     scene_cues: Vec<SceneCue>,
     /// What the scripts asked of the sounds. Only a window takes them.
     sound_orders: Vec<SoundOrder>,
+    sound_cues: Vec<Cue>,
     /// A script stopped the monsters.
     frozen: bool,
     player: Option<LiveId>,
@@ -623,6 +624,7 @@ impl FrameState {
             shake: Shake::default(),
             scene_cues: Vec::new(),
             sound_orders: Vec::new(),
+            sound_cues: Vec::new(),
             frozen: false,
             player: None,
             player_vertical_velocity: 0,
@@ -879,6 +881,7 @@ impl FrameState {
         self.player_rides = None;
         std::mem::swap(&mut self.event_runtime, &mut next.event_runtime);
         std::mem::swap(&mut self.sound_orders, &mut next.sound_orders);
+        std::mem::swap(&mut self.sound_cues, &mut next.sound_cues);
         // The scripts of the unit he left cannot give him back.
         self.let_go();
         if let Some(events) = &mut self.event_runtime {
@@ -1254,6 +1257,16 @@ impl FrameState {
     /// What the scripts asked of the sounds since the last call.
     pub fn take_sound_orders(&mut self) -> Vec<SoundOrder> {
         std::mem::take(&mut self.sound_orders)
+    }
+
+    /// The sounds that things which happened make, since the last call.
+    pub fn take_sound_cues(&mut self) -> Vec<Cue> {
+        std::mem::take(&mut self.sound_cues)
+    }
+
+    fn cue(&mut self, cues: impl IntoIterator<Item = Cue>) {
+        self.sound_cues.extend(cues);
+        self.sound_cues.truncate(MAX_SOUND_ORDERS);
     }
 
     pub fn gaze(&self) -> Gaze {
@@ -1723,7 +1736,11 @@ impl FrameState {
         if let Some((id, at)) = self.touched(&hands)
             && let (Some(blow), Some(brain)) = (self.land(), self.monsters.get_mut(&id))
         {
-            self.player_hits += u64::from(brain.take_blow(at, blow));
+            let hit = brain.take_blow(at, blow);
+            self.player_hits += u64::from(hit);
+            if hit {
+                self.cue([Cue::hit(at)]);
+            }
         }
     }
 
@@ -1768,9 +1785,12 @@ impl FrameState {
 
     /// Let `hands` from another unit hit a monster of this one.
     fn strike(&mut self, hands: &[([i32; 3], i32)], blow: impl FnOnce() -> Option<Blow>) -> bool {
-        self.touched(hands).is_some_and(|(id, at)| {
-            blow().zip(self.monsters.get_mut(&id)).is_some_and(|(blow, brain)| brain.take_blow(at, blow))
-        })
+        let Some((id, at)) = self.touched(hands) else { return false };
+        let hit = blow().zip(self.monsters.get_mut(&id)).is_some_and(|(blow, brain)| brain.take_blow(at, blow));
+        if hit {
+            self.cue([Cue::hit(at)]);
+        }
+        hit
     }
 
     /// Blows of Raziel that landed.
@@ -2284,12 +2304,14 @@ impl FrameState {
         {
             self.realm.request_shift();
             self.player_health.shifted_from(plane);
+            self.cue(self.player_position().map(Cue::shift));
         }
         let plane = self.realm.player_plane();
         match self.player_health.tick(plane) {
             HealthEvent::ForcedShift => {
                 self.realm.request_shift();
                 self.player_health.shifted_from(plane);
+                self.cue(self.player_position().into_iter().flat_map(Cue::thrown));
             }
             // The dying state restarts the idle state with clip 214
             // (`player_clip`).
@@ -3165,6 +3187,7 @@ mod tests {
         frame.queue_input(InputEvent::press(InputButton::Shift));
         tick(&mut frame, 0);
         assert_eq!(frame.realm().player_plane(), Plane::Spectral);
+        assert_eq!(frame.take_sound_cues().iter().map(|cue| (cue.sound, cue.reach)).collect::<Vec<_>>(), [(0x1d9, 32767)]);
         assert_eq!(frame.realm().morph_time(), 0, "the morph starts on the next stage 3");
         assert_eq!(frame.world().collision, material);
         for index in 1..100 {
@@ -4189,8 +4212,12 @@ mod tests {
     #[test]
     fn his_hand_hurts_the_monster_it_touches() {
         let hurt = |frame: &FrameState| frame.monsters().next().map(|(_, brain)| (brain.state(), brain.health()));
-        let frame = fight(300, false, 6);
+        let mut frame = fight(300, false, 6);
         assert_eq!(frame.player_hits(), 1, "his hand is 200 ahead");
+        let cues = frame.take_sound_cues();
+        assert_eq!(cues.iter().map(|cue| (cue.sound, cue.pitch, cue.volume)).collect::<Vec<_>>(), [(0x15, 650, 80)]);
+        assert!(frame.take_sound_cues().is_empty(), "taken once");
+        assert!(fight(380, false, 14).take_sound_cues().is_empty(), "a miss is silent");
         // It has been healing 25 per tick since.
         assert!(matches!(hurt(&frame), Some((8, 0x1000..0x1100))), "{:?}", hurt(&frame));
         assert_eq!(fight(300, false, 14).player_hits(), 1, "one blow per attack");

@@ -45,6 +45,43 @@ pub enum Maker {
 /// What a script asks: whose sound, which one and what of it.
 pub type SoundOrder = (Maker, usize, Change);
 
+/// A sound that the original plays from its code, not from data: a number,
+/// pitch, volume and reach, and where.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cue {
+    pub sound: u16,
+    pub pitch: i32,
+    pub volume: i32,
+    pub reach: u16,
+    pub at: [i32; 3],
+}
+
+impl Cue {
+    const fn new(sound: u16, pitch: i32, volume: i32, reach: u16, at: [i32; 3]) -> Self {
+        Self { sound, pitch, volume, reach, at }
+    }
+
+    /// A monster takes a blow.
+    pub const fn hit(at: [i32; 3]) -> Self {
+        Self::new(0x15, 650, 80, 15500, at)
+    }
+
+    /// Raziel shifts between the realms: heard everywhere.
+    pub const fn shift(at: [i32; 3]) -> Self {
+        Self::new(0x1d9, 0, 127, 32767, at)
+    }
+
+    /// His material health ran out and throws him to the spectral realm.
+    pub const fn thrown(at: [i32; 3]) -> [Self; 4] {
+        [
+            Self::new(0x1d9, 50, 120, 3500, at),
+            Self::new(0x1d9, 25, 120, 3500, at),
+            Self::new(0x12, -220, 120, 3500, at),
+            Self::new(0x1d9, 50, 120, 3500, at),
+        ]
+    }
+}
+
 /// What an object's file says of its sounds.
 #[derive(Debug, Default)]
 struct Voice {
@@ -151,6 +188,12 @@ impl Soundscape {
         self.learn(name, frame);
         let raziel = self.voice("raziel");
         let Some(unit) = self.units.get(name) else { return };
+        for cue in frame.take_sound_cues() {
+            let at = std::array::from_fn(|axis| cue.at[axis] + shift[axis]);
+            if let Some(heard) = self.listener.hears(at, cue.reach, cue.volume, cue.pitch) {
+                self.speakers.play(cue.sound, heard);
+            }
+        }
         for (maker, number, change) in frame.take_sound_orders() {
             self.noises.ask((unit.number, maker), number, change, &mut self.speakers);
         }
