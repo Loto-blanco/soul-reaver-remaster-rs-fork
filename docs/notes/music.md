@@ -148,7 +148,9 @@ executable by their values.
 
 ## 6. The chip
 
-The executable carries a sound chip emulator that runs at the output rate.
+The game library carries a sound chip emulator of its own for the music. It
+renders the music into a buffer that the executable then streams. The
+emulator runs at the output rate.
 Pitch is scaled by 44100 / rate, so 4096 means 44100 samples a second, which
 answers the rate question in `s9-audio-snd.md`. `src/spu.rs` does the same
 work at 44100.
@@ -173,8 +175,37 @@ work at 44100.
   exponential envelope steps by step × level `>> 15`. The shift rounds down,
   so the level always reaches 0. A division would stall it above 0, and the
   voices would never free.
-- **Mixing.** sample × level `>> 15`, then × volume `>> 14` on each side.
-  Voices add up and are clamped.
+- **Mixing.** A voice's value is sample × level `>> 15`.
+  - **Volume.** The chip keeps a volume register v doubled, and on each side
+    takes value × 2v `>> 16`.
+  - **Dry mix.** All voices add up into the dry mix.
+  - **Reverb send.** Voices whose zone mode is exactly 4 also add up into the
+    reverb send.
+  - **Output.** Each side is dry × 2 × main volume `>> 13` plus reverb ×
+    reverb volume `>> 13`, clamped to ±`0x7FFF`.
+  - **Volumes the game sets.** Main volume `0x3FFF` (the options' music
+    volume; this is its default) and reverb volume 10000.
+
+  At full volume a voice is therefore about value × v `>> 13`, twice what
+  the first version of `src/spu.rs` played. Loud passages clip a little:
+  0.13% of ALMA's samples over its first minute.
+- **Reverb** (`src/reverb.rs`). The library's reverb is the PlayStation's,
+  with the "studio medium" registers of the PlayStation library (mode 3).
+  The work area runs from `0xF6F8` × 8 to the end of the chip's 512 KiB.
+  `music_census.py --dll` finds both by value. It works like this:
+  - Every other sample, a 39-tap filter halves the last 64 samples of the
+    send. Two thirds of that go into the reverb taps.
+  - The taps are the PlayStation's: same-side and cross reflections, four
+    combs, two all-pass stages. Every product is cut to 32 bits, then
+    shifted.
+  - The output is the two all-pass taps added. It is brought back to full
+    rate by a 4-tap filter on odd samples and another on even ones.
+
+  `src/reverb.rs` matches the library's routine sample for sample. The check
+  ran that routine on an emulated CPU and fed both the same impulse and
+  50,000 samples of noise, several turns of the work area. It is not
+  committed because it needs the routine's addresses. The impulse test in
+  `reverb.rs` keeps the first echo's values.
 
 ## 7. The game
 
@@ -211,11 +242,15 @@ read but not yet played.
   Level scripts carry orders like `game.42.5D(120,2)`. Whether those are the
   same message is not checked yet.
 - **Game modes.** Some modes set variables 0–3 and `0x77`–`0x7E` back to 0.
-- **Reverb.** The chip's reverb is set once:
-  - mode 3 ("studio medium" of the PlayStation library), depth 10000;
-  - a voice feeds it when its zone's mode is 4 (1790 of 2486 zones).
+- **Reverb.** The music's chip reverb is set once (§6):
+  - mode 3 ("studio medium" of the PlayStation library), volume 10000 on
+    both sides, on;
+  - every voice is taken off it, and each note puts its voice back on when
+    the zone's mode is 4 (1790 of 2486 zones).
 
   The `.SND` header's reverb mode and depth (`+0x20`, `+0x24`) are never read.
+  The executable keeps a second reverb, for the sound effects. It uses the
+  same presets, set the same way, but a simpler routine, and is not done.
 
 ## Limits
 
@@ -224,7 +259,9 @@ read but not yet played.
   modes are left out. `--music` plays one track to a `.wav`, and `--set`
   changes a variable at a given second.
 - The options' music volume is not read; the fades run on the full 127.
-- No reverb yet, so voices of zones with mode 4 sound dry.
+- The envelope (§6) follows the PlayStation's steps. The library's
+  emulator counts its level in 31 bits with a table of rates; whether the
+  two meet at every sample is not checked.
 - The driver steps on 1024 samples at 44100 Hz. The remaster steps on 1024
   samples at the device rate, so at 48000 Hz its steps are shorter and hold
   17 ticks instead of 18.

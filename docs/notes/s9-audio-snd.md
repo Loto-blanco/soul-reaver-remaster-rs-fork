@@ -186,7 +186,7 @@ is the rate.
 Answered since in [`music.md`](music.md):
 - Labels: places to jump to, counted from the start of the track that jumps (§1).
 - Reverb mode and depth in the header: never read. The game sets the chip's
-  reverb once, to mode 3 at depth 10000 (§7).
+  reverb once, to mode 3 at depth 10000 (`music.md` §6, §7).
 - Rate: pitch 4096 plays 44100 samples a second (§6).
 - Zone mode (4 feeds the reverb), bend range and the ADSR words (§5, §6).
 
