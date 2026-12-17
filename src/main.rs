@@ -1070,7 +1070,7 @@ fn validation_expectations(
         "RAZIEL" => Some((
             66,
             &[
-                ("idle", 55),
+                ("idle", 0),
                 ("walk", 2),
                 ("jump_up", 35),
                 ("fall", 36),

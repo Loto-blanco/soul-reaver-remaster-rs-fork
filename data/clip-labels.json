@@ -92,7 +92,7 @@
         "walk": 15.0
       },
       "file": "RAZIEL.SRA",
-      "idle": "55",
+      "idle": "0",
       "jump_up": "35",
       "land": "37",
       "run_median": 8.0,

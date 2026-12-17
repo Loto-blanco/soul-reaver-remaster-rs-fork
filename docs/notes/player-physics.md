@@ -138,10 +138,10 @@ In the engine:
 - The model faces `player_facing` on the ground. It is drawn a quarter turn
   further, because the models look along their own `-y` and this angle's `0` is
   world `+x`.
+- The camera is the one of `follow-camera.md`, also in headless runs.
 - The first move snaps the facing to the input, because the start facing is
   UNKNOWN (the placed record has no rotation).
 - The determinism script's golden hash moved to `0xfc7c_8e71_e00f_e5e1`.
-- `--input-script "forward:20,right:20"` on `under1` ends at `416, 934`.
 - The headless digests are unchanged.
 
 ## 5c. Gliding (CONFIRMED, entry timing INFERRED)
@@ -265,7 +265,7 @@ own release message.
 
 **Exits:**
 - **Release** (`0x20000008`): back to the previous state (idle). The engine's
-  motion map plays the idle switch (`55`, 6).
+  motion map plays the idle switch (`0`, 3).
 - **Stick** (`0x10000000`): the same pop to the previous state. Walking then
   starts from the idle state's next stick message: in the engine, from the
   next tick (INFERRED: one tick).

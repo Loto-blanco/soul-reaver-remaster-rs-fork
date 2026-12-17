@@ -184,28 +184,13 @@ The span is now the one of his own model, 212 to 515 units over the feet
 
 ## Player camera contract
 
-`CameraMode::Player` is presentation only: it reads
-`FrameState::player_position()` and `FrameState::player_yaw_binary()` and writes
-no simulation state, so it cannot move a golden.
+`CameraMode::Player` shows what `FrameState::follow_view` gives. Where that
+camera stands and how it moves is in `follow-camera.md`; it is part of the
+simulation, because his stick is read from it.
 
-- The boom follows the produced yaw. The eye sits on the horizontal circle
-  behind the player (`-forward`, where forward is the direction the committed
-  movement delta turned the body), so walking forward keeps the camera behind
-  him. Before the player first moves, the fallback yaw is `+Y` forward, which
-  places the boom on `-Y` like the previous fixed camera.
-- `PLAYER_CAMERA_DISTANCE` (900), `PLAYER_CAMERA_HEIGHT` (520) and
-  `PLAYER_LOOK_HEIGHT` (280) are world-unit constants. The model is ~509 units
-  tall and the MVP uses a 45° vertical field of view, so 900 frames ~745 units
-  of height at the look plane and 280 centres the body at mid-torso. The old
-  600/400/60 boom aimed at the ankles and cropped the torso and head.
-- `--cam-distance <N>` (100..=5000) and `--cam-height <N>` (0..=5000) override
-  the two scalars; out-of-range and non-numeric values are typed parse errors.
-- In player mode, mouse drag orbits the boom: horizontal drag adds a yaw offset,
-  vertical drag adds a pitch offset clamped to ±1.2 rad, and neither touches
-  `FrameState`. Pitch raises or lowers the eye by `distance * sin(pitch)`; the
-  horizontal radius shrinks by `cos(pitch)` so the boom stays a rigid arc.
-
-`the_player_camera_puts_the_eye_behind_the_player_relative_to_its_yaw` rotates
-the yaw by 90° and asserts the eye rotates with it; the defaults are also
-asserted to frame the 509-unit body from feet to head.
-
+- `--cam-distance <N>` (100..=5000) and `--cam-height <N>` (0..=5000, over his
+  feet) override where it stands; out-of-range and non-numeric values are typed
+  parse errors.
+- Dragging with the mouse calls `FrameState::turn_camera`.
+- The near plane of this camera and of the scenes' is 16 world units away. It
+  was a part of the level's size before, and cut walls open in big levels.

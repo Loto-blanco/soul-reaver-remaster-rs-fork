@@ -16,7 +16,6 @@ use crate::engine::input::InputButton;
 use crate::engine::realm::Plane;
 use crate::campath::Campath;
 use crate::engine::movers::{Mover, PathOrder, Round};
-use crate::engine::play::{PLAYER_CAMERA_DISTANCE, PLAYER_CAMERA_HEIGHT, player_camera_world};
 use crate::engine::cast::CastOrder;
 use crate::engine::scenes::{middle, PlayerOrder, Roll, SceneClip, SceneView, Shot, Track, Voices};
 use crate::engine::switches::Order;
@@ -428,8 +427,7 @@ impl EventRuntime {
         let word = controller_word(frame);
         let pos = frame.player_position().unwrap_or(NOWHERE);
         self.roll.tick();
-        let (eye, target) = player_camera_world(pos.map(|value| value as f32), frame.player_yaw_binary(), PLAYER_CAMERA_DISTANCE, PLAYER_CAMERA_HEIGHT, 0.0, 0.0);
-        self.behind = SceneView { eye, target, roll: 0.0 };
+        self.behind = frame.follow_view().unwrap_or(self.behind);
         for (id, placed) in &self.placed {
             if let Some(object) = frame.cast().who(placed.slot).and_then(|who| frame.live().get(who).ok()) {
                 self.here.insert(*id, object.position);

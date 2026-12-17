@@ -47,6 +47,7 @@ pub mod player_attack;
 /// How monsters notice the player: senses, turns and line of sight.
 pub mod perception;
 #[allow(dead_code)]
+pub mod follow_camera;
 pub mod frame;
 #[allow(dead_code)]
 pub mod input;

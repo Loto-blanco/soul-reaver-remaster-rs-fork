@@ -180,7 +180,7 @@ The rest of the player's cutscene setup, from the same script:
   the simulation digest is unchanged).
 - `P 0x4E` / `P 0x4F` (APPLY): enter/leave PuppetShow (`0x4000E true/false`);
   while in it the player's sections loop player clip 0 with a 3-frame blend
-  (`0x40014`, `P 0x20 = 3`), then return to the normal idle (clip 55). The port
+  (`0x40014`, `P 0x20 = 3`), then return to the normal idle (clip 0). The port
   forces RAZIEL clip 0 loop with that blend and restores the player's own
   animation at `P 0x4F`.
 - `P 0x67 = 0/1` sets/clears instance flag `0x400000`; `P 0x5B = 0` writes

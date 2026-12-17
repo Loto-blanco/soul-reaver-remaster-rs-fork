@@ -1,0 +1,324 @@
+//! The camera that follows Raziel (`docs/notes/follow-camera.md`).
+//!
+//! It is part of the simulation: his stick is read in the camera's axes, so
+//! where it looks decides where he goes. It does not hang from his back. When
+//! he runs it is dragged along, as if tied to him, and it only goes round
+//! behind him when he has stood still for a while.
+
+use crate::engine::collision::CollisionMesh;
+use crate::engine::player_physics::{TIME_MULT_PER_TICK, angle_diff, approach};
+use crate::engine::scenes::SceneView;
+
+/// From the point it looks at to the eye.
+pub const DISTANCE: i32 = 2250;
+/// How far it looks down.
+pub const TILT: i32 = 57;
+/// The point it looks at, over his feet.
+pub const FOCUS_HEIGHT: i32 = 352;
+/// How far the player can tilt it, up and down.
+const TILT_RANGE: [i32; 2] = [-400, 800];
+/// His speed is this at least when he runs and the camera looks ahead.
+const RUNNING: i32 = 23;
+/// Standing still this long, the camera goes round behind him. After the
+/// player has turned it himself, not any more.
+const PATIENCE: i64 = 10 * 30 * 0x1000;
+const HELD_PATIENCE: i64 = 60 * 60 * 30 * 0x1000;
+/// The eye stays this far from a wall, and this near at the closest.
+const WALL_GAP: i32 = 120;
+const NEAREST: i32 = 400;
+/// Farther than this from him it starts again behind him.
+const LOST: i32 = 8000;
+
+/// What it follows, once a tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Followed {
+    pub feet: [i32; 3],
+    /// His movement angle: `0` is world `+X`.
+    pub facing: i64,
+    pub in_the_air: bool,
+    /// He sneaks, swims or stands: the camera does not look ahead.
+    pub slow: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FollowCamera {
+    focus: [i32; 3],
+    /// Where it looks, as a movement angle.
+    yaw: i64,
+    wanted: i64,
+    distance: i32,
+    reach: i32,
+    tilt: i32,
+    /// Limit of the speed of the point it looks at.
+    pace: i32,
+    still: i64,
+    before: Followed,
+    /// The height he last stood at.
+    stood: i32,
+    ahead: i64,
+    ran: i64,
+}
+
+impl FollowCamera {
+    /// Right behind him.
+    pub fn behind(who: Followed, reach: i32, tilt: i32) -> Self {
+        let focus = focus_of(who);
+        Self {
+            focus,
+            yaw: who.facing & 0xfff,
+            wanted: who.facing & 0xfff,
+            distance: reach,
+            reach,
+            tilt,
+            pace: 200,
+            still: -PATIENCE,
+            before: who,
+            stood: focus[2],
+            ahead: 0,
+            ran: 0,
+        }
+    }
+
+    /// The angle that the stick is read from: pushing it up goes there.
+    pub fn yaw(&self) -> i64 {
+        self.yaw
+    }
+
+    /// Whether it can still go to him from where it is.
+    pub fn near(&self, who: Followed) -> bool {
+        let target = focus_of(who);
+        length([0, 1, 2].map(|axis| target[axis] - self.focus[axis])) < LOST
+    }
+
+    /// The player turns it himself.
+    pub fn turn(&mut self, yaw: i64, tilt: i32) {
+        self.yaw = (self.yaw + yaw) & 0xfff;
+        self.wanted = self.yaw;
+        self.tilt = (self.tilt + tilt).clamp(TILT + TILT_RANGE[0], TILT + TILT_RANGE[1]);
+        self.still = -HELD_PATIENCE;
+    }
+
+    /// The same camera in the coordinates of another unit.
+    pub fn shift(&mut self, by: [i32; 3]) {
+        for axis in 0..3 {
+            self.focus[axis] += by[axis];
+            self.before.feet[axis] += by[axis];
+        }
+        self.stood += by[2];
+    }
+
+    /// A scene has the camera. Afterwards it goes on from there.
+    pub fn lend(&mut self, view: SceneView, who: Followed) {
+        let way: [f32; 3] = [0, 1, 2].map(|axis| view.target[axis] - view.eye[axis]);
+        if way[0] != 0.0 || way[1] != 0.0 {
+            self.yaw = angle_of(way[0], way[1]);
+        }
+        self.wanted = self.yaw;
+        self.focus = view.target.map(|axis| axis as i32);
+        self.distance = way.iter().map(|part| part * part).sum::<f32>().sqrt() as i32;
+        self.before = who;
+        (self.still, self.ahead, self.ran) = (-PATIENCE, 0, 0);
+    }
+
+    pub fn tick(&mut self, who: Followed, walls: &CollisionMesh) {
+        let target = focus_of(who);
+        let was = self.before;
+        let speed = flat_length([who.feet[0] - was.feet[0], who.feet[1] - was.feet[1]]);
+        if !who.in_the_air {
+            self.stood = target[2];
+        }
+
+        let gap: [i32; 3] = [0, 1, 2].map(|axis| target[axis] - self.focus[axis]);
+        let slack = (self.distance / 100).max(20);
+        self.pace = (self.pace + ((length(gap) - self.pace + slack) >> 2)).max(1);
+
+        // He drags it along: it turns to where he is seen from the eye.
+        if speed > 0 {
+            let eye = self.eye();
+            let seen = angle_of((target[0] - eye[0]) as f32, (target[1] - eye[1]) as f32);
+            self.wanted = (self.yaw + angle_diff(self.yaw, seen) * 0xc00 / 0x1000) & 0xfff;
+        }
+        if who.feet != was.feet || who.facing != was.facing {
+            self.still = if self.still < -PATIENCE { self.still } else { -PATIENCE };
+        } else {
+            self.still += TIME_MULT_PER_TICK;
+        }
+        if self.still > 0 {
+            self.wanted = approach(self.wanted, who.facing, 0x20 * TIME_MULT_PER_TICK >> 12);
+        }
+
+        self.reach_out(walls);
+        let left = angle_diff(self.yaw, self.wanted);
+        let (near, most) = if self.still > 0 { (left >> 2, 0x20) } else { (left >> 1, 0xa0) };
+        self.yaw = (self.yaw + if near == 0 { left } else { limited(near, most) }) & 0xfff;
+
+        // Level: as fast as the gap asks, up to the pace.
+        let step = [gap[0] >> 2, gap[1] >> 2];
+        let long = flat_length(step);
+        for axis in 0..2 {
+            let part = if long > self.pace { step[axis] * self.pace / long * TIME_MULT_PER_TICK as i32 >> 12 } else { step[axis] };
+            self.focus[axis] = if step == [0, 0] { target[axis] } else { self.focus[axis] + part };
+        }
+        // It goes up slowly, and does not follow a jump down before its end.
+        let drop = gap[2] < 0;
+        let most = if drop && (!who.in_the_air || target[2] < self.stood) { gap[2].abs() * 2 } else { gap[2].abs() / 6 };
+        let step = limited(i64::from(gap[2] >> 2), i64::from(most)) as i32;
+        self.focus[2] = if step == 0 { target[2] } else { self.focus[2] + step };
+
+        self.look_ahead(who, speed);
+        self.before = who;
+    }
+
+    /// The eye goes in front of a wall at once, and back out slowly.
+    fn reach_out(&mut self, walls: &CollisionMesh) {
+        let mut free = self.reach;
+        let full = self.eye_at(self.reach);
+        let side = [-self.along()[1], self.along()[0]].map(|part| (part * WALL_GAP as f64) as i32);
+        for way in [0, -1, 1] {
+            let end = [full[0] + side[0] * way, full[1] + side[1] * way, full[2]];
+            if let Some(part) = walls.line_hit(self.focus, end) {
+                free = free.min(((f64::from(self.reach) * part) as i32 - WALL_GAP).max(NEAREST));
+            }
+        }
+        let left = i64::from(free - self.distance);
+        let step = if left < 0 { limited(left >> 1, 0x200) } else { limited(left >> 3, 0x40) };
+        self.distance = if step == 0 { free } else { self.distance + step as i32 };
+    }
+
+    /// Running across the picture, it looks a little to where he goes.
+    fn look_ahead(&mut self, who: Followed, speed: i32) {
+        let mut wanted = 0;
+        let mut most = 3;
+        if speed >= RUNNING && !who.slow {
+            self.ran += 1;
+            let across = angle_diff(self.yaw + self.ahead, who.facing);
+            if (0x191..0x640).contains(&across.abs()) {
+                let grown = if self.ran > 35 { self.ran * 3 - 70 } else { self.ran };
+                wanted = grown.min(80) * if across < 1 { -1 } else { 1 };
+                most = if (wanted - self.ahead).abs() > 80 { 12 } else { 8 };
+            }
+        } else {
+            self.ran = 0;
+        }
+        let left = wanted - self.ahead;
+        self.ahead += if left >> 2 == 0 { left } else { limited(left >> 2, most) };
+    }
+
+    fn along(&self) -> [f64; 2] {
+        let (sin, cos) = radians(self.yaw).sin_cos();
+        [cos, sin]
+    }
+
+    fn eye_at(&self, distance: i32) -> [i32; 3] {
+        let (sin, cos) = radians(i64::from(self.tilt)).sin_cos();
+        let [x, y] = self.along();
+        let flat = f64::from(distance) * cos;
+        let back = [-x * flat, -y * flat, f64::from(distance) * sin];
+        [0, 1, 2].map(|axis| self.focus[axis] + back[axis].round() as i32)
+    }
+
+    pub fn eye(&self) -> [i32; 3] {
+        self.eye_at(self.distance)
+    }
+
+    /// What it shows.
+    pub fn view(&self) -> SceneView {
+        let eye = self.eye();
+        let turned = Self { yaw: self.yaw + self.ahead, ..self.clone() };
+        let target = [0, 1, 2].map(|axis| eye[axis] + turned.focus[axis] - turned.eye()[axis]);
+        SceneView { eye: eye.map(|axis| axis as f32), target: target.map(|axis| axis as f32), roll: 0.0 }
+    }
+}
+
+fn focus_of(who: Followed) -> [i32; 3] {
+    [who.feet[0], who.feet[1], who.feet[2] + FOCUS_HEIGHT]
+}
+
+fn radians(angle: i64) -> f64 {
+    angle as f64 * std::f64::consts::TAU / 4096.0
+}
+
+fn angle_of(x: f32, y: f32) -> i64 {
+    (f64::from(y).atan2(f64::from(x)) * 4096.0 / std::f64::consts::TAU).round() as i64 & 0xfff
+}
+
+/// A step within `most` for each frame of the original's.
+fn limited(step: i64, most: i64) -> i64 {
+    if step.abs() > most { step.signum() * (most * TIME_MULT_PER_TICK >> 12) } else { step }
+}
+
+fn length(way: [i32; 3]) -> i32 {
+    way.iter().map(|&part| f64::from(part).powi(2)).sum::<f64>().sqrt() as i32
+}
+
+fn flat_length(way: [i32; 2]) -> i32 {
+    length([way[0], way[1], 0])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const START: Followed = Followed { feet: [0; 3], facing: 1024, in_the_air: false, slow: false };
+
+    fn open() -> CollisionMesh {
+        CollisionMesh::from_room_triangles(&[], &[])
+    }
+
+    #[test]
+    fn it_starts_behind_him_and_a_little_above() {
+        let camera = FollowCamera::behind(START, DISTANCE, TILT);
+        let eye = camera.eye();
+        assert_eq!(eye[0], 0);
+        assert!((-2250..-2230).contains(&eye[1]), "{eye:?}");
+        assert!((500..600).contains(&eye[2]), "{eye:?}");
+    }
+
+    #[test]
+    fn running_across_drags_it_and_does_not_make_it_spin() {
+        let mut camera = FollowCamera::behind(START, DISTANCE, TILT);
+        let walls = open();
+        let mut who = START;
+        // The stick to the right, as the camera sees it, for two seconds.
+        for _ in 0..120 {
+            who.facing = (camera.yaw() - 1024) & 0xfff;
+            let (sin, cos) = radians(who.facing).sin_cos();
+            who.feet[0] += (30.0 * cos).round() as i32;
+            who.feet[1] += (30.0 * sin).round() as i32;
+            camera.tick(who, &walls);
+        }
+        let turned = angle_diff(1024, camera.yaw());
+        assert!((-1700..-600).contains(&turned), "it turns slowly: {turned}");
+    }
+
+    #[test]
+    fn standing_still_it_waits_before_it_goes_behind_him() {
+        let mut camera = FollowCamera::behind(START, DISTANCE, TILT);
+        let walls = open();
+        let turned = Followed { facing: 0, ..START };
+        for _ in 0..590 {
+            camera.tick(turned, &walls);
+        }
+        assert_eq!(camera.yaw(), 1024);
+        for _ in 0..300 {
+            camera.tick(turned, &walls);
+        }
+        assert_eq!(camera.yaw(), 0);
+        camera.turn(700, 0);
+        for _ in 0..2000 {
+            camera.tick(turned, &walls);
+        }
+        assert_eq!(camera.yaw(), 700, "the player wants it there");
+    }
+
+    #[test]
+    fn a_wall_behind_him_brings_the_eye_in_front_of_it() {
+        let wall = [[-3000, -1000, -500], [3000, -1000, -500], [3000, -1000, 3000], [-3000, -1000, 3000]];
+        let walls = CollisionMesh::from_room_triangles(&wall, &[[0, 1, 2], [0, 2, 3]]);
+        let mut camera = FollowCamera::behind(START, DISTANCE, TILT);
+        for _ in 0..30 {
+            camera.tick(START, &walls);
+        }
+        assert!((-1000..-700).contains(&camera.eye()[1]), "{:?}", camera.eye());
+    }
+}

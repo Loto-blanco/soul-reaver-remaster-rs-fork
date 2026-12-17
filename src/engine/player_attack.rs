@@ -149,6 +149,7 @@ pub(crate) mod tests {
             combos,
             clips: clips.map(|(index, travel)| (index, clip(travel))).into(),
             hand_radius: [47; 2],
+            fidget_ticks: 0,
         }
     }
 
