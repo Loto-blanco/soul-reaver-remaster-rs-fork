@@ -27,6 +27,7 @@ use crate::cli_out::outln;
 use crate::campath::{Campath, CampathError};
 use crate::engine::cast::Manner;
 use crate::engine::doorway::Doorway;
+use crate::engine::follow_camera;
 use crate::engine::next_rooms::{self, NextRooms, Sight};
 use crate::engine::region::Region;
 use crate::engine::actor::ActorProfile;
@@ -57,7 +58,6 @@ use crate::engine::spawn::{Admission, EngineNameTable};
 use crate::engine::world::{World, WorldError};
 use crate::engine::warp::{self, ScheduledWarp, WarpAt, WarpOutcome, WarpReason};
 use crate::object_texture::PageBank;
-use crate::pose;
 use crate::render::{self, FlyCamera, OrbitCamera};
 use crate::sra::{
     ANIMATION_FPS, ClipError, ClipMap, ClipSelection, ClipSelector, MotionState, PlaybackLoop,
@@ -1295,6 +1295,8 @@ pub fn run(options: &PlayOptions) -> Result<(), RunError> {
         SceneAssets::load(&options.bigfile, &world.level, textures).map_err(RunError::scene)?;
     let mut frame = FrameState::new(world);
     frame.set_npc_motion(options.npc_motion);
+    let (distance, tilt) = boom(options);
+    frame.follow_player(distance, tilt);
     frame.set_interactions_enabled(options.interactions);
     if options.interactions {
         // Build every closed-door collision mesh once from the shared resolver;
@@ -2933,10 +2935,6 @@ fn open_window(
         keys: CameraKeys::default(),
         mouse_last: None,
         drag: None,
-        cam_distance: options.cam_distance.unwrap_or(PLAYER_CAMERA_DISTANCE),
-        cam_height: options.cam_height.unwrap_or(PLAYER_CAMERA_HEIGHT),
-        player_orbit_yaw: 0.0,
-        player_orbit_pitch: 0.0,
         cutscene_restored: false,
         last_frame: Instant::now(),
         last_dt: 0.0,
@@ -3071,39 +3069,24 @@ fn player_movement_yaw(facing: i16) -> f32 {
     (f32::from(facing) - 1024.0).rem_euclid(4096.0)
 }
 
-/// Third-person boom distance behind the player, in world units.
-///
-/// The player model measures ~509 world units from feet to head. The view
-/// matrix uses a 45° vertical field of view (`1 / tan(PI/8)`), so a boom of 900
-/// frames roughly 745 units of height at the look plane: the whole body fits
-/// with headroom. The previous 600-unit boom framed under 500 units and, with
-/// the old 60-unit look height, aimed at the ankles, which is why the window
-/// showed only legs and hands.
-pub const PLAYER_CAMERA_DISTANCE: f32 = 900.0;
+/// Mouse sensitivity of the player camera, in angle units per pixel.
+const PLAYER_ORBIT_SENSITIVITY: f64 = 3.9;
 
-/// Third-person eye height above the player's feet, in world units.
-///
-/// A little above the 509-unit head, so the view is a gentle downward angle
-/// that sees the whole body instead of a top-down or ground-level shot.
-pub const PLAYER_CAMERA_HEIGHT: f32 = 520.0;
+/// Distance and tilt of the player camera: the original's, unless
+/// `--cam-distance` and `--cam-height` ask for another place.
+fn boom(options: &PlayOptions) -> (i32, i32) {
+    let distance = options.cam_distance.unwrap_or(follow_camera::DISTANCE as f32);
+    let tilt = options.cam_height.map_or(follow_camera::TILT, |height| {
+        let up = (height - follow_camera::FOCUS_HEIGHT as f32) / distance;
+        (up.clamp(-0.9, 0.9).asin() * 4096.0 / std::f32::consts::TAU).round() as i32
+    });
+    (distance as i32, tilt)
+}
 
-/// Height of the look target above the player's feet, in world units.
-///
-/// Mid-torso (~55% of the 509-unit body), so the frame centre is the body and
-/// the character is not cropped at the waist.
-pub const PLAYER_LOOK_HEIGHT: f32 = 280.0;
-
-/// Fallback binary yaw used before the player has moved.
-///
-/// Direct forward input moves the player along world `+Y`, so the initial boom
-/// sits behind on world `-Y`, exactly where the previous fixed boom was.
-pub const PLAYER_FALLBACK_YAW_BINARY: f32 = pose::BINARY_ANGLE_UNITS_PER_TURN / 4.0;
-
-/// Mouse orbit sensitivity for the player boom, in radians per pixel.
-pub const PLAYER_ORBIT_SENSITIVITY: f32 = 0.006;
-
-/// Pitch clamp for the player boom, in radians.
-pub const PLAYER_ORBIT_PITCH_LIMIT: f32 = 1.2;
+/// What these cameras show, from and to, in world units: near enough to stand
+/// beside a wall without looking through it.
+const VIEW_NEAR: f32 = 16.0;
+const VIEW_FAR: f32 = 100_000.0;
 
 /// Build the third-person view matrix for the Z-up world.
 ///
@@ -3112,14 +3095,14 @@ pub const PLAYER_ORBIT_PITCH_LIMIT: f32 = 1.2;
 /// product, so the basis stays orthonormal even when the eye is directly above
 /// the target. This is presentation only: it never reads or writes simulation
 /// state, so determinism is unaffected.
-fn third_person_mvp(eye: [f32; 3], target: [f32; 3], aspect: f32) -> [[f32; 4]; 4] {
-    third_person_mvp_roll(eye, target, aspect, 0.0)
+fn third_person_mvp(eye: [f32; 3], target: [f32; 3], aspect: f32, scale: f32) -> [[f32; 4]; 4] {
+    third_person_mvp_roll(eye, target, aspect, 0.0, scale)
 }
 
 /// The same view builder banked by `roll_degrees` around the view direction
 /// (the script camera's roll actions, attrs 0x68/0x69).
-fn third_person_mvp_roll(eye: [f32; 3], target: [f32; 3], aspect: f32, roll_degrees: f32) -> [[f32; 4]; 4] {
-    third_person_mvp_tilt_roll(eye, target, aspect, 0.0, roll_degrees)
+fn third_person_mvp_roll(eye: [f32; 3], target: [f32; 3], aspect: f32, roll_degrees: f32, scale: f32) -> [[f32; 4]; 4] {
+    third_person_mvp_tilt_roll(eye, target, aspect, 0.0, roll_degrees, scale)
 }
 
 /// The same view builder pitched by `tilt_degrees` (the follow camera's tilt
@@ -3131,6 +3114,7 @@ fn third_person_mvp_tilt_roll(
     aspect: f32,
     tilt_degrees: f32,
     roll_degrees: f32,
+    scale: f32,
 ) -> [[f32; 4]; 4] {
     let dir = [
         target[0] - eye[0],
@@ -3173,44 +3157,7 @@ fn third_person_mvp_tilt_roll(
             [0, 1, 2].map(|axis| up[axis] * cos - right[axis] * sin),
         )
     };
-    render::view_proj(eye, (right, up), forward, 0.02, 100.0, aspect)
-}
-
-/// World-space eye and look target for the third-person player camera.
-///
-/// The boom follows the player's produced yaw, so walking forward keeps the
-/// camera behind him. `yaw_binary` is the binary angle (`4096` units per turn)
-/// from [`FrameState::player_yaw_binary`]; `None` means the player has not
-/// moved yet and the fallback `+Y` forward is used.
-///
-/// `distance`, `height`, `yaw_offset` and `pitch` are presentation inputs: the
-/// two scalars come from `--cam-distance`/`--cam-height` (or the defaults) and
-/// the two offsets from the mouse orbit. The eye sits on the horizontal circle
-/// behind the player (`-forward`), `height` above the feet, and is raised or
-/// lowered by `distance * sin(pitch)`. The target is `PLAYER_LOOK_HEIGHT` above
-/// the feet. This never reads or writes simulation state.
-pub(crate) fn player_camera_world(
-    player: [f32; 3],
-    yaw_binary: Option<f32>,
-    distance: f32,
-    height: f32,
-    yaw_offset: f32,
-    pitch: f32,
-) -> ([f32; 3], [f32; 3]) {
-    let base_yaw = yaw_binary
-        .map(pose::binary_angle_to_radians)
-        .unwrap_or_else(|| pose::binary_angle_to_radians(PLAYER_FALLBACK_YAW_BINARY));
-    let yaw = base_yaw + yaw_offset;
-    let (sin_yaw, cos_yaw) = yaw.sin_cos();
-    let (sin_pitch, cos_pitch) = pitch.sin_cos();
-    let horizontal = distance * cos_pitch;
-    let target = [player[0], player[1], player[2] + PLAYER_LOOK_HEIGHT];
-    let eye = [
-        player[0] - cos_yaw * horizontal,
-        player[1] - sin_yaw * horizontal,
-        player[2] + height + distance * sin_pitch,
-    ];
-    (eye, target)
+    render::view_proj(eye, (right, up), forward, VIEW_NEAR * scale, VIEW_FAR * scale, aspect)
 }
 
 /// The five label fields the inspector can assign.
@@ -3691,14 +3638,6 @@ struct PlayApp {
     keys: CameraKeys,
     mouse_last: Option<PhysicalPosition<f64>>,
     drag: Option<MouseButton>,
-    /// Player-boom distance in world units (`--cam-distance` or the default).
-    cam_distance: f32,
-    /// Player-boom eye height in world units (`--cam-height` or the default).
-    cam_height: f32,
-    /// Mouse yaw offset around the player boom, in radians. Presentation only.
-    player_orbit_yaw: f32,
-    /// Mouse pitch offset around the player boom, in radians. Presentation only.
-    player_orbit_pitch: f32,
     cutscene_restored: bool,
     last_frame: Instant,
     last_dt: f32,
@@ -4377,6 +4316,7 @@ impl PlayApp {
                         transform.apply(target_world),
                         aspect,
                         roll,
+                        transform.scale,
                     ),
                 };
             }
@@ -4385,7 +4325,7 @@ impl PlayApp {
             let transform = self.assets.transform();
             self.sight = Sight::Free;
             return CameraView {
-                mvp: third_person_mvp_roll(transform.apply(self.shaken(view.eye)), transform.apply(view.target), aspect, view.roll),
+                mvp: third_person_mvp_roll(transform.apply(self.shaken(view.eye)), transform.apply(view.target), aspect, view.roll, transform.scale),
             };
         }
         if let Some(cinematic) = &self.cinematic {
@@ -4401,6 +4341,7 @@ impl PlayApp {
                     transform.apply(eye_world),
                     transform.apply(target_world),
                     aspect,
+                    transform.scale,
                 ),
             };
         }
@@ -4413,7 +4354,7 @@ impl PlayApp {
             let transform = self.assets.transform();
             self.sight = Sight::Free;
             return CameraView {
-                mvp: third_person_mvp(transform.apply(eye_world), transform.apply(target_world), aspect),
+                mvp: third_person_mvp(transform.apply(eye_world), transform.apply(target_world), aspect, transform.scale),
             };
         }
         let mode = if self.cutscene.is_some() || self.runtime_follow_camera() {
@@ -4439,28 +4380,10 @@ impl PlayApp {
                 }
             }
             CameraMode::Player => {
-                // Third-person follow: the boom sits behind the player along
-                // its produced yaw and above it on world +Z, and tracks both
-                // every frame. The horizontal boom lies in the X/Y plane; the
-                // mouse offsets orbit it without touching simulation state.
-                let player = self.frame.player_position().map_or(
-                    [0.0; 3],
-                    |position| {
-                        [
-                            position[0] as f32,
-                            position[1] as f32,
-                            position[2] as f32,
-                        ]
-                    },
-                );
-                let (eye_world, target_world) = player_camera_world(
-                    player,
-                    self.frame.player_yaw_binary(),
-                    self.cam_distance,
-                    self.cam_height,
-                    self.player_orbit_yaw,
-                    self.player_orbit_pitch,
-                );
+                // Where it stands is part of the simulation; only the mouse
+                // turns it from here.
+                let view = self.frame.follow_view().unwrap_or_default();
+                let (eye_world, target_world) = (view.eye, view.target);
                 let eye_world = self.shaken(eye_world);
                 let transform = self.assets.transform();
                 let whole = |point: [f32; 3]| point.map(|value| value.round() as i32);
@@ -4477,6 +4400,7 @@ impl PlayApp {
                         aspect,
                         tilt,
                         0.0,
+                        transform.scale,
                     ),
                 }
             }
@@ -4636,16 +4560,8 @@ impl PlayApp {
                         },
                         CameraMode::Player => {
                             if self.drag.is_some() && !self.script_camera_active() && !self.frame.player_held() {
-                                // Yaw offset and pitch are presentation-only:
-                                // they change the boom, never the player. They
-                                // are ignored while a script camera is active.
-                                self.player_orbit_yaw -= dx * PLAYER_ORBIT_SENSITIVITY;
-                                self.player_orbit_pitch = (self.player_orbit_pitch
-                                    + dy * PLAYER_ORBIT_SENSITIVITY)
-                                    .clamp(
-                                        -PLAYER_ORBIT_PITCH_LIMIT,
-                                        PLAYER_ORBIT_PITCH_LIMIT,
-                                    );
+                                let turned = |pixels: f32| (f64::from(pixels) * PLAYER_ORBIT_SENSITIVITY).round();
+                                self.frame.turn_camera(turned(-dx) as i64, turned(dy) as i32);
                             }
                         }
                     }
@@ -4841,10 +4757,10 @@ impl ApplicationHandler for PlayApp {
 mod tests {
     use super::{
         CameraMode, CinematicCamera, ClipAssignment, ClipInspector, CullReport, InputScript,
-        PLAYER_CAMERA_DISTANCE, PLAYER_CAMERA_HEIGHT, PLAYER_FALLBACK_YAW_BINARY,
-        PLAYER_LOOK_HEIGHT, PlayError, PlayOptions, RunError, apply_script_tick, authored_frame,
+        
+        PlayError, PlayOptions, RunError, apply_script_tick, authored_frame,
         campath_placement, clip_assign_lines, cull_report, format_utc, load_cinematic,
-        player_camera_world, resolve_clip_assignments, run_script_ticks, third_person_mvp,
+        resolve_clip_assignments, run_script_ticks, third_person_mvp,
         write_clip_assign,
     };
     use crate::campath::Campath;
@@ -5350,7 +5266,7 @@ mod tests {
         assert_eq!(
             defaults.clip_selection(10).expect("in range").map,
             ClipMap {
-                idle: 9,
+                idle: 0,
                 walk: 2,
                 jump_up: 9,
                 fall: 9,
@@ -5361,7 +5277,7 @@ mod tests {
         assert_eq!(
             defaults.clip_selection(230).expect("in range").map,
             ClipMap {
-                idle: 55,
+                idle: 0,
                 walk: 2,
                 jump_up: 35,
                 fall: 36,
@@ -5398,7 +5314,7 @@ mod tests {
         assert_eq!(
             defaults,
             ClipMap {
-                idle: 55,
+                idle: 0,
                 walk: 2,
                 jump_up: 35,
                 fall: 36,
@@ -5431,7 +5347,7 @@ mod tests {
         assert_eq!(
             walk,
             ClipMap {
-                idle: 55,
+                idle: 0,
                 walk: 8,
                 jump_up: 35,
                 fall: 36,
@@ -5447,7 +5363,7 @@ mod tests {
         assert_eq!(
             jump,
             ClipMap {
-                idle: 55,
+                idle: 0,
                 walk: 2,
                 jump_up: 30,
                 fall: 30,
@@ -5893,61 +5809,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_player_camera_puts_the_eye_behind_the_player_relative_to_its_yaw() {
-        let player = [123.0, -450.0, 700.0];
-        let (fallback, target) = player_camera_world(
-            player,
-            None,
-            PLAYER_CAMERA_DISTANCE,
-            PLAYER_CAMERA_HEIGHT,
-            0.0,
-            0.0,
-        );
-        assert!(
-            (fallback[0] - player[0]).abs() < 1e-3,
-            "the fallback boom keeps world X"
-        );
-        assert!(
-            (fallback[1] - (player[1] - PLAYER_CAMERA_DISTANCE)).abs() < 1e-3,
-            "the fallback boom is behind on world -Y"
-        );
-        assert!(
-            (fallback[2] - (player[2] + PLAYER_CAMERA_HEIGHT)).abs() < 1e-3,
-            "the eye is above the player"
-        );
-        assert!((target[2] - (player[2] + PLAYER_LOOK_HEIGHT)).abs() < 1e-3);
-
-        // Forward +X (yaw 0) rotates the boom onto world -X.
-        let (minus_x, _) = player_camera_world(
-            player,
-            Some(0.0),
-            PLAYER_CAMERA_DISTANCE,
-            PLAYER_CAMERA_HEIGHT,
-            0.0,
-            0.0,
-        );
-        assert!((minus_x[0] - (player[0] - PLAYER_CAMERA_DISTANCE)).abs() < 1e-3);
-        assert!((minus_x[1] - player[1]).abs() < 1e-3);
-
-        // A 90° yaw turn rotates the boom by 90° too: -X becomes -Y.
-        let quarter_turn = crate::pose::BINARY_ANGLE_UNITS_PER_TURN / 4.0;
-        let (minus_y, _) = player_camera_world(
-            player,
-            Some(quarter_turn),
-            PLAYER_CAMERA_DISTANCE,
-            PLAYER_CAMERA_HEIGHT,
-            0.0,
-            0.0,
-        );
-        assert!((minus_y[0] - player[0]).abs() < 1e-3);
-        assert!((minus_y[1] - (player[1] - PLAYER_CAMERA_DISTANCE)).abs() < 1e-3);
-        assert_eq!(
-            quarter_turn, PLAYER_FALLBACK_YAW_BINARY,
-            "the fallback forward is +Y, matching the first direct movement axis"
-        );
-    }
-
     /// A zone whose spawn sits far from the world origin, like the real
     /// `cathy28` (`raziel` at `-2849,5455,11510`).
     fn offset_world() -> World {
@@ -5963,24 +5824,13 @@ mod tests {
 
     #[test]
     fn camera_distance_and_height_overrides_move_the_eye() {
-        let player = [0.0, 0.0, 0.0];
-        let (default_eye, _) = player_camera_world(
-            player,
-            None,
-            PLAYER_CAMERA_DISTANCE,
-            PLAYER_CAMERA_HEIGHT,
-            0.0,
-            0.0,
-        );
-        let (far_eye, _) = player_camera_world(player, None, 1200.0, 800.0, 0.0, 0.0);
-        assert!((far_eye[1] + 1200.0).abs() < 1e-3, "distance controls the boom");
-        assert!((far_eye[2] - 800.0).abs() < 1e-3, "height controls the eye");
-        assert!((far_eye[1] - default_eye[1]).abs() > 1.0);
-
+        let options = parse(&["--bigfile", "B"]).expect("no overrides");
+        assert_eq!(super::boom(&options), (2250, 57));
         let options = parse(&["--bigfile", "B", "--cam-distance", "1200", "--cam-height", "700"])
             .expect("overrides must parse");
         assert_eq!(options.cam_distance, Some(1200.0));
         assert_eq!(options.cam_height, Some(700.0));
+        assert_eq!(super::boom(&options), (1200, 192), "the eye is 700 over his feet");
 
         for raw in ["99", "5001", "abc", "-1"] {
             assert_eq!(
@@ -6056,16 +5906,8 @@ mod tests {
 
     #[test]
     fn the_player_camera_keeps_the_target_in_front_and_uses_world_z_up() {
-        let player = [0.0, 0.0, 0.0];
-        let (eye, target) = player_camera_world(
-            player,
-            None,
-            PLAYER_CAMERA_DISTANCE,
-            PLAYER_CAMERA_HEIGHT,
-            0.0,
-            0.0,
-        );
-        let m = third_person_mvp(eye, target, 1.0);
+        let (eye, target) = ([0.0, -2240.0, 550.0], [0.0, 0.0, 352.0]);
+        let m = third_person_mvp(eye, target, 1.0, 1.0);
         let point = [target[0], target[1], target[2], 1.0];
         let clip: Vec<f32> =
             (0..4).map(|row| (0..4).map(|col| m[col][row] * point[col]).sum()).collect();
@@ -6080,38 +5922,6 @@ mod tests {
         assert!(
             clip_above[1] / clip_above[3] > clip[1] / clip[3],
             "world +Z points toward screen up"
-        );
-    }
-
-    #[test]
-    fn the_default_boom_frames_the_whole_body() {
-        // The player is ~509 world units tall. At the 45° vertical FOV the
-        // visible half-height at the look plane must cover head and feet.
-        let (eye, target) = player_camera_world(
-            [0.0, 0.0, 0.0],
-            None,
-            PLAYER_CAMERA_DISTANCE,
-            PLAYER_CAMERA_HEIGHT,
-            0.0,
-            0.0,
-        );
-        let distance = ((target[0] - eye[0]).powi(2)
-            + (target[1] - eye[1]).powi(2)
-            + (target[2] - eye[2]).powi(2))
-        .sqrt();
-        let half_height = distance * std::f32::consts::FRAC_PI_8.tan();
-        assert!(
-            target[2] > 200.0,
-            "the target is at mid-torso, not the ankles"
-        );
-        assert!(
-            target[2] + half_height >= 509.0,
-            "the head fits: half-height {half_height} above target {} < 509",
-            target[2]
-        );
-        assert!(
-            target[2] - half_height <= 0.0,
-            "the feet fit"
         );
     }
 

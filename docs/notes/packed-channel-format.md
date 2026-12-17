@@ -594,7 +594,7 @@ runtime observation of the table the engine selected, not a decoded field
 
 | Index | State | Evidence class | How it was measured |
 |---:|---|---|---|
-| 55 | idle | **CONFIRMED** | Clip `55` (`6:580`) held coverage `1.00` in 3 of 4 runs of the still window. |
+| 55 | combat stance, not idle (`raziel-animation.md` §2) | **CONFIRMED** | Clip `55` (`6:580`) held coverage `1.00` in 3 of 4 runs of the still window. |
 | 2 | walk | **CONFIRMED** | The moving window selected clip `2` (`12:209:3acaf951`) with coverage `0.91`; the fingerprint was predicted from this file before the run, then matched. |
 | 35 | jump_up | **CONFIRMED** | Two runs of the aligned per-jump template made clip `35` (`2:700`) the first phase; template agreement `0.83 -> 1.00`. |
 | 36 | fall | **CONFIRMED** | The middle phase of the same two-run sequence was clip `36` (`1:100`); agreement `0.83 -> 1.00`. |

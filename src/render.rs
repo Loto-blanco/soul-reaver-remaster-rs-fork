@@ -909,6 +909,9 @@ impl OrbitCamera {
     }
 }
 
+/// The original projects from 320 units onto a picture 240 units tall.
+const LENS: f32 = 320.0 / 120.0;
+
 /// Shared view/projection: `right`/`up` are unit, `forward` is the view direction.
 pub(crate) fn view_proj(
     eye: [f32; 3],
@@ -925,7 +928,7 @@ pub(crate) fn view_proj(
         [right[2], up[2], -forward[2], 0.0],
         [-dot(right, eye), -dot(up, eye), dot(forward, eye), 1.0],
     ];
-    let f = 1.0 / std::f32::consts::FRAC_PI_8.tan();
+    let f = LENS;
     let proj = [
         [f / aspect.max(1e-6), 0.0, 0.0, 0.0],
         [0.0, f, 0.0, 0.0],

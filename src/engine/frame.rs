@@ -148,6 +148,9 @@ const DOORWAY_DEPTH: i64 = 200;
 
 /// The fall state's clip: `36`, 4 interpolation frames, once.
 const FALL_CLIP: PlayerClip = PlayerClip::once(36, 4);
+
+/// Idle, he plays this clip once every 900 frames.
+const FIDGET_EVERY: u64 = 900 * 2;
 use crate::engine::determinism::{WorldEntry, WorldState, world_state_hash_with_interactions};
 use crate::engine::events::{EngineEvent, EventQueue};
 use crate::engine::input::{InputButton, InputEvent, InputFrame, InputQueue};
@@ -156,11 +159,12 @@ use crate::level::TerrainGroup;
 use crate::engine::movers::Mover;
 use crate::engine::picture::{Fade, Shake};
 use crate::engine::cast::{Cast, CastOrder, Manner};
-use crate::engine::scenes::{PlayerOrder, Puppet, SceneCue};
+use crate::engine::scenes::{PlayerOrder, Puppet, SceneCue, SceneView};
 use crate::engine::switches::{Switch, Use};
 use crate::engine::interaction::{
     ActivateTarget, InteractOutcome, InteractTrigger, InteractionLayer,
 };
+use crate::engine::follow_camera::{FollowCamera, Followed};
 use crate::engine::live::{LiveArena, LiveId, LiveObject};
 use crate::engine::monster::{GROUND_PROBE_DEPTH, MonsterBrain, MonsterSetup};
 use crate::engine::monster_hurt::Blow;
@@ -171,7 +175,7 @@ use crate::engine::realm::{self, Realm, RealmAnchor, TICK_TIME_MULT};
 use crate::engine::synthetic_locomotion::{self, SyntheticPatrol};
 use crate::engine::tracker::{ObjectTracker, TrackerError};
 use crate::engine::world::World;
-use crate::player_moves::{PlayerMoves, RUNNING, STANDING};
+use crate::player_moves::{FIDGET_BLEND, FIDGET_CLIP, PlayerMoves, RUNNING, STANDING};
 use crate::pose;
 
 /// The player's authored placed name. The spawn policy binds this record.
@@ -512,6 +516,12 @@ pub struct FrameState {
     /// The binary yaw (`4096` units per turn) behind [`Self::player_yaw`], so the
     /// scene can rebuild the same root pose through [`pose::pose_from_yaw`].
     player_yaw_binary: Option<f32>,
+    /// How long he has been in the idle state, in ticks.
+    player_idle: u64,
+    /// Distance and tilt of the camera that follows him. Without one his stick
+    /// is read in the axes of the world.
+    follows: Option<[i32; 2]>,
+    camera: Option<FollowCamera>,
     view: CullView,
     stats: FrameStats,
     scratch: FrameScratch,
@@ -621,6 +631,9 @@ impl FrameState {
             player_moving: false,
             player_yaw: None,
             player_yaw_binary: None,
+            player_idle: 0,
+            follows: None,
+            camera: None,
             view: CullView::default(),
             stats: FrameStats::default(),
             scratch: FrameScratch::default(),
@@ -741,6 +754,53 @@ impl FrameState {
         self.player_facing = Some((yaw_binary.round() as i64) & 0xfff);
     }
 
+    /// Have a camera follow the player, `distance` away and tilted down by
+    /// `tilt`. From now on his stick is read as that camera sees it.
+    pub fn follow_player(&mut self, distance: i32, tilt: i32) {
+        self.follows = Some([distance, tilt]);
+        self.camera = None;
+    }
+
+    /// What the camera that follows the player shows.
+    pub fn follow_view(&self) -> Option<SceneView> {
+        self.camera.as_ref().map(FollowCamera::view)
+    }
+
+    /// The player turns that camera.
+    pub fn turn_camera(&mut self, yaw: i64, tilt: i32) {
+        if let Some(camera) = &mut self.camera {
+            camera.turn(yaw, tilt);
+        }
+    }
+
+    /// One tick of that camera. While a scene has its own, it waits there.
+    fn tick_camera(&mut self) {
+        let (Some([distance, tilt]), Some(feet)) = (self.follows, self.player_position()) else { return };
+        let who = Followed {
+            feet,
+            facing: self.player_facing.unwrap_or(1024),
+            in_the_air: !self.player_grounded,
+            slow: self.player_crouching,
+        };
+        let mut camera = self.camera.take().filter(|camera| camera.near(who)).unwrap_or_else(|| FollowCamera::behind(who, distance, tilt));
+        match self.event_runtime.as_ref().and_then(EventRuntime::scene_camera) {
+            Some(view) => camera.lend(view, who),
+            None => camera.tick(who, &self.world.collision),
+        }
+        self.camera = Some(camera);
+    }
+
+    /// Where a stick `[right, forward]` points, as a movement angle: up is away
+    /// from the camera.
+    fn aim(&self, stick: [i32; 2]) -> Option<i64> {
+        let away = match &self.camera {
+            Some(camera) => camera.yaw(),
+            None if self.follows.is_some() => self.player_facing.unwrap_or(1024),
+            None => 1024,
+        };
+        Some((direction_angle(stick)? - 1024 + away) & 0xfff)
+    }
+
     /// Move this frame into a different unit, preserving the player's identity.
     ///
     /// This is the one-unit half of a world swap: [`crate::engine::play::swap_unit`]
@@ -808,6 +868,9 @@ impl FrameState {
         let was = std::mem::replace(&mut next.realm, self.realm);
         if let Some(mut player) = player {
             player.position = std::array::from_fn(|axis| player.position[axis] + shift[axis]);
+            if let Some(camera) = &mut self.camera {
+                camera.shift(shift);
+            }
             player.visible = true;
             player.slot = None;
             self.player = Some(self.live.spawn(player));
@@ -869,7 +932,7 @@ impl FrameState {
     /// Change the loaded unit under the player; what belongs to the player stays.
     fn replace_unit(&mut self, world: World, player_position: [i32; 3]) {
         (self.player_before, self.crossing) = (None, None);
-        self.player_stood = None;
+        (self.player_stood, self.camera) = (None, None);
         if Realm::is_underworld_unit(&world.level.name) {
             self.realm = Realm::settled_spectral();
         }
@@ -1096,6 +1159,9 @@ impl FrameState {
         if let Some(swing) = &self.player_swing {
             return swing.clip(&self.player_moves);
         }
+        if self.fidgets() {
+            return Some(PlayerClip { leave_frames: 3, ..PlayerClip::once(FIDGET_CLIP, FIDGET_BLEND as u8) });
+        }
         match self.player_jump? {
             PlayerJump::Prepare { kind, .. } => Some(kind.crouch_clip()),
             PlayerJump::Air { .. } => self.player_air_clip,
@@ -1109,6 +1175,12 @@ impl FrameState {
                 }
             }),
         }
+    }
+
+    /// He has stood idle for so long that he moves a little.
+    fn fidgets(&self) -> bool {
+        let length = self.player_moves.fidget_ticks;
+        self.player_idle >= FIDGET_EVERY && self.player_idle % FIDGET_EVERY < length
     }
 
     pub fn stats(&self) -> FrameStats {
@@ -1458,7 +1530,7 @@ impl FrameState {
             if self.player_swing.is_some() {
                 self.player_swings += 1;
                 self.player_carry = [0; 2];
-                let heading = direction_angle(self.player_heading).unwrap_or(1024);
+                let heading = self.aim(self.player_heading).unwrap_or(1024);
                 self.player_facing.get_or_insert(heading);
             }
             return self.player_swing.as_ref().filter(|swing| !swing.running()).map(|_| [0; 2]);
@@ -1832,6 +1904,7 @@ impl FrameState {
                 Stage::PostFrameChanges => self.stage_post_frame_changes()?,
             }
         }
+        self.tick_camera();
         self.ticks = self.ticks.saturating_add(1);
         self.stats.ticks = self.ticks;
         Ok(())
@@ -2209,7 +2282,7 @@ impl FrameState {
                 let ticks = kind.takeoff_ticks();
                 let angle = self
                     .player_facing
-                    .or_else(|| direction_angle(self.player_heading))
+                    .or_else(|| self.aim(self.player_heading))
                     .unwrap_or(1024);
                 self.player_jump = Some(PlayerJump::Prepare { ticks, kind, angle });
             }
@@ -2225,7 +2298,7 @@ impl FrameState {
             }
             Some(PlayerJump::Air { control, .. }) if control != 0 && axis_held => {
                 // Physics mode 4: the facing snaps to the stick.
-                if let Some(angle) = direction_angle([right, forward]) {
+                if let Some(angle) = self.aim([right, forward]) {
                     self.player_jump = Some(PlayerJump::Air { speed: control, angle, control });
                 }
             }
@@ -2240,7 +2313,7 @@ impl FrameState {
                     });
                     self.player_vertical_velocity = 0;
                 } else {
-                    let target = direction_angle([right, forward]).unwrap_or(target);
+                    let target = self.aim([right, forward]).unwrap_or(target);
                     let facing = self.player_facing.unwrap_or(target);
                     // The lean follows the turn still to make, while steering.
                     let lean = if axis_held {
@@ -2256,7 +2329,7 @@ impl FrameState {
             _ => {}
         }
         self.update_glide_request();
-        let swung = if busy { used } else { self.tick_swing(direction_angle([right, forward])) };
+        let swung = if busy { used } else { self.tick_swing(self.aim([right, forward])) };
         let led = if self.player_jump.is_none() { self.led_step() } else { None };
         let planned = match self.player_jump {
             None if led.is_some() => led.filter(|step| *step != [0, 0]),
@@ -2271,7 +2344,7 @@ impl FrameState {
             // The move state turns toward the stick at its rate and pushes
             // the root forward along the facing (60 per frame for a key).
             None if self.player_crouching || stood_up_by_stick => None,
-            None => direction_angle([right, forward]).map(|target| {
+            None => self.aim([right, forward]).map(|target| {
                 let facing = self.player_facing.unwrap_or(target);
                 let facing = approach(facing, target, turn_step(angle_diff(facing, target)));
                 self.player_facing = Some(facing);
@@ -2324,6 +2397,9 @@ impl FrameState {
         // A lunge is not a walk: the legs and the monsters tell them apart.
         self.player_moving = swung.is_none()
             && matches!(horizontal_delta, Some([dx, dy]) if dx != 0 || dy != 0);
+        let idle = self.player_grounded && !self.player_moving && self.player_jump.is_none() && !busy;
+        let idle = idle && swung.is_none() && !self.player_crouching && self.puppet.is_none() && !self.player_health.dying();
+        self.player_idle = if idle && !axis_held { self.player_idle.saturating_add(1) } else { 0 };
         if matches!(self.player_jump, None | Some(PlayerJump::Glide { .. })) {
             // On the ground and gliding the model faces Raziel's facing angle.
             if let Some(facing) = self.player_facing {
@@ -2437,7 +2513,7 @@ impl FrameState {
         };
         if self.player_glide_requested && falling && velocity < 0 {
             self.player_glide_requested = false;
-            let facing = self.player_facing.or_else(|| direction_angle(self.player_heading));
+            let facing = self.player_facing.or_else(|| self.aim(self.player_heading));
             let target = facing.unwrap_or(1024);
             self.player_facing = Some(target);
             self.player_jump = Some(PlayerJump::Glide { target, ticks: 0, lean: 0 });
@@ -4696,6 +4772,45 @@ mod tests {
         let right = frame.player_yaw().expect("right movement sets the facing");
         assert_facing_x(right, [1.0, 0.0, 0.0]);
         assert_ne!(right, forward, "a different direction produces a different rotation");
+    }
+
+    #[test]
+    fn the_stick_goes_where_the_camera_sees_it() {
+        let mut frame = frame();
+        frame.follow_player(2250, 57);
+        frame.face_player(0.0);
+        tick(&mut frame, 0);
+        let start = frame.player_position().expect("the player is bound");
+        frame.queue_input(InputEvent::press(InputButton::Forward));
+        for index in 1..20 {
+            tick(&mut frame, index);
+        }
+        let on = frame.player_position().expect("the player is bound");
+        assert!(on[0] > start[0] + 200 && on[1] == start[1], "up goes away from the camera: {on:?}");
+
+        frame.queue_input(InputEvent::release(InputButton::Forward));
+        frame.turn_camera(1024, 0);
+        frame.queue_input(InputEvent::press(InputButton::Forward));
+        for index in 20..60 {
+            tick(&mut frame, index);
+        }
+        let turned = frame.player_position().expect("the player is bound");
+        assert!(turned[1] > on[1] + 500, "and the mouse turns that too: {turned:?}");
+    }
+
+    #[test]
+    fn he_moves_a_little_when_he_has_stood_idle_for_long() {
+        let mut frame = FrameState::new(world_with_floor(0, 0));
+        frame.set_player_moves(super::PlayerMoves { fidget_ticks: 40, ..Default::default() });
+        let mut shown = Vec::new();
+        for index in 0..3700 {
+            tick(&mut frame, index);
+            if frame.player_clip().is_some_and(|clip| clip.clip == super::FIDGET_CLIP) {
+                shown.push(index);
+            }
+        }
+        assert_eq!(shown.len(), 80, "twice in a minute");
+        assert!((1795..1810).contains(&shown[0]), "{}", shown[0]);
     }
 
     #[test]

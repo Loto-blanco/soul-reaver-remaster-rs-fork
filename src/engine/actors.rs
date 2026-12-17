@@ -639,18 +639,19 @@ pub const RAZIEL_SECTIONS: [std::ops::RangeInclusive<usize>; 3] = [0..=13, 14..=
 /// Raziel's state switches with nothing in hand (`docs/notes/raziel-animation.md`):
 /// `(state, animation, interpolation frames, mode)`.
 ///
-/// - idle: the idle state's entry, `55`, 6 frames, loop;
+/// - idle: the idle state's entry, `0`, 3 frames, loop (`55` is the stance in
+///   front of an enemy he has locked on to);
 /// - moving: the move state's full-magnitude walk, `2`, loop, entered from
 ///   start-move with 11 interpolation frames;
 /// - jump-up `35` (0, once) and fall `36` (4, once);
 /// - landing: the fall state hands over to the idle state with the jump
 ///   record's landing interpolation (10 frames); there is no landing clip.
 pub const RAZIEL_SWITCHES: [(MotionState, usize, u8, PlaybackLoop); 5] = [
-    (MotionState::Idle, 55, 6, PlaybackLoop::Loop),
+    (MotionState::Idle, 0, 3, PlaybackLoop::Loop),
     (MotionState::Moving, 2, 11, PlaybackLoop::Loop),
     (MotionState::Ascending, 35, 0, PlaybackLoop::Once),
     (MotionState::Falling, 36, 4, PlaybackLoop::Once),
-    (MotionState::Landing, 55, 10, PlaybackLoop::Loop),
+    (MotionState::Landing, 0, 10, PlaybackLoop::Loop),
 ];
 
 impl SectionPlan {
@@ -2295,7 +2296,7 @@ mod tests {
                 raziel.fall,
                 raziel.land
             ),
-            (Some(55), Some(2), Some(35), Some(36), Some(37)),
+            (Some(0), Some(2), Some(35), Some(36), Some(37)),
             "the confirmed Raziel capture must survive version control"
         );
 
@@ -2664,13 +2665,13 @@ mod tests {
         let switch = |state| {
             plan.for_state(state).map(|(clips, record, mode)| (clips[0], record.interp_frames, mode))
         };
-        assert_eq!(switch(MotionState::Idle), Some((55, 6, PlaybackLoop::Loop)));
+        assert_eq!(switch(MotionState::Idle), Some((0, 3, PlaybackLoop::Loop)));
         assert_eq!(switch(MotionState::Moving), Some((2, 11, PlaybackLoop::Loop)));
         assert_eq!(switch(MotionState::Ascending), Some((35, 0, PlaybackLoop::Once)));
         assert_eq!(switch(MotionState::Falling), Some((36, 4, PlaybackLoop::Once)));
         assert_eq!(
             switch(MotionState::Landing),
-            Some((55, 10, PlaybackLoop::Loop)),
+            Some((0, 10, PlaybackLoop::Loop)),
             "landing hands over to idle; there is no landing clip"
         );
     }
@@ -2682,7 +2683,7 @@ mod tests {
             "raziel".to_string(),
             "RAZIEL.SRA".to_string(),
             multi_clip_animation(&[(2, 100); 60]),
-            ClipLabels { idle: Some(55), walk: Some(2), jump_up: None, fall: None, land: None },
+            ClipLabels { idle: Some(0), walk: Some(2), jump_up: None, fall: None, land: None },
         );
         let plan = super::SectionPlan::raziel(66).expect("Raziel's plan");
         actor.sections = Some(super::SectionPlan { ranges: vec![0..=0], ..plan });
@@ -2690,7 +2691,7 @@ mod tests {
         let fps = crate::sra::ANIMATION_FPS;
         actor.selector.observe(0, crate::sra::MotionState::Idle);
         actor.poses(0, fps, loop_);
-        assert_eq!(actor.playing.map(|(clip, _)| clip), Some(55));
+        assert_eq!(actor.playing.map(|(clip, _)| clip), Some(0));
 
         let once = crate::sra::PlaybackLoop::Once;
         let state = |clip, interp_frames| super::StateClip { clip, interp_frames, first: 0, mode: once, leave_frames: 0, serial: 0, torso: false };
@@ -2706,7 +2707,7 @@ mod tests {
         actor.force_clip(10, Some(state(99, 0)));
         assert_eq!(actor.forced, None, "a clip outside the file is ignored");
         actor.poses(10, fps, loop_);
-        assert_eq!(actor.playing.map(|(clip, _)| clip), Some(55), "back on the map");
+        assert_eq!(actor.playing.map(|(clip, _)| clip), Some(0), "back on the map");
     }
 
     #[test]
@@ -2790,7 +2791,7 @@ mod tests {
             "RAZIEL.SRA".to_string(),
             multi_clip_animation(&[(2, 100); 60]),
             ClipLabels {
-                idle: Some(55),
+                idle: Some(0),
                 walk: Some(2),
                 jump_up: Some(35),
                 fall: Some(36),
@@ -2807,7 +2808,7 @@ mod tests {
         let landed = actor.playing;
         actor.selector.observe(12, crate::sra::MotionState::Idle);
         actor.poses(12, crate::sra::ANIMATION_FPS, crate::sra::PlaybackLoop::Loop);
-        assert_eq!(landed.map(|(clip, _)| clip), Some(55));
+        assert_eq!(landed.map(|(clip, _)| clip), Some(0));
         assert_eq!(actor.playing, landed, "idle continues the loop the landing started");
     }
 
@@ -2827,7 +2828,7 @@ mod tests {
     fn an_explicit_clip_override_keeps_its_clip_but_landing_still_goes_to_idle() {
         use crate::sra::{MotionState, PlaybackLoop, ANIMATION_FPS};
         let labels = ClipLabels {
-            idle: Some(55),
+            idle: Some(0),
             walk: Some(7),
             jump_up: Some(35),
             fall: Some(36),
@@ -2851,6 +2852,6 @@ mod tests {
         actor.observe_signals(2, true, false, 0);
         actor.poses(2, ANIMATION_FPS, PlaybackLoop::Loop);
         assert_eq!(actor.selector.state(), Some(MotionState::Landing));
-        assert_eq!(actor.playing.map(|(clip, _)| clip), Some(55), "landing plays idle");
+        assert_eq!(actor.playing.map(|(clip, _)| clip), Some(0), "landing plays idle");
     }
 }

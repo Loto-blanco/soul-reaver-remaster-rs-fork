@@ -545,6 +545,29 @@ impl CollisionMesh {
         })
     }
 
+    /// How far along the line from `from` to `to` the first face is, as a part
+    /// of its length.
+    pub fn line_hit(&self, from: [i32; 3], to: [i32; 3]) -> Option<f64> {
+        let min = [0, 1, 2].map(|axis| from[axis].min(to[axis]));
+        let max = [0, 1, 2].map(|axis| from[axis].max(to[axis]));
+        self.sight
+            .iter()
+            .filter(|triangle| {
+                (0..3).all(|axis| {
+                    triangle.iter().any(|vertex| vertex[axis] <= max[axis])
+                        && triangle.iter().any(|vertex| vertex[axis] >= min[axis])
+                }) && crosses(from, to, triangle)
+            })
+            .map(|&[a, b, c]| {
+                let normal = face_normal(a, b, c).map(|part| part as f64);
+                let off = |point: [i32; 3]| -> f64 {
+                    (0..3).map(|axis| normal[axis] * (f64::from(point[axis]) - f64::from(a[axis]))).sum()
+                };
+                off(from) / (off(from) - off(to))
+            })
+            .min_by(f64::total_cmp)
+    }
+
     /// Deterministic broad phase: wall indices whose projected bounding box can
     /// intersect the swept path expanded by `radius`.
     ///

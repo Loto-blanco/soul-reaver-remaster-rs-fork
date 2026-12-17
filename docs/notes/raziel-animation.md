@@ -21,11 +21,20 @@ Constant calls give these confirmed parameters:
 
 | State | Animation | Start | Interp frames | Mode |
 |---|---|---|---|---|
-| Idle (entering) | 55 | 0 | 6 (3 from some transitions) | loop |
+| Idle | 0 | 0 | 3 (from most states) | loop |
+| Idle, every 900 frames | 24 | 0 | 3 | once |
+| Facing an enemy he has locked on to | 55 | 0 | 6 | loop |
 | Jump up | 35 | 0 | 0 | once |
 | Fall | 36 | 0 | 4 | once |
 | Move (full magnitude) | 2 | 0 | 11 | loop |
-| Landing (into idle) | 55 | 0 | 10 | loop |
+| Landing (into idle) | 0 | 0 | 10 | loop |
+
+`55` is a combat stance, not his idle. An early capture found it in three of
+four runs where he stood still, and it was taken for the idle clip. The engine
+has no lock-on yet, so it does not play it.
+
+Not played yet either: the clips that end a short walk (`140`, `141`, `142`, by
+the foot in front) and the ones that turn him on the spot (`53`, `54`).
 
 Other constant switches seen in the handlers include anims `0x12/0x11`
 (interp 5, loop), `0x3d` (interp 3 or 9, loop) and `0x3f` (interp 16, loop).

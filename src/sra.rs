@@ -1569,11 +1569,10 @@ impl MotionTracker {
 
 /// Default idle clip: **CONFIRMED** by runtime observation.
 ///
-/// Clip `55` (`6:580`) held coverage `1.00` in three of four still-window runs;
-/// one earlier run saw clip `0` (`50:100`) at the same coverage, so idle has a
-/// variant. `55` is the most frequent observation and is the default. See
-/// `docs/changes/runtime-capture/clip-labelling.md`.
-pub const DEFAULT_IDLE_CLIP: usize = 55;
+/// The idle state loops clip `0` (`50:100`). Clip `55` (`6:580`), seen in three
+/// of four still-window runs, is the stance in front of an enemy he has locked
+/// on to. See `docs/notes/raziel-animation.md`.
+pub const DEFAULT_IDLE_CLIP: usize = 0;
 
 /// Default moving clip: **CONFIRMED** by runtime observation.
 ///
@@ -2887,7 +2886,7 @@ mod tests {
         assert_eq!(map.land, DEFAULT_LAND_CLIP);
         assert_eq!(
             (map.idle, map.walk, map.jump_up, map.fall, map.land),
-            (55, 2, 35, 36, 37),
+            (0, 2, 35, 36, 37),
             "the defaults are the measured five-state sequence"
         );
     }
@@ -2915,7 +2914,7 @@ mod tests {
                 short.fall,
                 short.land
             ),
-            (9, 2, 9, 9, 9),
+            (0, 2, 9, 9, 9),
             "each default past the last clip falls back to the last clip"
         );
 

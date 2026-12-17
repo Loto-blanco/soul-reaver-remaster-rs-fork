@@ -121,12 +121,10 @@ gives them back (`huba4`), or because the level's own scene runs at the same tim
 - When a clip that a monster plays once ends, it goes back to what it does by
   itself. That is how the idle state seems to work; it was not compared with the
   running game.
-- A shot that starts from the camera behind Raziel goes from its usual place, not
-  from where the mouse turned it. Back from a scene the camera cuts.
+- Back from a scene the camera behind Raziel goes on from where the last shot was
+  (`follow-camera.md`).
 - `chrono1 -5` ends in black on purpose: `game.91` then ends that part of the game,
   which is not done, so the picture stays black there.
-- The camera behind Raziel does not avoid walls yet. After a scene that leaves
-  him next to one (`pillars9`) it can be inside.
 - About 84 shots name a path of a neighbouring level; their camera stays at the
   place of the object.
 - Subtitles are only shown with `--cutscene <TOKEN>`, which keeps its own player.

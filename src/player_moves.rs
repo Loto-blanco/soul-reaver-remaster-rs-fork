@@ -27,6 +27,10 @@ pub const HAND_BONES: [usize; 2] = [31, 41];
 pub const STANDING: usize = 0;
 pub const RUNNING: usize = 10;
 
+/// What he does when he has stood idle for long.
+pub const FIDGET_CLIP: usize = 24;
+pub const FIDGET_BLEND: i64 = 3;
+
 /// One 36-byte attack record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlayerAttack {
@@ -88,6 +92,8 @@ pub struct PlayerMoves {
     pub clips: BTreeMap<usize, AttackClip>,
     /// The radius of each hand's sphere.
     pub hand_radius: [i32; 2],
+    /// How long [`FIDGET_CLIP`] takes, in ticks; `0` without it.
+    pub fidget_ticks: u64,
 }
 
 fn u32_at(data: &[u8], at: usize) -> Option<usize> {
@@ -132,7 +138,9 @@ impl PlayerMoves {
                 clips.insert(attack.clip, clip);
             }
         }
-        Some(Self { combos, clips, hand_radius: hands.map(|hand| hand.map_or(0, |hand| hand.radius)) })
+        let fidget = MonsterClip::read(animation, FIDGET_CLIP, 0x1000, FIDGET_BLEND, 0);
+        let fidget_ticks = fidget.map_or(0, |clip| (clip.duration() / 100 + FIDGET_BLEND) as u64 * 2);
+        Some(Self { combos, clips, hand_radius: hands.map(|hand| hand.map_or(0, |hand| hand.radius)), fidget_ticks })
     }
 
     /// Read the player's `.SRA` from the `OBJECT` folder beside the archive.
