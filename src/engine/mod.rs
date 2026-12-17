@@ -46,6 +46,8 @@ pub mod monster_hurt;
 pub mod player_attack;
 /// How monsters notice the player: senses, turns and line of sight.
 pub mod perception;
+/// What the voices say, written over the picture.
+pub mod subtitles;
 /// The camera that follows Raziel.
 pub mod follow_camera;
 #[allow(dead_code)]

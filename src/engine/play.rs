@@ -30,6 +30,7 @@ use crate::engine::doorway::Doorway;
 use crate::engine::follow_camera;
 use crate::engine::next_rooms::{self, NextRooms, Sight};
 use crate::engine::region::Region;
+use crate::engine::subtitles::{Spoken, Subtitles};
 use crate::engine::actor::ActorProfile;
 use crate::engine::monster::MonsterSetup;
 use crate::monster_data::MonsterAttributes;
@@ -403,10 +404,12 @@ pub struct PlayOptions {
     /// loaded unit's campath chain. Implies the cinematic camera and is
     /// mutually exclusive with `--cinematic` and `--cam-path`.
     pub cutscene: Option<String>,
-    /// `--lang <CODE>`: voice and subtitle language for `--cutscene`.
+    /// `--lang <CODE>`: voice and subtitle language.
     pub lang: String,
     /// `--mute`: never decode a voice line and never open an audio device.
     pub mute: bool,
+    /// `--no-subtitles`: do not write what the voices say.
+    pub subtitles: bool,
 }
 
 impl PlayOptions {
@@ -592,6 +595,7 @@ impl PlayOptions {
             cutscene: None,
             lang: cutscene::DEFAULT_LANG.to_string(),
             mute: false,
+            subtitles: true,
         };
         let mut bigfile = None;
         let mut unit_given = false;
@@ -753,6 +757,11 @@ impl PlayOptions {
                 }
                 "--lang" => {
                     options.lang = value(args, index, "--lang")?.to_ascii_uppercase();
+                }
+                "--no-subtitles" => {
+                    options.subtitles = false;
+                    index += 1;
+                    continue;
                 }
                 "--mute" => {
                     options.mute = true;
@@ -2980,6 +2989,9 @@ fn open_window(
         scene_clips: 0,
         explicit_cutscene: options.cutscene.is_some(),
         mute: options.mute,
+        subtitles: options.subtitles,
+        spoken: None,
+        writer: None,
     };
     app.reload_vmo_table();
     app.reload_vmo_table();
@@ -3713,6 +3725,10 @@ struct PlayApp {
     scene_clips: u64,
     /// `--cutscene` was explicit: unit changes never replace its timeline.
     explicit_cutscene: bool,
+    subtitles: bool,
+    /// The line that a scene speaks, and what writes it.
+    spoken: Option<Spoken>,
+    writer: Option<Subtitles>,
     /// No sound.
     mute: bool,
 }
@@ -3765,6 +3781,7 @@ impl PlayApp {
                 if self.explicit_cutscene {
                     continue;
                 }
+                self.spoken = Spoken::of(&path, tick);
                 let mute = self.mute;
                 let voice = self.scene_voice.get_or_insert_with(|| {
                     let (voice, warning) = VoicePlayer::new(mute);
@@ -4666,7 +4683,22 @@ impl ApplicationHandler for PlayApp {
                 let scene = self.assets.build_region(live, camera, &poses, &self.rooms, &beside);
                 if let Some(backend) = &mut self.backend {
                     backend.set_black(self.frame.fade().black());
-                    if let Err(error) = backend.draw(&scene) {
+                    let tick = self.frame.ticks();
+                    let text = match (&self.cutscene, &self.spoken) {
+                        _ if !self.subtitles => "",
+                        (Some(cutscene), _) if tick < cutscene.end_tick => cutscene.timeline.active_text(cutscene::elapsed_ms(tick)),
+                        (None, Some(spoken)) => spoken.at(tick),
+                        _ => "",
+                    };
+                    let size = window.inner_size();
+                    let drawn = if text.is_empty() || size.width == 0 || size.height == 0 {
+                        backend.draw(&scene)
+                    } else {
+                        let writer = self.writer.get_or_insert_with(|| Subtitles::new(backend));
+                        let mut layer = writer.write(backend, text, [size.width, size.height]);
+                        backend.draw_under(&scene, [0.0, 0.0, size.width as f32, size.height as f32], &mut layer)
+                    };
+                    if let Err(error) = drawn {
                         self.init_error = Some(error.to_string());
                         event_loop.exit();
                     }
@@ -4955,7 +4987,8 @@ mod tests {
 
         let muted = parse(&["--bigfile", "B", "--cutscene", "ORC", "--mute"])
             .expect("--mute parses");
-        assert!(muted.mute);
+        assert!(muted.mute && muted.subtitles);
+        assert!(!parse(&["--bigfile", "B", "--no-subtitles"]).expect("--no-subtitles parses").subtitles);
     }
 
     fn record(name: &str, position: [i16; 3]) -> ObjectRecord {

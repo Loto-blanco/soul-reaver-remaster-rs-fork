@@ -12,9 +12,10 @@ use winit::window::{Window, WindowId};
 
 use super::panels::ACCENT;
 use super::{Editor, Options};
-use crate::engine::backend_wgpu::{Overlay, WgpuBackend};
+use crate::engine::backend_wgpu::WgpuBackend;
 use crate::engine::render_backend::RenderBackend;
 use crate::engine::scene::{CameraView, RenderScene, SceneTransform};
+use crate::engine::subtitles::Layer;
 use crate::object_texture::PageBank;
 
 struct Gpu {
@@ -59,33 +60,6 @@ fn style(ctx: &egui::Context) {
         visuals.selection.bg_fill = Color32::from_rgb(24, 84, 80);
         visuals.selection.stroke.color = ACCENT;
     });
-}
-
-/// The panels, ready to be drawn over the level.
-struct Panels<'a> {
-    painter: &'a mut egui_wgpu::Renderer,
-    jobs: Vec<egui::ClippedPrimitive>,
-    screen: egui_wgpu::ScreenDescriptor,
-}
-
-impl Overlay for Panels<'_> {
-    fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView) {
-        self.painter.update_buffers(device, queue, encoder, &self.jobs, &self.screen);
-        let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("editor panels"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
-            })],
-            depth_stencil_attachment: None,
-            multiview_mask: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-        });
-        self.painter.render(&mut pass.forget_lifetime(), &self.jobs, &self.screen);
-    }
 }
 
 impl App {
@@ -150,7 +124,7 @@ impl App {
         }
         let jobs = self.ctx.tessellate(output.shapes, scale);
         let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: [size.width, size.height], pixels_per_point: scale };
-        let mut panels = Panels { painter: &mut gpu.painter, jobs, screen };
+        let mut panels = Layer { painter: &mut gpu.painter, jobs, screen };
         gpu.backend.draw_under(scene, inner, &mut panels).map_err(|error| error.to_string())?;
         for id in &output.textures_delta.free {
             gpu.painter.free_texture(id);
