@@ -26,7 +26,7 @@ From `tools/py/ability_grants.py`:
 | `boss2` | 2 | `0x4` | tested by the swim state (not decoded) |
 | `pillars1` | 3 | `0x8` | not decoded |
 | `aluka47` | 3, 11, 15 | `0x8`, `0x800`, `0x8000` | not decoded |
-| `aluka6` | 4 | `0x10` | **swimming**: deep water does not drive him out of material (`water.md`) |
+| `aluka6` | 4 | `0x10` | **swimming** (`swimming.md`) |
 | `nighta4` | 5 | `0x20` | tested by the move state's entry (not decoded) |
 
 ## 3. In the engine

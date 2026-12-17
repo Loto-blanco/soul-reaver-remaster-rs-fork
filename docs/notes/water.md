@@ -58,9 +58,8 @@ same as the health running out: he comes out in spectral with the
 
 In the spectral realm the water does nothing to him.
 
-With the ability he enters the swim state: clip `61`, the underwater
-camera, and his own physics (damping and the `RazielData` swim fields).
-The swim states are not reproduced.
+With the ability he enters the swim state, with his own physics (damping
+and the `RazielData` swim fields): `swimming.md`.
 
 ## 4. In the engine
 
@@ -75,11 +74,10 @@ The swim states are not reproduced.
 ## Limits
 
 - Depth is measured at bone 1's rest height, not the animated bone.
-- Swimming, wading and treading are not reproduced. Neither are the
-  splashes or the underwater camera.
+- Swimming and treading are in `swimming.md`. The splashes and the
+  underwater camera are not shown.
 - The swim ability comes from `aluka6`'s script, or with the Lost Levels
-  and the demo (`abilities.md`). With it, deep water does nothing yet,
-  because the swim state is not reproduced.
+  and the demo (`abilities.md`).
 - The unit flag that makes a whole unit water is not read.
 - The water of a moving-water event (scripts that raise or lower it) is not
   followed.

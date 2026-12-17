@@ -48,6 +48,10 @@ const WALL_BLEND: u8 = 3;
 const LEDGE_GRAB: usize = 7;
 const LEDGE_HOLD: usize = 6;
 const LEDGE_PULL: usize = 8;
+
+/// The swim tuning: twelve words from `+0x44` of the player data block
+/// (`docs/notes/swimming.md`).
+const SWIM_TUNING: usize = 0x44;
 /// The clips that turn him on the spot, to his left and to his right, with
 /// their blend-in.
 pub const TURN_CLIPS: [usize; 2] = [53, 54];
@@ -130,6 +134,8 @@ pub struct PlayerMoves {
     pub climbs: Option<Climbs>,
     /// The clips at a ledge: taking hold, hanging, pulling up.
     pub ledges: Option<[Gait; 3]>,
+    /// The swim clips and tuning.
+    pub swims: Option<Swims>,
     /// How high his bone 1 (the pelvis) is above his root at rest; the
     /// water depth is measured there.
     pub pelvis: i32,
@@ -155,6 +161,73 @@ impl Gait {
         let motion = MonsterClip::read(animation, clips[0], 0x1000, i64::from(blend), 0)?;
         Some(Self { clips, blend, looping: false, motion })
     }
+}
+
+/// Raziel's swim tuning, from his data block (`docs/notes/swimming.md`).
+/// Speeds are units per 1/30 s frame, accelerations per frame.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SwimTuning {
+    pub fall_damping: i64,
+    pub under_deceleration: i64,
+    pub under_kick_velocity: i64,
+    pub under_kick_accel: i64,
+    pub under_velocity: i64,
+    pub under_kick_decel: i64,
+    pub surf_velocity: i64,
+    pub surf_acceleration_in: i64,
+    pub surf_acceleration_out: i64,
+    pub surf_min_rotation: i64,
+    pub surf_max_rotation: i64,
+    pub surf_kick_decel: i64,
+}
+
+/// The swim clips, each with the blend its state switches it in with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Swims {
+    pub tuning: SwimTuning,
+    /// Under water: floating (63, the head 61) after a stroke and after a
+    /// kick, the kick (68) and the stroke (60).
+    pub float: Gait,
+    pub float_after_kick: Gait,
+    pub kick: Gait,
+    pub stroke: Gait,
+    /// At the surface: treading (61), the kick (66) and the stroke (62).
+    pub tread: Gait,
+    pub surf_kick: Gait,
+    pub surf_stroke: Gait,
+}
+
+fn swims(data: &[u8], block: usize, animation: &SraAnimation) -> Option<Swims> {
+    let word = |index: usize| -> Option<i64> {
+        let at = block + SWIM_TUNING + 4 * index;
+        Some(i64::from(i32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?)))
+    };
+    // Words 9 to 14 (the coil and the shot) belong to the dives.
+    let tuning = SwimTuning {
+        fall_damping: word(0)?,
+        under_deceleration: word(3)?,
+        under_kick_velocity: word(4)?,
+        under_kick_accel: word(5)?,
+        under_velocity: word(6)?,
+        under_kick_decel: word(7)?,
+        surf_velocity: word(15)?,
+        surf_acceleration_in: word(16)?,
+        surf_acceleration_out: word(17)?,
+        surf_min_rotation: word(20)?,
+        surf_max_rotation: word(21)?,
+        surf_kick_decel: word(22)?,
+    };
+    let gait = |clips: [usize; 3], blend: u8| Some(Gait { looping: true, ..Gait::of(clips, blend, animation)? });
+    Some(Swims {
+        tuning,
+        float: gait([63, 63, 61], 16)?,
+        float_after_kick: gait([63, 63, 61], 8)?,
+        kick: gait([68; 3], 5)?,
+        stroke: gait([60; 3], 12)?,
+        tread: gait([61; 3], 9)?,
+        surf_kick: gait([66; 3], 5)?,
+        surf_stroke: gait([62; 3], 3)?,
+    })
 }
 
 /// Taking hold of a wall, holding still, stopping, and the moves up, down,
@@ -277,7 +350,8 @@ impl PlayerMoves {
             ])
         })();
         let pelvis = rest_height(model, 1);
-        Some(Self { combos, clips, hand_radius, fidget_ticks, grab_ticks, flip_ticks, gaits, climbs, ledges, pelvis })
+        let swims = swims(data, block, animation);
+        Some(Self { combos, clips, hand_radius, fidget_ticks, grab_ticks, flip_ticks, gaits, climbs, ledges, swims, pelvis })
     }
 
     /// Read the player's `.SRA` from the `OBJECT` folder beside the archive.

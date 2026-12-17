@@ -161,6 +161,7 @@ pub(crate) mod tests {
             gaits: None,
             climbs: None,
             ledges: None,
+            swims: None,
             pelvis: 0,
         }
     }
