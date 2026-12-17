@@ -112,6 +112,9 @@ pub struct PlayerMoves {
     pub flip_ticks: u64,
     /// The clips that start, end and turn his walk.
     pub gaits: Option<Gaits>,
+    /// How high his bone 1 (the pelvis) is above his root at rest; the
+    /// water depth is measured there.
+    pub pelvis: i32,
 }
 
 /// One gait record and the motion of its first section's clip.
@@ -140,6 +143,18 @@ pub struct Gaits {
     pub start: Gait,
     pub stop: Gait,
     pub turn: [Gait; 2],
+}
+
+/// The height of a bone above the root in the rest pose.
+fn rest_height(model: &ObjectModel, bone: usize) -> i32 {
+    let mut height = 0;
+    let mut at = Some(bone);
+    for _ in 0..model.bones.len() {
+        let Some(bone) = at.and_then(|index| model.bones.get(index)) else { break };
+        height += i32::from(bone.local[2]);
+        at = Some(usize::from(bone.parent)).filter(|&parent| parent != usize::from(u16::MAX));
+    }
+    height
 }
 
 fn gaits(data: &[u8], block: usize, animation: &SraAnimation) -> Option<Gaits> {
@@ -203,7 +218,8 @@ impl PlayerMoves {
         let flip_ticks = flip.map_or(0, |clip| (clip.duration() / 100) as u64 * 2);
         let hand_radius = hands.map(|hand| hand.map_or(0, |hand| hand.radius));
         let gaits = gaits(data, block, animation);
-        Some(Self { combos, clips, hand_radius, fidget_ticks, grab_ticks, flip_ticks, gaits })
+        let pelvis = rest_height(model, 1);
+        Some(Self { combos, clips, hand_radius, fidget_ticks, grab_ticks, flip_ticks, gaits, pelvis })
     }
 
     /// Read the player's `.SRA` from the `OBJECT` folder beside the archive.

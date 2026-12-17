@@ -239,6 +239,14 @@ impl Health {
         }
     }
 
+    /// Deep water in material without the swim ability: health is set to
+    /// one bar, so the next update forces the shift (`docs/notes/water.md`).
+    pub fn drown(&mut self) {
+        if self.enabled {
+            self.value = BAR;
+        }
+    }
+
     /// Whether the player may shift away from `plane`: always from material;
     /// from spectral only at full spectral health while at a planar portal.
     pub fn can_shift_from(&self, plane: Plane, at_portal: bool) -> bool {

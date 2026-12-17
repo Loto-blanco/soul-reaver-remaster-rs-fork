@@ -697,6 +697,69 @@ fn room_triangles(data: &[u8]) -> Result<RoomTriangles, LevelError> {
     Ok(all_room_triangles(data)?.0)
 }
 
+/// Header word `+0x38`: the height of the unit's water surface
+/// (`docs/notes/water.md`). `0` has the game work it out on load.
+const WATER_LEVEL: usize = 0x38;
+/// Face attribute bit of a water surface face.
+const FACE_WATER: u8 = 0x08;
+
+/// The height of the unit's water surface, or `None` for a unit without
+/// water. A stored height wins; without one the first water face whose three
+/// corners are level gives it. (The game adds the first terrain group's
+/// global offset, which is `0` in every shipped unit.)
+pub fn water_level(data: &[u8]) -> Option<i32> {
+    let stored = read_u32(data, WATER_LEVEL)? as i32;
+    if stored != 0 {
+        return Some(stored);
+    }
+    let record = read_u32(data, 4 * SLOT_ROOM_RECORD).filter(|&room| room != 0)? as usize;
+    let field = |at| read_u32(data, record + at);
+    let vertices = field(ROOM_VERTEX_COUNT)?;
+    let (vertex_start, _) = array_range(data.len(), field(ROOM_VERTEX_OFFSET)?, vertices, VERTEX_STRIDE)?;
+    let (face_start, face_end) = array_range(data.len(), field(ROOM_FACE_OFFSET)?, field(ROOM_FACE_COUNT)?, FACE_STRIDE)?;
+    (face_start..face_end).step_by(FACE_STRIDE).filter(|&at| data.get(at + FACE_ATTRIBUTES).is_some_and(|bits| bits & FACE_WATER != 0)).find_map(|at| {
+        let heights = (0..3)
+            .map(|slot| {
+                let corner = u32::from(read_u16(data, at + 2 * slot)?);
+                (corner < vertices).then_some(())?;
+                read_i16(data, vertex_start + corner as usize * VERTEX_STRIDE + 4)
+            })
+            .collect::<Option<Vec<_>>>()?;
+        heights.iter().all(|&height| height == heights[0]).then(|| i32::from(heights[0]))
+    })
+}
+
+#[cfg(test)]
+mod water_tests {
+    /// A header with one room of three corners and one face.
+    fn unit(stored: i32, heights: [i16; 3], attributes: u8) -> Vec<u8> {
+        let mut data = vec![0u8; 0x200];
+        data[0x38..0x3C].copy_from_slice(&stored.to_le_bytes());
+        let room = 0x40usize;
+        data[0..4].copy_from_slice(&(room as u32).to_le_bytes());
+        for (at, value) in [(0x10, 3u32), (0x14, 1), (0x1C, 0x100), (0x20, 0x180)] {
+            data[room + at..room + at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        for (corner, height) in heights.iter().enumerate() {
+            let at = 0x100 + 12 * corner + 4;
+            data[at..at + 2].copy_from_slice(&height.to_le_bytes());
+        }
+        for slot in 0..3u16 {
+            data[0x180 + 2 * slot as usize..][..2].copy_from_slice(&slot.to_le_bytes());
+        }
+        data[0x180 + 6] = attributes;
+        data
+    }
+
+    #[test]
+    fn the_water_level_is_stored_or_read_from_a_level_water_face() {
+        assert_eq!(super::water_level(&unit(2304, [0; 3], 0)), Some(2304));
+        assert_eq!(super::water_level(&unit(0, [-1220; 3], 0x08)), Some(-1220));
+        assert_eq!(super::water_level(&unit(0, [-1220, -1218, -1220], 0x08)), None, "not level");
+        assert_eq!(super::water_level(&unit(0, [-1220; 3], 0x40)), None, "not water");
+    }
+}
+
 fn is_trigger(data: &[u8], face: usize) -> bool {
     data.get(face + FACE_ATTRIBUTES).is_some_and(|bits| bits & FACE_TRIGGER != 0)
 }

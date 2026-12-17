@@ -158,6 +158,11 @@ enum Stride {
     Stop(Play),
 }
 
+/// His bone 1 this far under the water's surface is deep water: the swim
+/// state with the ability, otherwise death in material
+/// (`docs/notes/water.md`). The game's own swim data sets it.
+const SWIM_DEPTH: i32 = 0x100;
+
 /// The stick this far off his facing turns him on the spot first.
 const TURN_ON_THE_SPOT: i64 = 0x200;
 
@@ -2504,6 +2509,19 @@ impl FrameState {
         Some([0; 2])
     }
 
+    /// Raziel is in material, with no swim ability (the game starts without
+    /// it), and his bone 1 is deeper than [`SWIM_DEPTH`] under the unit's
+    /// water. The water is not there while the world morphs.
+    fn in_deep_water(&self, plane: crate::engine::realm::Plane) -> bool {
+        let (Some(water), Some(at)) = (self.world.level.water, self.player_position()) else {
+            return false;
+        };
+        plane == crate::engine::realm::Plane::Material
+            && self.realm.morph_time() == crate::engine::realm::MORPH_DONE
+            && !self.player_health.dying()
+            && at[UP] + self.player_moves.pelvis - water < -SWIM_DEPTH
+    }
+
     /// One tick of his walk toward `target`, the stick's direction
     /// (`docs/notes/raziel-animation.md` §3c). Returns the world step.
     ///
@@ -2692,6 +2710,9 @@ impl FrameState {
             self.cue(self.player_position().map(Cue::shift));
         }
         let plane = self.realm.player_plane();
+        if self.in_deep_water(plane) {
+            self.player_health.drown();
+        }
         match self.player_health.tick(plane) {
             HealthEvent::ForcedShift => {
                 self.realm.request_shift();
@@ -4695,6 +4716,45 @@ mod tests {
         frame.queue_input(InputEvent::press(InputButton::Left));
         run(&mut frame, 113, 2);
         assert_eq!(clip_of(&frame), Some(crate::engine::blocks::LEFT_CLIP));
+    }
+
+    /// Raziel on a floor at `-1000` with water at `water`, his pelvis 317 up.
+    fn wading(water: i32) -> FrameState {
+        let mut world = world_with_floor(-1000, -1000);
+        world.level.water = Some(water);
+        let mut frame = FrameState::new(world);
+        frame.set_player_moves(super::PlayerMoves { pelvis: 317, ..Default::default() });
+        frame
+    }
+
+    #[test]
+    fn deep_water_in_material_forces_the_shift() {
+        let mut frame = wading(0);
+        let full = frame.player_health.full(Plane::Material);
+        assert_eq!(frame.player_health.value(), full);
+        run(&mut frame, 0, 2);
+        assert_eq!(
+            frame.player_health.value(),
+            crate::engine::player_health::SPECTRAL_AFTER_PARTIAL,
+            "the bar is set to one, and falls under it at once"
+        );
+    }
+
+    #[test]
+    fn shallow_water_and_the_spectral_realm_do_nothing() {
+        // 317 - 1000 + 800: his pelvis is above the surface.
+        let mut frame = wading(-800);
+        let full = frame.player_health.full(Plane::Material);
+        run(&mut frame, 0, 4);
+        assert!(frame.player_health.value() > full - 100, "only the material drain");
+        // Just under the swim depth: 317 - 1000 + 427 = -256.
+        let mut frame = wading(-427);
+        run(&mut frame, 0, 4);
+        assert!(frame.player_health.value() > full - 100);
+        let mut frame = wading(0);
+        frame.realm = super::Realm::settled_spectral();
+        run(&mut frame, 0, 4);
+        assert_eq!(frame.player_health.value(), crate::engine::player_health::BAR);
     }
 
     /// Gaits of 10-key clips: a start that goes 400 ahead, a stop that goes
