@@ -26,7 +26,7 @@ game and its numbers are the same. Where something differs, the note says how.
 | Health, damage, dying | **like the original**, without coming back to life | [notes](docs/notes/player-health.md) |
 | Fighting with claws | **like the original** | combos standing and running, no held weapons ([notes](docs/notes/player-combat.md)) |
 | Monsters: see, hear, chase, attack, dodge, be stunned, die | **mostly** | no path around obstacles, projectiles, grabs or fleeing ([notes](docs/notes/monster-combat.md)) |
-| Doors, gates and switches | **partial** | doors, gates, hatches, cranks, valves and levers work as in the original, with Raziel's gesture, the scripts' conditions and their camera ([notes](docs/notes/physical-objects.md)). Lifts, bridges and sliding doors move when the scripts say so, and carry him ([notes](docs/notes/object-paths.md)). Pushed blocks do not work yet |
+| Doors, gates and switches | **partial** | doors, gates, hatches, cranks, valves and levers work as in the original, with Raziel's gesture, the scripts' conditions and their camera ([notes](docs/notes/physical-objects.md)). Lifts, bridges and sliding doors move when the scripts say so, and carry him ([notes](docs/notes/object-paths.md)). Pushed blocks do not work yet; how the original moves them is decoded ([notes](docs/notes/push-blocks.md)) |
 | Level editor, Original and Plus experiences | **works** | [Level editor](#level-editor) |
 | Event scripts and puzzles | **partial** | the scripts of every level run inside the simulation and react to places, buttons, signals, the realm and their own variables ([notes](docs/notes/event-runtime.md)). They hide, show and open parts of the level ([notes](docs/notes/terrain-groups.md)). Most of what they do to objects is not shown yet, so puzzles do not work |
 | Pushing blocks, climbing walls, swimming | **no** | |
@@ -491,6 +491,7 @@ realm and the deformation, with a table of which clip every character plays.
 - `tools/py/doors_in_walls.py`: whether doors, turned as their records say, fit their walls. Run it inside `tools/py` without `-I`.
 - `tools/py/terrain_groups.py`: the groups of faces that scripts hide and open, per level, and which one closes each door. Run it inside `tools/py` without `-I`.
 - `tools/py/event_attributes.py`: what the event scripts of every level read and do, or one level's scripts as text. Run it inside `tools/py` without `-I`.
+- `tools/py/block_census.py`: the blocks Raziel pushes: their record, their clips (all from `PATHS.SRA`) and the levels that place them (`docs/notes/push-blocks.md`). Run it inside `tools/py` without `-I`.
 - `tools/py/sound_census.py`: the sound banks, and what objects and levels play from them; `--loose` compares the loose `.PMF` banks with the archive. Run it inside `tools/py` without `-I`.
 - `tools/py/light_census.py`: the light groups of every level and of Raziel, and the groups the placed objects name. Run it inside `tools/py` without `-I`.
 - `tools/py/music_census.py`: every music sequence's events and the instrument zones, one sequence as text, a check of the chip and reverb tables against the executable, every level's track with `--levels`, and the variables each track tests with `--variables`.
