@@ -139,7 +139,7 @@ impl PlayerMoves {
     pub fn load(dat: &std::path::Path, bytes: &[u8], model: &ObjectModel) -> Option<Self> {
         let file = dat.with_file_name("OBJECT").join(format!("{}.SRA", model.name.to_uppercase()));
         let sra = std::fs::read(&file).ok()?;
-        let animation = SraAnimation::load_beside(&file, sra, model.bones.len()).ok()?;
+        let animation = SraAnimation::load_beside(&file, sra, model.bones.len()).ok()?.with_rest(model);
         Self::parse(bytes, model, &animation)
     }
 

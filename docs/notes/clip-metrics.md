@@ -44,7 +44,7 @@ passes explicit counts.
 ## Metrics
 
 Every metric is computed from decoded poses: the packed angle lanes, plus the
-packed translation lanes the angle-only presentation path discards. No mesh and
+packed translation lanes as the file holds them. No mesh and
 no window are needed. The optional `--bigfile/--entry` skeleton basis reads the
 archived object model's bone table; without it the region columns are the proxy
 described below.

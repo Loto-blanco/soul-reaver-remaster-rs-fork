@@ -1583,6 +1583,7 @@ fn animate_report(
     sra_label: &str,
     choice: FrameChoice,
 ) -> Result<String, String> {
+    let animation = &animation.clone().with_rest(model);
     let frame_count = animation
         .frame_count_of(clip)
         .map_err(|error| error.to_string())?;

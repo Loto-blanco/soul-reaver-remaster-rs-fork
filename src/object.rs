@@ -652,6 +652,14 @@ impl ModelResolver {
         self.model(name).map(|model| model.bones.len())
     }
 
+    /// `animation` for the body of `name`.
+    pub fn fitted(&mut self, animation: crate::sra::SraAnimation, name: &str) -> crate::sra::SraAnimation {
+        match self.model(name) {
+            Some(model) => animation.with_rest(model),
+            None => animation,
+        }
+    }
+
     /// Per-face textured mesh for `name` with every vertex skinned by one root
     /// yaw plus an optional decoded animation pose list.
     ///

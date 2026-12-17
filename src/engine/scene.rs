@@ -390,7 +390,7 @@ pub struct SceneAssets {
     background: [u8; 3],
     fog: Option<Fog>,
     /// Clip files already read, by path. One that does not decode is `None`.
-    clips: BTreeMap<(PathBuf, usize), Option<Arc<SraAnimation>>>,
+    clips: BTreeMap<(PathBuf, String), Option<Arc<SraAnimation>>>,
 }
 
 impl SceneAssets {
@@ -488,13 +488,28 @@ impl SceneAssets {
         morph_room(&mut self.level, &mut self.room_shown, world, realm);
     }
 
-    /// The clips of one `.SRA` file for a model with `slots` bones, read once.
-    pub fn clips(&mut self, path: &Path, slots: usize) -> Option<Arc<SraAnimation>> {
-        let read = || {
-            let bytes = std::fs::read(path).ok()?;
-            SraAnimation::load_beside(path, bytes, slots).ok().map(Arc::new)
+    /// The clips of one `.SRA` file for the body of `name`, read once.
+    pub fn clips(&mut self, path: &Path, name: &str) -> Option<Arc<SraAnimation>> {
+        let key = (path.to_path_buf(), name.to_ascii_lowercase());
+        if let Some(clips) = self.clips.get(&key) {
+            return clips.clone();
+        }
+        let mut read = || {
+            let slots = self.bone_count(name)?;
+            let animation = SraAnimation::load_beside(path, std::fs::read(path).ok()?, slots).ok()?;
+            Some(Arc::new(self.fitted(animation, name)))
         };
-        self.clips.entry((path.to_path_buf(), slots)).or_insert_with(read).clone()
+        let clips = read();
+        self.clips.insert(key, clips.clone());
+        clips
+    }
+
+    /// `animation` for the body of `name`.
+    pub fn fitted(&mut self, animation: SraAnimation, name: &str) -> SraAnimation {
+        match self.resolver.as_mut() {
+            Some(resolver) => resolver.fitted(animation, name),
+            None => animation,
+        }
     }
 
     /// Bone count of `name`'s archived model, when it resolves.
