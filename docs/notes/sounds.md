@@ -81,7 +81,37 @@ An event of type 0 in a clip (`sra-anim-list.md` §6b) is a sound: number, volum
 pitch and reach, four `i16`. From volume 1000 on it needs a state of the one who
 plays it, and is skipped for now. Steps and the swing of the blows come from here.
 
-## 5. The engine
+## 5. Sounds that code plays
+
+Some sounds are not in any data: the game's code plays them with a number, pitch,
+volume and reach at a place. They use the same distance and side as a clip sound.
+
+| When | Sound | Pitch | Volume | Reach | Where |
+|---|---|---|---|---|---|
+| A monster takes a blow | `0x15` | 650 | 80 | 15500 | the monster |
+| Raziel shifts between the realms | `0x1D9` | 0 | 127 | 32767 | Raziel |
+| His material health runs out and throws him to the spectral realm | `0x1D9`, `0x1D9`, `0x12`, `0x1D9` | 50, 25, -220, 50 | 120 | 3500 | Raziel |
+
+Blows of two special kinds (`0x10` and `0x20`) play no sound in the original. Their
+meaning is not known, and the engine's blows are not of those kinds.
+
+Raziel's clips also have commands (`sra-anim-list.md` §6b, type 2). Command `0xB`
+starts a sound that fades out with the state, from a table of four:
+
+| Index | Sound | Pitch | Volume | Fade | When |
+|---|---|---|---|---|---|
+| 0 | `51` | -100 | 120 to 0 | 90 frames | clip `113` |
+| 1 | `353` | 0 | 80 to 0 | 90 frames | clip `206` |
+| 2 | `8` | -260 | 90 | with the state | weapon blows, with the first weapon |
+| 3 | `418` | -200 | 95 | with the state | weapon blows, with the second weapon |
+
+The engine plays none of those clips yet, so it does not read these commands.
+
+Other sounds of the code wait for what they belong to: the gliding wind, a soul
+being drunk, the death of a monster whose soul flies away, and the voices of each
+kind of monster when it is stunned or burns.
+
+## 6. The engine
 
 `sfx` reads the data. `engine::noises` decides what each object and place does,
 `engine::speakers` mixes, and `engine::soundscape` joins them with the units around
@@ -93,7 +123,7 @@ the player. It only listens: the simulation and its digest do not know of it, an
 - Kinds 2 and 4 and a hit (3) only play when a script asks: the object's own events
   are not connected.
 - The hours of the day stay at day, and nothing burns.
-- The sounds that code plays, not data, are missing: what Raziel and the monsters
-  say and the hits themselves. So are reverb and music.
+- Of the sounds that code plays, only those of §5 are in. Reverb and music are
+  missing.
 - The original seems to exchange left and right for these sounds. Here what
   is on the right sounds on the right. It was not compared with the running game.
