@@ -2,7 +2,9 @@
 //! §7): every 30 frames it reads the level's track, adds `ma` or `sp` for the
 //! realm, and when the track changes asks the piece to end, bridges with the
 //! transition track and starts the new one. A realm shift fades the music out
-//! and starts the other realm's version.
+//! and starts the other realm's version. Every frame it also sets the
+//! variables that the pieces branch on, from the level's flags, the player and
+//! the scripts (the music modifiers, §8).
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -19,6 +21,49 @@ const TRACK_AT: usize = 0xF4;
 const BRIDGE: &str = "uwtr";
 /// The variable that asks a conductor to end its piece.
 const END_PIECE: usize = 0x7F;
+/// The level header's flags, the original's `unitFlags`.
+const FLAGS_AT: usize = 0xCC;
+/// Raziel's mode bits that turn modifiers 5 and 3 on.
+pub const MODE_MODIFIER_5: u32 = 0x40000;
+pub const MODE_MODIFIER_3: u32 = 0x2000000;
+/// Level flags that turn a modifier on and off as the player comes and goes,
+/// in the original's order.
+const LEVEL_MODIFIERS: [(u32, u8); 5] = [(0x2, 6), (0x200, 9), (0x100, 10), (0x400, 11), (0x4000, 14)];
+/// The modifiers that set variable 0 to one of five values, their flags in
+/// the original's order of precedence; none of them gives modifier 0.
+const MOOD_FLAGS: [(u32, u8); 4] = [(0x10, 3), (0x8, 2), (0x4, 1), (0x20, 4)];
+const MOOD_BITS: u16 = 0x1E;
+
+/// The variable and value that turning a modifier on sets, by modifier.
+/// Modifiers 7, 8 and 12 set nothing.
+const MODIFIER_ON: [Option<(usize, u8)>; 16] = [
+    Some((0, 0)),
+    Some((0, 1)),
+    Some((0, 3)),
+    Some((0, 4)),
+    Some((0, 2)),
+    Some((1, 1)),
+    Some((2, 1)),
+    None,
+    None,
+    Some((0x7D, 1)),
+    Some((0x7E, 1)),
+    Some((0x7C, 1)),
+    None,
+    Some((0x78, 1)),
+    Some((3, 1)),
+    Some((0x77, 1)),
+];
+
+/// What of the player the music hears.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Player {
+    /// Raziel's mode bits (`MODE_MODIFIER_5`, `MODE_MODIFIER_3`).
+    pub mode: u32,
+    /// His senses' flag `0x20`: an enemy close by.
+    pub sensed: bool,
+}
+
 /// Realm shifts waiting at most.
 const SHIFTS: usize = 3;
 const AREA_BANK: usize = 0;
@@ -63,6 +108,11 @@ impl Tune {
     }
 }
 
+/// The level header's flags.
+pub fn level_flags(level: &[u8]) -> u32 {
+    level.get(FLAGS_AT..FLAGS_AT + 4).map_or(0, |bytes| u32::from_le_bytes(bytes.try_into().unwrap_or_default()))
+}
+
 /// The level's two-letter track, lower case.
 pub fn level_track(level: &[u8]) -> Option<String> {
     let at = u32::from_le_bytes(level.get(TRACK_AT..TRACK_AT + 4)?.try_into().ok()?) as usize;
@@ -103,7 +153,9 @@ pub struct Score {
     seen: Option<bool>,
     shifts: VecDeque<bool>,
     next_bank: usize,
-    tracks: HashMap<String, Option<String>>,
+    units: HashMap<String, (Option<String>, u32)>,
+    /// The modifiers on, one bit each, as the original keeps them.
+    modifiers: u16,
 }
 
 impl Score {
@@ -131,13 +183,50 @@ impl Score {
             seen: None,
             shifts: VecDeque::new(),
             next_bank: AREA_BANK,
-            tracks: HashMap::new(),
+            units: HashMap::new(),
+            modifiers: 0,
         }
     }
 
-    /// The track of a unit, read once.
-    pub fn track_of(&mut self, unit: &str, level: impl FnOnce() -> Option<Vec<u8>>) -> Option<String> {
-        self.tracks.entry(unit.to_string()).or_insert_with(|| level().as_deref().and_then(level_track)).clone()
+    /// The track and the flags of a unit, read once.
+    pub fn unit_of(&mut self, unit: &str, level: impl FnOnce() -> Option<Vec<u8>>) -> (Option<String>, u32) {
+        self.units
+            .entry(unit.to_string())
+            .or_insert_with(|| level().map_or((None, 0), |bytes| (level_track(&bytes), level_flags(&bytes))))
+            .clone()
+    }
+
+    /// Turn a modifier on or off: the scripts' `game.87` and `game.88`.
+    pub fn modifier(&mut self, modifier: usize, on: bool) {
+        if let Some(Some((variable, value))) = MODIFIER_ON.get(modifier) {
+            let value = if on { *value } else { 0 };
+            self.with_music(|music| music.variables[*variable] = value);
+        }
+    }
+
+    /// Turn a modifier on or off when it changes.
+    fn turn(&mut self, modifier: u8, on: bool) {
+        let bit = 1 << modifier;
+        if on != (self.modifiers & bit != 0) {
+            self.modifier(usize::from(modifier), on);
+        }
+        self.modifiers = if on { self.modifiers | bit } else { self.modifiers & !bit };
+    }
+
+    /// One frame of the player in a level with these flags: the original's
+    /// interactive music. The modifiers without variables are left out.
+    pub fn follow(&mut self, flags: u32, player: Player) {
+        for (flag, modifier) in LEVEL_MODIFIERS {
+            self.turn(modifier, flags & flag != 0);
+        }
+        self.turn(5, player.mode & MODE_MODIFIER_5 != 0);
+        let asked = [player.mode & MODE_MODIFIER_3 != 0, player.sensed, false, false];
+        let mood = MOOD_FLAGS.iter().zip(asked).find(|((flag, _), asked)| flags & flag != 0 || *asked).map_or(0, |((_, modifier), _)| *modifier);
+        self.modifiers &= !MOOD_BITS;
+        self.modifier(usize::from(mood), true);
+        if mood != 0 {
+            self.modifiers |= 1 << mood;
+        }
     }
 
     fn with_music<T>(&self, work: impl FnOnce(&mut Music) -> T) -> T {
@@ -281,6 +370,62 @@ mod tests {
             let mut out = vec![0.0; 2 * 735];
             tune.lock().unwrap().add_to(&mut out, 2, 44_100);
         }
+    }
+
+    fn variables(tune: &Arc<Mutex<Tune>>, which: &[usize]) -> Vec<u8> {
+        let tune = tune.lock().unwrap();
+        which.iter().map(|&variable| tune.music.variables[variable]).collect()
+    }
+
+    #[test]
+    fn the_level_flags_and_the_player_set_the_mood_by_precedence() {
+        let (mut score, tune) = score(Arc::new(StdMutex::new(Vec::new())));
+        for (flags, player, mood) in [
+            (0, Player::default(), 0),
+            (0x20, Player::default(), 2),
+            (0x24, Player::default(), 1),
+            (0x2C, Player::default(), 3),
+            (0x20, Player { sensed: true, ..Player::default() }, 3),
+            (0x08, Player { mode: MODE_MODIFIER_3, sensed: false }, 4),
+            (0x3C, Player::default(), 4),
+            (0, Player::default(), 0),
+        ] {
+            score.follow(flags, player);
+            assert_eq!(variables(&tune, &[0]), [mood], "flags {flags:#x} {player:?}");
+        }
+    }
+
+    #[test]
+    fn level_modifiers_change_their_variable_only_when_they_change() {
+        let (mut score, tune) = score(Arc::new(StdMutex::new(Vec::new())));
+        let all = [1, 2, 3, 0x7C, 0x7D, 0x7E];
+        score.follow(0x4702, Player { mode: MODE_MODIFIER_5, sensed: false });
+        assert_eq!(variables(&tune, &all), [1, 1, 1, 1, 1, 1]);
+        // The scripts turn one off; while the flag stays, the original leaves it off.
+        score.modifier(11, false);
+        score.follow(0x4702, Player { mode: MODE_MODIFIER_5, sensed: false });
+        assert_eq!(variables(&tune, &[0x7C]), [0]);
+        score.follow(0, Player::default());
+        assert_eq!(variables(&tune, &all), [0; 6]);
+        // A modifier the level never touches stays as the scripts left it.
+        score.modifier(13, true);
+        score.follow(0, Player::default());
+        assert_eq!(variables(&tune, &[0x78]), [1]);
+        score.modifier(13, false);
+        score.modifier(7, true);
+        score.modifier(99, true);
+        assert_eq!(variables(&tune, &[0x78]), [0]);
+    }
+
+    #[test]
+    fn the_flags_are_read_from_the_level_header() {
+        let mut level = vec![0u8; 0x100];
+        level[FLAGS_AT..FLAGS_AT + 4].copy_from_slice(&0x4402u32.to_le_bytes());
+        assert_eq!(level_flags(&level), 0x4402);
+        assert_eq!(level_flags(&[0; 8]), 0);
+        let (mut score, _) = score(Arc::new(StdMutex::new(Vec::new())));
+        assert_eq!(score.unit_of("x", || Some(level.clone())), (None, 0x4402));
+        assert_eq!(score.unit_of("x", || panic!("read once")), (None, 0x4402));
     }
 
     #[test]

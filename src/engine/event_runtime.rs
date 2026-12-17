@@ -30,6 +30,10 @@ use crate::event_script::{self, EventScript};
 use crate::level::{self, TerrainGroup};
 use crate::level_edit::{self, Experience};
 
+/// The game attributes that turn a music modifier on and off.
+const MODIFIER_ON: u16 = 0x87;
+const MODIFIER_OFF: u16 = 0x88;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Id {
     Desc(u16),
@@ -316,6 +320,8 @@ pub struct EventRuntime {
     /// Which of an object's sounds the script speaks of, and what it asked.
     sound: usize,
     sound_orders: Vec<SoundOrder>,
+    /// The music modifiers the scripts turned on or off.
+    music_orders: Vec<(usize, bool)>,
     player_orders: Vec<PlayerOrder>,
 }
 
@@ -452,7 +458,7 @@ impl EventRuntime {
         let room = read_u32(&data, 0).filter(|room| *room != 0).map(|room| room as usize).unwrap_or(0);
         let signal_table = if room == 0 { 0 } else { read_u32(&data, room + 0x50).unwrap_or(0) as usize };
         let trigger_faces = level::trigger_faces(&data).unwrap_or_default();
-        let mut runtime = Self { data, script, states, positions, placed, here: HashMap::new(), pending, spent: HashSet::new(), once: false, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), movers: HashMap::new(), path_orders: Vec::new(), signal_values: HashMap::new(), signal_blocks, fired: Vec::new(), terrain: world.room.groups.clone(), switches: HashMap::new(), worked: HashMap::new(), orders: Vec::new(), actions: 0, plane: None, trigger_faces, signal_table, previous_player: None, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, next_levels: NextLevels::around(world), behind: SceneView::default(), camera_tilt: 0, camera_roll: 0, camera_distance: 0, camera_focus: [None, None], shot: None, watched: None, roll: Roll::default(), bigfile: bigfile.to_path_buf(), voices: None, voice_end: 0, clips: HashMap::new(), cast_orders: Vec::new(), sound: 0, sound_orders: Vec::new(), player_orders: Vec::new() };
+        let mut runtime = Self { data, script, states, positions, placed, here: HashMap::new(), pending, spent: HashSet::new(), once: false, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), movers: HashMap::new(), path_orders: Vec::new(), signal_values: HashMap::new(), signal_blocks, fired: Vec::new(), terrain: world.room.groups.clone(), switches: HashMap::new(), worked: HashMap::new(), orders: Vec::new(), actions: 0, plane: None, trigger_faces, signal_table, previous_player: None, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, next_levels: NextLevels::around(world), behind: SceneView::default(), camera_tilt: 0, camera_roll: 0, camera_distance: 0, camera_focus: [None, None], shot: None, watched: None, roll: Roll::default(), bigfile: bigfile.to_path_buf(), voices: None, voice_end: 0, clips: HashMap::new(), cast_orders: Vec::new(), sound: 0, sound_orders: Vec::new(), music_orders: Vec::new(), player_orders: Vec::new() };
         runtime.signal(UNIT_LOADED);
         Some(runtime)
     }
@@ -890,6 +896,12 @@ impl EventRuntime {
         std::mem::take(&mut self.sound_orders)
     }
 
+    /// The music modifiers the scripts turned on (`game.87`) or off
+    /// (`game.88`) since the last call.
+    pub fn take_music_orders(&mut self) -> Vec<(usize, bool)> {
+        std::mem::take(&mut self.music_orders)
+    }
+
     /// Work a door or switch from a script. A false value asks the opposite.
     fn order(&mut self, instance: u32, attr: u16, holds: bool) {
         let order = match (attr, holds) {
@@ -1139,6 +1151,11 @@ impl EventRuntime {
                 }
                 Val::Obj(Kind::Game, Id::Game) => {
                     if let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos) {
+                        if matches!(*attr, MODIFIER_ON | MODIFIER_OFF)
+                            && let Ok(modifier) = usize::try_from(value)
+                        {
+                            self.music_orders.push((modifier, *attr == MODIFIER_ON));
+                        }
                         self.game_values.insert((*attr, inline.clone()), value);
                     }
                 }
@@ -1442,7 +1459,7 @@ mod tests {
             voice_end: 0,
             clips: HashMap::new(),
             cast_orders: Vec::new(), sound: 0, sound_orders: Vec::new(),
-            player_orders: Vec::new(),
+            music_orders: Vec::new(), player_orders: Vec::new(),
         }
     }
 
@@ -1702,6 +1719,23 @@ mod tests {
         let mut armed = Vec::new();
         assert_eq!(rt.exec_action(&write, 0, 0, 0, [0; 3], &mut armed), None);
         assert!(rt.eval_condition(&read(0x24), 0, 0, [0; 3]));
+    }
+
+    #[test]
+    fn game_87_and_88_turn_music_modifiers_on_and_off() {
+        let mut rt = runtime();
+        let set = |attr, value| vec![
+            Step { word: 0, op: StepOp::PushGame },
+            Step { word: 1, op: StepOp::Attr { target: Kind::Game, attr, inline: Vec::new() } },
+            Step { word: 2, op: StepOp::PushConst(value) },
+            Step { word: 3, op: StepOp::Assign },
+        ];
+        let mut armed = Vec::new();
+        for (attr, value) in [(0x87, 13), (0x88, 13), (0xA8, 13)] {
+            assert_eq!(rt.exec_action(&set(attr, value), 0, 0, 0, [0; 3], &mut armed), None);
+        }
+        assert_eq!(rt.take_music_orders(), [(13, true), (13, false)]);
+        assert!(rt.take_music_orders().is_empty());
     }
 
     #[test]
