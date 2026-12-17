@@ -737,6 +737,8 @@ impl EventRuntime {
             (0x4D, Val::Facing(yaw)) => PlayerOrder::Face(raziels_angle(*yaw)),
             (0x50, Val::Facing(yaw)) => PlayerOrder::Turn(raziels_angle(*yaw)),
             (0x20, Val::Num(3)) => PlayerOrder::Stand,
+            (0x53, Val::Vec3(place)) => PlayerOrder::Look(*place),
+            (0x54, value) if !matches!(value, Val::Num(0)) => PlayerOrder::LookAway,
             _ => return,
         });
     }
@@ -757,6 +759,14 @@ impl EventRuntime {
             (0x4D, Val::Facing(rotation)) => {
                 placed.rotation = *rotation;
                 orders.push(CastOrder::Face(*rotation));
+            }
+            (0x4B | 0x72, Val::Vec3(place)) => {
+                self.here.insert(id, *place);
+                orders.push(CastOrder::Walk(*place));
+            }
+            (0x50, Val::Facing(rotation)) => {
+                placed.rotation = *rotation;
+                orders.push(CastOrder::Turn(rotation[2]));
             }
             (0x4E | 0x4F, _) => orders.push(CastOrder::Take(on == (attr == 0x4E))),
             _ => {}
@@ -1337,6 +1347,7 @@ impl EventRuntime {
                                         return Some((2, pc + 1));
                                     }
                                     (Id::Player, 0x4F) => self.player_orders.push(PlayerOrder::Release),
+                                    (Id::Player, 0x54) => self.player_orders.push(PlayerOrder::LookAway),
                                     _ => {}
                                 }
                             }

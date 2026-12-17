@@ -159,6 +159,7 @@ use crate::level::TerrainGroup;
 use crate::engine::movers::Mover;
 use crate::engine::picture::{Fade, Shake};
 use crate::engine::cast::{Cast, CastOrder, Manner};
+use crate::engine::gaze::Gaze;
 use crate::engine::soundscape::SoundOrder;
 use crate::engine::scenes::{PlayerOrder, Puppet, SceneCue, SceneView};
 use crate::engine::switches::{Switch, Use};
@@ -167,7 +168,8 @@ use crate::engine::interaction::{
 };
 use crate::engine::follow_camera::{FollowCamera, Followed};
 use crate::engine::live::{LiveArena, LiveId, LiveObject};
-use crate::engine::monster::{GROUND_PROBE_DEPTH, MonsterBrain, MonsterSetup};
+use crate::engine::monster::{Duty, GROUND_PROBE_DEPTH, MonsterBrain, MonsterSetup};
+use crate::engine::monster_fight::MonsterAct;
 use crate::engine::monster_hurt::Blow;
 use crate::engine::perception::{self, Prey, SenseTurns};
 use crate::engine::player_attack::Swing;
@@ -477,6 +479,7 @@ pub struct FrameState {
     pad: InputFrame,
     /// Raziel in the hands of a script, and what the window owes the scene.
     puppet: Option<Puppet>,
+    gaze: Gaze,
     fade: Fade,
     shake: Shake,
     scene_cues: Vec<SceneCue>,
@@ -615,6 +618,7 @@ impl FrameState {
             current_input: InputFrame::NONE,
             pad: InputFrame::NONE,
             puppet: None,
+            gaze: Gaze::default(),
             fade: Fade::default(),
             shake: Shake::default(),
             scene_cues: Vec::new(),
@@ -1252,9 +1256,14 @@ impl FrameState {
         std::mem::take(&mut self.sound_orders)
     }
 
+    pub fn gaze(&self) -> Gaze {
+        self.gaze
+    }
+
     /// Take the player out of a script's hands.
     fn let_go(&mut self) {
         self.frozen = false;
+        self.gaze = Gaze::Free;
         if self.puppet.take().is_some() {
             self.scene_cues.push(SceneCue::Release);
         }
@@ -1280,12 +1289,16 @@ impl FrameState {
         match order {
             PlayerOrder::Take => self.puppet = Some(Puppet::default()),
             PlayerOrder::Release => {
-                self.puppet = None;
+                (self.puppet, self.gaze) = (None, Gaze::Free);
                 self.scene_cues.push(SceneCue::Release);
             }
             PlayerOrder::Place(place) => _ = self.place_player(place),
             PlayerOrder::Face(yaw) => self.face_player(yaw as f32),
             PlayerOrder::Freeze(on) => self.frozen = on,
+            PlayerOrder::Look(place) => self.gaze = Gaze::At(place),
+            // Only a scene that holds him stops it.
+            PlayerOrder::LookAway if self.puppet.is_none() || self.gaze == Gaze::Free => {}
+            PlayerOrder::LookAway => self.gaze = Gaze::Kept,
             PlayerOrder::Voice(path) => self.scene_cues.push(SceneCue::Voice(path)),
             order => {
                 let clip = self.puppet.as_mut().and_then(|puppet| puppet.obey(&order));
@@ -1525,11 +1538,31 @@ impl FrameState {
                 }
                 self.set_solid(id);
             }
+            CastOrder::Walk(_) | CastOrder::Turn(_) => {
+                let duty = match order {
+                    CastOrder::Walk(place) => Duty::Walk(place),
+                    CastOrder::Turn(yaw) => Duty::Turn(yaw.into()),
+                    _ => return,
+                };
+                if let Some(brain) = self.monsters.get_mut(&id) {
+                    brain.send(duty);
+                    if let Duty::Walk(_) = duty {
+                        // Its own walk takes the place of the clip of a script.
+                        self.cast.release(id);
+                    }
+                }
+            }
             CastOrder::Take(false) if self.monsters.contains_key(&id) => {
                 self.cast.release(id);
                 self.cast.obey(id, CastOrder::Take(false));
             }
-            order => self.cast.obey(id, order),
+            order => {
+                // The clip of a script moves it from now on.
+                if let (CastOrder::Clip(_), Some(brain)) = (&order, self.monsters.get_mut(&id)) {
+                    brain.stop_duty();
+                }
+                self.cast.obey(id, order);
+            }
         }
     }
 
@@ -1599,16 +1632,20 @@ impl FrameState {
     /// Time stands still for the monsters of the other plane, so they are
     /// skipped.
     fn tick_monsters(&mut self) {
-        let Some(prey) = self.guest.or_else(|| self.prey()).filter(|_| !self.frozen) else {
+        let Some(prey) = self.guest.or_else(|| self.prey()) else {
             return;
         };
-        self.strike_monsters();
+        if !self.frozen {
+            self.strike_monsters();
+        }
+        // Held by a scene, they only do what it asks.
+        let acts = |id: LiveId, brain: &MonsterBrain| !self.frozen && self.cast.free(id) || brain.duty() && !self.cast.away(id);
         let spectral = self.realm.player_plane() == crate::engine::realm::Plane::Spectral;
         let zone = self.world.level.unit_id;
         let awake: Vec<LiveId> = self
             .monsters
             .iter()
-            .filter(|(id, brain)| brain.setup.spectral == spectral && self.cast.free(**id))
+            .filter(|(id, brain)| brain.setup.spectral == spectral && acts(**id, brain))
             .map(|(id, _)| *id)
             .collect();
         for id in &awake {
@@ -1624,7 +1661,11 @@ impl FrameState {
             let (Some(brain), Ok(object)) = (self.monsters.get_mut(id), self.live.get_mut(*id)) else {
                 continue;
             };
-            let act = brain.think(object.position, &prey, zone, &self.world.collision);
+            let act = if brain.duty() {
+                MonsterAct { step: brain.run_duty(object.position, &prey), damage: None }
+            } else {
+                brain.think(object.position, &prey, zone, &self.world.collision)
+            };
             if act.step != [0; 2] {
                 let spheres = brain.setup.moves.as_ref().map(|moves| Body::of(&moves.body));
                 let body = spheres.flatten().unwrap_or_default();
