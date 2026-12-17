@@ -506,6 +506,9 @@ pub struct SraFrame {
     pub channel_count: usize,
     /// One angle triple per slot, in slot order.
     pub angles: Vec<[f32; 3]>,
+    /// How far the clip puts each bone from its rest place, in its parent's
+    /// axes. Zero without [`SraAnimation::with_rest`].
+    pub shifts: Vec<[f32; 3]>,
 }
 
 /// Public descriptor of one located clip (packed frame table).
@@ -732,6 +735,9 @@ pub struct SraAnimation {
     clips: Vec<ClipTable>,
     slot_count: usize,
     stats: ClipScanStats,
+    /// Where the bones of the body that plays these clips rest. Empty when it
+    /// is not known: the clips then only turn the bones.
+    rest: Vec<[f32; 3]>,
 }
 
 /// One table located by the structural scan, with its byte extent and hash.
@@ -985,6 +991,7 @@ impl SraAnimation {
             clips,
             slot_count,
             stats,
+            rest: Vec::new(),
         })
     }
 
@@ -1043,7 +1050,16 @@ impl SraAnimation {
             clips,
             slot_count,
             stats,
+            rest: Vec::new(),
         })
+    }
+
+    /// The same clips for the body of `model`. A clip says where some bones are,
+    /// in place of where they rest, so it takes the body to know how far they
+    /// moved: without it a crouching monster hangs in the air.
+    pub fn with_rest(mut self, model: &crate::object::ObjectModel) -> Self {
+        self.rest = model.bones.iter().map(|bone| bone.local.map(f32::from)).collect();
+        self
     }
 
     /// How the extended enumeration classified this file.
@@ -1193,6 +1209,16 @@ impl SraAnimation {
         time: u64,
         policy: PlaybackLoop,
     ) -> Result<Vec<[f32; 3]>, String> {
+        self.frame_at_time(clip, time, policy).map(|frame| frame.angles)
+    }
+
+    /// The poses of one clip at `time` units, blended like
+    /// [`Self::angles_at_time`]. The places of the bones blend the same way.
+    pub fn poses_at_time(&self, clip: usize, time: u64, policy: PlaybackLoop) -> Result<Vec<SlotPose>, String> {
+        self.frame_at_time(clip, time, policy).map(|frame| self.poses(&frame))
+    }
+
+    fn frame_at_time(&self, clip: usize, time: u64, policy: PlaybackLoop) -> Result<SraFrame, String> {
         let divisor = u64::try_from(self.divisor_of(clip).map_err(|e| e.to_string())?)
             .ok()
             .filter(|&value| value > 0)
@@ -1207,12 +1233,14 @@ impl SraAnimation {
             PlaybackLoop::Once if key + 1 >= count => (count - 1, count - 1, 0),
             PlaybackLoop::Once => (key, key + 1, (time % divisor) * 4096 / divisor),
         };
-        let current = self.decode_clip_index(clip, index as usize)?.angles;
+        let mut current = self.decode_clip_index(clip, index as usize)?;
         if fraction == 0 || next == index {
             return Ok(current);
         }
-        let following = self.decode_clip_index(clip, next as usize)?.angles;
-        Ok(blend_angles(&current, &following, fraction as f32))
+        let following = self.decode_clip_index(clip, next as usize)?;
+        current.angles = blend_angles(&current.angles, &following.angles, fraction as f32);
+        current.shifts = blend_angles(&current.shifts, &following.shifts, fraction as f32);
+        Ok(current)
     }
 
     /// Palette frame index for one canonical tick in one clip.
@@ -1275,19 +1303,32 @@ impl SraAnimation {
     pub fn decode_clip_index(&self, clip: usize, frame_index: usize) -> Result<SraFrame, String> {
         let table = self.clip_at(clip).map_err(|error| error.to_string())?;
         let packed = self.table(clip)?;
-        let decoded = packed_channel::decode_inline_channel(&packed, self.slot_count, frame_index)?;
+        let lanes = packed_channel::decode_inline_lanes(&packed, self.slot_count, frame_index)?;
+        let planes = packed.bit_planes(self.slot_count)?;
+        let mut shifts = vec![[0.0; 3]; lanes.len()];
+        // The first bone's lanes are the travel of the whole body
+        // ([`crate::monster_moves::MonsterClip`]), not a place in the pose.
+        for (slot, shift) in shifts.iter_mut().enumerate().skip(1) {
+            let Some(rest) = self.rest.get(slot) else { break };
+            let mask = planes.slot_mask(slot)?;
+            for axis in 0..3 {
+                if mask & (1 << (8 + axis)) != 0 {
+                    shift[axis] = lanes[slot][8 + axis] - rest[axis];
+                }
+            }
+        }
         Ok(SraFrame {
-            frame_index: decoded.frame_index,
+            frame_index,
             frame_count: usize::from(table.header.frame_count),
             channel_count: usize::from(table.header.table_count),
-            angles: decoded.slots.iter().map(|slot| slot.angles).collect(),
+            angles: lanes.iter().map(|lane| [lane[0], lane[1], lane[2]]).collect(),
+            shifts,
         })
     }
 
     /// Decode one palette frame of one clip, keeping all twelve lanes.
     ///
-    /// Offline metrics need the translation lanes the angle-only
-    /// [`Self::decode_clip_index`] discards. The lane order is angle `0..=2`,
+    /// Offline metrics need the translation lanes as the file holds them. The lane order is angle `0..=2`,
     /// scale `4..=6`, translation `8..=10` (`docs/notes/packed-channel-format.md`).
     pub fn decode_clip_lanes(
         &self,
@@ -1339,7 +1380,11 @@ impl SraAnimation {
 
     /// The slot-pose list for `frame`, ready for the hierarchical skinner.
     pub fn poses(&self, frame: &SraFrame) -> Vec<SlotPose> {
-        poses_from_angles(&frame.angles)
+        let mut poses = poses_from_angles(&frame.angles);
+        for (pose, shift) in poses.iter_mut().zip(&frame.shifts) {
+            pose[10..].copy_from_slice(shift);
+        }
+        poses
     }
 
     /// Decode the tick's frame of one clip under the playback clock and build
@@ -1854,12 +1899,6 @@ impl ClipSelector {
     }
 }
 
-/// Build the 13-float angle-form slot pose list from decoded binary angles.
-///
-/// The nine rotation floats are [`rotation_from_binary_angles`]'s
-/// `Rz(c) * Ry(b) * Rx(a)` matrix. Translation stays zero and the scale marker
-/// stays zero; the packed translation lanes are consumed by the decoder but not
-/// applied by this presentation path yet.
 /// Per-lane blend with the half-turn wrap (4096 binary units per turn).
 pub fn blend_angles(current: &[[f32; 3]], next: &[[f32; 3]], fraction: f32) -> Vec<[f32; 3]> {
     current
@@ -1879,6 +1918,11 @@ pub fn blend_angles(current: &[[f32; 3]], next: &[[f32; 3]], fraction: f32) -> V
         .collect()
 }
 
+/// Build the 13-float angle-form slot pose list from decoded binary angles.
+///
+/// The nine rotation floats are [`rotation_from_binary_angles`]'s
+/// `Rz(c) * Ry(b) * Rx(a)` matrix. The scale marker and the translation stay
+/// zero; [`SraAnimation::poses`] adds where the clip puts the bones.
 pub fn poses_from_angles(angles: &[[f32; 3]]) -> Vec<SlotPose> {
     angles
         .iter()
@@ -2096,7 +2140,9 @@ mod tests {
         let slot_count = masks.len();
         let stride_bits = ((3 * slot_count + 7) / 8) * 8;
         let block_base = 0x20;
-        let mut record = vec![0u8; block_base + 1 + stride_bits / 8];
+        // The places have a plane of their own, after the one of the angles.
+        let places = masks.iter().any(|mask| mask >> 8 != 0);
+        let mut record = vec![0u8; block_base + 1 + stride_bits / 8 * (1 + usize::from(places))];
         record[0] = 3;
         record[4..6].copy_from_slice(&frame_count.to_le_bytes());
         record[6..8].copy_from_slice(&divisor.to_le_bytes());
@@ -2104,11 +2150,11 @@ mod tests {
             record[8 + pair * 4..10 + pair * 4].copy_from_slice(&frame_count.to_le_bytes());
             record[10 + pair * 4..12 + pair * 4].copy_from_slice(&divisor.to_le_bytes());
         }
-        record[block_base] = 0x01;
+        record[block_base] = if places { 0x05 } else { 0x01 };
         for (slot, mask) in masks.iter().enumerate() {
-            for lane in 0..3 {
+            for lane in (0..3).chain(8..11) {
                 if mask & (1 << lane) != 0 {
-                    let bit = block_base * 8 + 8 + 3 * slot + lane;
+                    let bit = block_base * 8 + 8 + 3 * slot + lane % 8 + lane / 8 * stride_bits;
                     record[bit / 8] |= 1 << (bit % 8);
                 }
             }
@@ -2703,6 +2749,22 @@ mod tests {
         let wrapped = sra_blend_expected(key(2), key(0), 2048.0);
         assert_eq!(at(250, PlaybackLoop::Loop), wrapped, "loop blends the last key into key 0");
         assert_eq!(blend_angles(&[[4000.0, 0.0, 0.0]], &[[100.0, 0.0, 0.0]], 2048.0)[0][0], 4098.0);
+    }
+
+    #[test]
+    fn a_clip_puts_a_bone_in_place_of_its_rest() {
+        // Both bones turn and have a height; only the second one is a place.
+        let record = palette_record(&[0x401, 0x401], 2, 100, &[&[0.0, 0.0], &[7.0, 7.0], &[0.0, 0.0], &[250.0, 150.0]]);
+        let mut animation = SraAnimation::load(multi_record_container(&[record]), 2).expect("one clip");
+        let place = |animation: &SraAnimation, time| {
+            let poses = animation.poses_at_time(0, time, PlaybackLoop::Once).expect("poses");
+            [poses[0][12], poses[1][10], poses[1][12]]
+        };
+        assert_eq!(place(&animation, 0), [0.0; 3], "the body is not known");
+        animation.rest = vec![[0.0; 3], [30.0, 0.0, 300.0]];
+        assert_eq!(place(&animation, 0), [0.0, 0.0, -50.0], "what the clip leaves out stays at rest");
+        assert_eq!(place(&animation, 50), [0.0, 0.0, -100.0]);
+        assert_eq!(place(&animation, 100), [0.0, 0.0, -150.0]);
     }
 
     fn sra_blend_expected(a: f32, b: f32, fraction: f32) -> f32 {

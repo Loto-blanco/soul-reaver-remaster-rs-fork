@@ -1179,7 +1179,7 @@ impl ActorAnimation {
     ///
     /// - the section clock advances `rate / 60 * speed >> 12` units per tick
     ///   from the record's start time;
-    /// - key frames are blended ([`SraAnimation::angles_at_time`]);
+    /// - key frames are blended ([`SraAnimation::poses_at_time`]);
     /// - a clip switch with interpolation frames slerps from the pose shown at
     ///   the switch to the new clip's start pose over `frames * 100` units, and
     ///   the new clip only starts advancing once that interpolation ends;
@@ -1400,8 +1400,7 @@ impl ActorAnimation {
     }
 
     fn clip_poses(&self, clip: usize, time: u64, policy: PlaybackLoop) -> Option<Vec<SlotPose>> {
-        let angles = self.animation.angles_at_time(clip, time, policy).ok()?;
-        Some(crate::sra::poses_from_angles(&angles))
+        self.animation.poses_at_time(clip, time, policy).ok()
     }
 
     /// The bounded per-actor diagnostic line.
@@ -1522,7 +1521,7 @@ impl ActorAnimations {
             // cannot play a clip either. It is reported as unresolved (rest),
             // not as a hard failure: one unreadable body must not stop the
             // window, and a wrong slot count is a reason to stay at rest.
-            let Some(animation) = assets.clips(path, slots) else {
+            let Some(animation) = assets.clips(path, &object.name) else {
                 unresolved.push(UnresolvedActor {
                     id,
                     name: object.name.clone(),

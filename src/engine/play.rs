@@ -47,7 +47,7 @@ use crate::engine::input::{InputButton, InputEvent};
 use crate::engine::event_runtime::EventRuntime;
 use crate::engine::movers::{Mover, Shape};
 use crate::engine::switches::Switch;
-use crate::switch_data::{RAZIEL_SLOTS, SwitchModel};
+use crate::switch_data::SwitchModel;
 use crate::engine::interaction::{InteractAt, InteractTrigger};
 use crate::engine::live::LiveId;
 use crate::engine::render_backend::RenderBackend;
@@ -1321,7 +1321,8 @@ pub fn run(options: &PlayOptions) -> Result<(), RunError> {
                         "cannot resolve the player model '{PLAYER_NAME}' for --sra"
                     ))
                 })?;
-                Some(crate::sra::SraAnimation::load(bytes, slots).map_err(RunError::Scene)?)
+                let animation = crate::sra::SraAnimation::load(bytes, slots).map_err(RunError::Scene)?;
+                Some(assets.fitted(animation, PLAYER_NAME))
             }
             None => None,
         }
@@ -2874,11 +2875,7 @@ fn open_window(
     let cutscene_animation = script_anim.as_ref().and_then(|anim| {
         let directory = actor_dir.as_deref()?;
         let path = directory.join(format!("{}.SRA", anim.host.to_ascii_uppercase()));
-        let bytes = std::fs::read(&path).ok()?;
-        let slots = assets.bone_count(PLAYER_NAME)?;
-        crate::sra::SraAnimation::load_beside(&path, bytes, slots)
-            .ok()
-            .map(std::sync::Arc::new)
+        assets.clips(&path, PLAYER_NAME)
     });
     let actor_store = options.labels_store_sources();
     let actor_exclude = options.sra.is_some().then(|| frame.player()).flatten();
@@ -2982,7 +2979,6 @@ fn open_window(
         script_puppet_started: false,
         script_puppet_ended: false,
         scene_voice: None,
-        scene_hosts: BTreeMap::new(),
         scene_clips: 0,
         explicit_cutscene: options.cutscene.is_some(),
         mute: options.mute,
@@ -3662,29 +3658,10 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (year + i64::from(month <= 2), month as u32, day as u32)
 }
 
-/// The clips of some objects read for the bodies of others, by both names.
-type LentClips = BTreeMap<(String, String), Option<Arc<crate::sra::SraAnimation>>>;
-
-/// The clips of `host` for the body of `body`, read once.
-fn lent_clips(
-    known: &mut LentClips,
-    assets: &mut SceneAssets,
-    bigfile: &Path,
-    host: &str,
-    body: &str,
-) -> Option<Arc<crate::sra::SraAnimation>> {
-    let key = (host.to_ascii_uppercase(), body.to_ascii_uppercase());
-    if let Some(clips) = known.get(&key) {
-        return clips.clone();
-    }
-    let read = |slots| {
-        let path = clips_beside(bigfile)?.join(format!("{}.SRA", key.0));
-        let bytes = std::fs::read(&path).ok()?;
-        crate::sra::SraAnimation::load_beside(&path, bytes, slots).ok().map(Arc::new)
-    };
-    let clips = assets.bone_count(body).and_then(read);
-    known.insert(key, clips.clone());
-    clips
+/// The clips of `host` for the body of `body`.
+fn lent_clips(assets: &mut SceneAssets, bigfile: &Path, host: &str, body: &str) -> Option<Arc<crate::sra::SraAnimation>> {
+    let path = clips_beside(bigfile)?.join(format!("{}.SRA", host.to_ascii_uppercase()));
+    assets.clips(&path, body)
 }
 
 /// A monster without a clip file still turns.
@@ -3794,7 +3771,6 @@ struct PlayApp {
     /// The voice of the scenes the simulation runs, the clips that other objects
     /// lend the player in them, and how many clips they started.
     scene_voice: Option<VoicePlayer>,
-    scene_hosts: LentClips,
     scene_clips: u64,
     /// `--cutscene` was explicit: unit changes never replace its timeline.
     explicit_cutscene: bool,
@@ -3835,7 +3811,7 @@ impl PlayApp {
 
     /// The clips of the object `host`, for the player's skeleton.
     fn host_animation(&mut self, host: &str) -> Option<std::sync::Arc<crate::sra::SraAnimation>> {
-        lent_clips(&mut self.scene_hosts, &mut self.assets, &self.bigfile, host, PLAYER_NAME)
+        lent_clips(&mut self.assets, &self.bigfile, host, PLAYER_NAME)
     }
 
     /// Show and play what the scenes of the simulation ask for.
@@ -4002,8 +3978,8 @@ impl PlayApp {
         };
         look.actors.follow_monsters(unit.monsters());
         look.actors.follow_switches(unit.switches());
-        let (known, assets, bigfile) = (&mut self.scene_hosts, &mut self.assets, &self.bigfile);
-        look.actors.follow_cast(unit.cast(), |host, body| lent_clips(known, assets, bigfile, host, body));
+        let (assets, bigfile) = (&mut self.assets, &self.bigfile);
+        look.actors.follow_cast(unit.cast(), |host, body| lent_clips(assets, bigfile, host, body));
         let ticks = self.frame.ticks();
         let mut poses = look.actors.poses(unit.live(), ticks, self.anim_fps, self.anim_policy, None, None);
         turn_monsters(&mut poses, unit);
@@ -4214,7 +4190,7 @@ impl PlayApp {
     fn borrowed_animation(&mut self) -> Option<Arc<crate::sra::SraAnimation>> {
         let lender = self.frame.player_borrows()?;
         let (_, path) = self.actor_sources.as_ref()?.directory().resolve(lender)?;
-        self.assets.clips(path, RAZIEL_SLOTS)
+        self.assets.clips(path, PLAYER_NAME)
     }
 
     /// Every live actor's pose for this frame.
@@ -4241,8 +4217,8 @@ impl PlayApp {
         }
         self.actors.follow_monsters(self.frame.monsters());
         self.actors.follow_switches(self.frame.switches());
-        let (known, assets, bigfile) = (&mut self.scene_hosts, &mut self.assets, &self.bigfile);
-        self.actors.follow_cast(self.frame.cast(), |host, body| lent_clips(known, assets, bigfile, host, body));
+        let (assets, bigfile) = (&mut self.assets, &self.bigfile);
+        self.actors.follow_cast(self.frame.cast(), |host, body| lent_clips(assets, bigfile, host, body));
         let borrowed = self.borrowed_animation();
         self.actors.lend_player(player, borrowed);
         self.actors.follow_player(player, tick, self.frame.player_clip().map(Into::into));

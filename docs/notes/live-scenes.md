@@ -121,8 +121,6 @@ gives them back (`huba4`), or because the level's own scene runs at the same tim
 - When a clip that a monster plays once ends, it goes back to what it does by
   itself. That is how the idle state seems to work; it was not compared with the
   running game.
-- What bodies do up and down in a clip is not applied, so the two enemies of
-  `train9` crouch above the floor.
 - A shot that starts from the camera behind Raziel goes from its usual place, not
   from where the mouse turned it. Back from a scene the camera cuts.
 - `chrono1 -5` ends in black on purpose: `game.91` then ends that part of the game,

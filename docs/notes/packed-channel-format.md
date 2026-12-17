@@ -216,6 +216,20 @@ The engine pre-writes the scale (`4096.0`) and the descriptor translation before
 the stream runs; a set scale or translation bit overrides those lanes. For the
 angle-only decode, only lanes 0-2 and the angle plane are needed.
 
+### What the translation lanes mean
+
+- A set lane is where the bone is in its parent's axes, **in place of** the rest
+  offset of that axis. An axis without a lane keeps its rest offset. This is how
+  a body crouches: the clip lowers the pelvis, and the legs bend.
+- The lanes of bone 0 are not a place. Each key holds the travel of the interval
+  it opens, for the whole object, and the pose leaves bone 0 where it is
+  (`src/monster_moves.rs`).
+- Between two keys the translation blends like the angles.
+
+`SraAnimation::with_rest` gives the clips the rest offsets of the body that plays
+them, also when they come from another object. Without it the poses only turn the
+bones. The scale lanes are read and not applied.
+
 ## Now implemented in
 
 The decoder above is implemented in `src/packed_channel.rs` (pure, no I/O, not
