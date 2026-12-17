@@ -803,7 +803,7 @@ fn quaternion(pose: &SlotPose) -> [f32; 4] {
 }
 
 /// Spherical interpolation of the rotation, linear for scale and translation.
-fn slerp_pose(from: &SlotPose, to: &SlotPose, t: f32) -> SlotPose {
+pub(crate) fn slerp_pose(from: &SlotPose, to: &SlotPose, t: f32) -> SlotPose {
     let (a, mut b) = (quaternion(from), quaternion(to));
     let mut dot: f32 = a.iter().zip(&b).map(|(x, y)| x * y).sum();
     if dot < 0.0 {

@@ -1,10 +1,12 @@
-//! Plays the sound effects: up to 24 at a time, mixed as the original does
-//! (`docs/notes/sounds.md`). Only the window opens an output device.
+//! Plays the sound effects, up to 24 at a time and mixed as the original does
+//! (`docs/notes/sounds.md`), and the music over them (`docs/notes/music.md`).
+//! Only the window opens an output device.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::engine::noises::{Ears, Heard};
+use crate::engine::score::Tune;
 use crate::engine::voice::open_output;
 use crate::sfx::{Sounds, Tone, Wave};
 
@@ -43,9 +45,16 @@ impl Sounding {
     }
 }
 
-/// Add every voice to `out`, interleaved by `channels`.
+/// Every voice in `out`, interleaved by `channels`.
+#[cfg(test)]
 fn mix(voices: &mut Vec<Sounding>, out: &mut [f32], channels: usize, rate: u32) {
     out.fill(0.0);
+    add(voices, out, channels, rate);
+    out.iter_mut().for_each(|value| *value = value.clamp(-1.0, 1.0));
+}
+
+/// Add every voice to `out`, interleaved by `channels`.
+fn add(voices: &mut Vec<Sounding>, out: &mut [f32], channels: usize, rate: u32) {
     voices.retain_mut(|voice| {
         for frame in out.chunks_exact_mut(channels.max(1)) {
             let Some(value) = voice.next(rate) else { return false };
@@ -58,7 +67,6 @@ fn mix(voices: &mut Vec<Sounding>, out: &mut [f32], channels: usize, rate: u32) 
         }
         true
     });
-    out.iter_mut().for_each(|value| *value = value.clamp(-1.0, 1.0));
 }
 
 /// Volumes go by squares: 127 is all and 63 a quarter.
@@ -94,14 +102,18 @@ pub struct Speakers {
 }
 
 impl Speakers {
-    /// The sounds of an archive on the default device, and why there is none.
-    pub fn open(bigfile: &Path) -> (Self, Option<String>) {
+    /// The sounds of an archive and the music on the default device, and why
+    /// there is none.
+    pub fn open(bigfile: &Path, tune: Arc<Mutex<Tune>>) -> (Self, Option<String>) {
         let voices: Arc<Mutex<Vec<Sounding>>> = Arc::default();
         let (sounds, output) = match Sounds::load(bigfile) {
             Ok(sounds) => {
                 let shared = voices.clone();
                 let fill = move |out: &mut [f32], channels: usize, rate: u32| {
-                    mix(&mut shared.lock().unwrap_or_else(PoisonError::into_inner), out, channels, rate);
+                    out.fill(0.0);
+                    add(&mut shared.lock().unwrap_or_else(PoisonError::into_inner), out, channels, rate);
+                    tune.lock().unwrap_or_else(PoisonError::into_inner).add_to(out, channels, rate);
+                    out.iter_mut().for_each(|value| *value = value.clamp(-1.0, 1.0));
                 };
                 (sounds, open_output(fill))
             }
@@ -112,6 +124,11 @@ impl Speakers {
             Err(reason) => (None, Some(reason)),
         };
         (Self { sounds, output, voices, names: 0 }, reason)
+    }
+
+    /// Whether a device plays what is asked.
+    pub fn sounding(&self) -> bool {
+        self.output.is_some()
     }
 
     fn voices(&self) -> MutexGuard<'_, Vec<Sounding>> {

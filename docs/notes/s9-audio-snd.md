@@ -164,6 +164,10 @@ community convention, not a parsed fact, and 22050 remains a plausible
 alternative (it would double every duration in the table above). Any slice that
 prints a duration must label the rate as chosen.
 
+**Answered by the executable** ([`music.md`](music.md) §6): the game's chip
+emulator plays pitch 4096, a zone's root key, at 44100 samples a second. 44100
+is the rate.
+
 ## Ruled out
 
 | Hypothesis | Verdict | Why |
@@ -179,11 +183,14 @@ prints a duration must label the rate as chosen.
 
 ## Still unknown
 
-- Label offset table base and semantics (50 entries on `ALMA`, small values).
-- Reverb mode/depth semantics (`4` / `6000` on `ALMA`).
-- Whether 44100 or 22050 is the intended playback rate.
-- Zone `mode`, `max bend`, ADSR1/ADSR2 encoding beyond "SPU format" per the
-  wiki - not needed to decode a sample, needed for sequence playback.
+Answered since in [`music.md`](music.md):
+- Labels: places to jump to, counted from the start of the track that jumps (§1).
+- Reverb mode and depth in the header: never read. The game sets the chip's
+  reverb once, to mode 3 at depth 10000 (`music.md` §6, §7).
+- Rate: pitch 4096 plays 44100 samples a second (§6).
+- Zone mode (4 feeds the reverb), bend range and the ADSR words (§5, §6).
+
+Still open:
 - Whether any other build ships the `prototype` or `gex` header revisions.
 
 ## Legal

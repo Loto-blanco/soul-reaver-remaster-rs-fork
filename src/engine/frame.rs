@@ -159,7 +159,9 @@ use crate::level::TerrainGroup;
 use crate::engine::movers::Mover;
 use crate::engine::picture::{Fade, Shake};
 use crate::engine::cast::{Cast, CastOrder, Manner};
-use crate::engine::soundscape::SoundOrder;
+use crate::engine::gaze::Gaze;
+use crate::engine::lighting::Shine;
+use crate::engine::soundscape::{Cue, SoundOrder};
 use crate::engine::scenes::{PlayerOrder, Puppet, SceneCue, SceneView};
 use crate::engine::switches::{Switch, Use};
 use crate::engine::interaction::{
@@ -167,7 +169,8 @@ use crate::engine::interaction::{
 };
 use crate::engine::follow_camera::{FollowCamera, Followed};
 use crate::engine::live::{LiveArena, LiveId, LiveObject};
-use crate::engine::monster::{GROUND_PROBE_DEPTH, MonsterBrain, MonsterSetup};
+use crate::engine::monster::{Duty, GROUND_PROBE_DEPTH, MonsterBrain, MonsterSetup};
+use crate::engine::monster_fight::MonsterAct;
 use crate::engine::monster_hurt::Blow;
 use crate::engine::perception::{self, Prey, SenseTurns};
 use crate::engine::player_attack::Swing;
@@ -477,11 +480,16 @@ pub struct FrameState {
     pad: InputFrame,
     /// Raziel in the hands of a script, and what the window owes the scene.
     puppet: Option<Puppet>,
+    gaze: Gaze,
+    /// How the scripts have Raziel lit.
+    player_shine: Shine,
     fade: Fade,
     shake: Shake,
     scene_cues: Vec<SceneCue>,
     /// What the scripts asked of the sounds. Only a window takes them.
     sound_orders: Vec<SoundOrder>,
+    music_orders: Vec<(usize, bool)>,
+    sound_cues: Vec<Cue>,
     /// A script stopped the monsters.
     frozen: bool,
     player: Option<LiveId>,
@@ -615,10 +623,14 @@ impl FrameState {
             current_input: InputFrame::NONE,
             pad: InputFrame::NONE,
             puppet: None,
+            gaze: Gaze::default(),
+            player_shine: Shine::default(),
             fade: Fade::default(),
             shake: Shake::default(),
             scene_cues: Vec::new(),
             sound_orders: Vec::new(),
+            music_orders: Vec::new(),
+            sound_cues: Vec::new(),
             frozen: false,
             player: None,
             player_vertical_velocity: 0,
@@ -875,6 +887,8 @@ impl FrameState {
         self.player_rides = None;
         std::mem::swap(&mut self.event_runtime, &mut next.event_runtime);
         std::mem::swap(&mut self.sound_orders, &mut next.sound_orders);
+        std::mem::swap(&mut self.music_orders, &mut next.music_orders);
+        std::mem::swap(&mut self.sound_cues, &mut next.sound_cues);
         // The scripts of the unit he left cannot give him back.
         self.let_go();
         if let Some(events) = &mut self.event_runtime {
@@ -1252,9 +1266,37 @@ impl FrameState {
         std::mem::take(&mut self.sound_orders)
     }
 
+    /// The music modifiers the scripts turned on or off since the last call.
+    pub fn take_music_orders(&mut self) -> Vec<(usize, bool)> {
+        std::mem::take(&mut self.music_orders)
+    }
+
+    /// The sounds that things which happened make, since the last call.
+    pub fn take_sound_cues(&mut self) -> Vec<Cue> {
+        std::mem::take(&mut self.sound_cues)
+    }
+
+    fn cue(&mut self, cues: impl IntoIterator<Item = Cue>) {
+        self.sound_cues.extend(cues);
+        self.sound_cues.truncate(MAX_SOUND_ORDERS);
+    }
+
+    pub fn gaze(&self) -> Gaze {
+        self.gaze
+    }
+
+    /// How an object is lit, as the scripts have it.
+    pub fn shine(&self, id: LiveId) -> Shine {
+        if Some(id) == self.player {
+            return self.player_shine;
+        }
+        self.cast.part(id).map(|part| part.shine).unwrap_or_default()
+    }
+
     /// Take the player out of a script's hands.
     fn let_go(&mut self) {
         self.frozen = false;
+        self.gaze = Gaze::Free;
         if self.puppet.take().is_some() {
             self.scene_cues.push(SceneCue::Release);
         }
@@ -1280,12 +1322,19 @@ impl FrameState {
         match order {
             PlayerOrder::Take => self.puppet = Some(Puppet::default()),
             PlayerOrder::Release => {
-                self.puppet = None;
+                (self.puppet, self.gaze) = (None, Gaze::Free);
                 self.scene_cues.push(SceneCue::Release);
             }
             PlayerOrder::Place(place) => _ = self.place_player(place),
             PlayerOrder::Face(yaw) => self.face_player(yaw as f32),
             PlayerOrder::Freeze(on) => self.frozen = on,
+            PlayerOrder::Look(place) => self.gaze = Gaze::At(place),
+            PlayerOrder::Light(group) => self.player_shine.groups[0] = group,
+            PlayerOrder::SpectralLight(group) => self.player_shine.groups[1] = group,
+            PlayerOrder::Floor(on) => self.player_shine.floor = on,
+            // Only a scene that holds him stops it.
+            PlayerOrder::LookAway if self.puppet.is_none() || self.gaze == Gaze::Free => {}
+            PlayerOrder::LookAway => self.gaze = Gaze::Kept,
             PlayerOrder::Voice(path) => self.scene_cues.push(SceneCue::Voice(path)),
             order => {
                 let clip = self.puppet.as_mut().and_then(|puppet| puppet.obey(&order));
@@ -1525,11 +1574,31 @@ impl FrameState {
                 }
                 self.set_solid(id);
             }
+            CastOrder::Walk(_) | CastOrder::Turn(_) => {
+                let duty = match order {
+                    CastOrder::Walk(place) => Duty::Walk(place),
+                    CastOrder::Turn(yaw) => Duty::Turn(yaw.into()),
+                    _ => return,
+                };
+                if let Some(brain) = self.monsters.get_mut(&id) {
+                    brain.send(duty);
+                    if let Duty::Walk(_) = duty {
+                        // Its own walk takes the place of the clip of a script.
+                        self.cast.release(id);
+                    }
+                }
+            }
             CastOrder::Take(false) if self.monsters.contains_key(&id) => {
                 self.cast.release(id);
                 self.cast.obey(id, CastOrder::Take(false));
             }
-            order => self.cast.obey(id, order),
+            order => {
+                // The clip of a script moves it from now on.
+                if let (CastOrder::Clip(_), Some(brain)) = (&order, self.monsters.get_mut(&id)) {
+                    brain.stop_duty();
+                }
+                self.cast.obey(id, order);
+            }
         }
     }
 
@@ -1599,16 +1668,20 @@ impl FrameState {
     /// Time stands still for the monsters of the other plane, so they are
     /// skipped.
     fn tick_monsters(&mut self) {
-        let Some(prey) = self.guest.or_else(|| self.prey()).filter(|_| !self.frozen) else {
+        let Some(prey) = self.guest.or_else(|| self.prey()) else {
             return;
         };
-        self.strike_monsters();
+        if !self.frozen {
+            self.strike_monsters();
+        }
+        // Held by a scene, they only do what it asks.
+        let acts = |id: LiveId, brain: &MonsterBrain| !self.frozen && self.cast.free(id) || brain.duty() && !self.cast.away(id);
         let spectral = self.realm.player_plane() == crate::engine::realm::Plane::Spectral;
         let zone = self.world.level.unit_id;
         let awake: Vec<LiveId> = self
             .monsters
             .iter()
-            .filter(|(id, brain)| brain.setup.spectral == spectral && self.cast.free(**id))
+            .filter(|(id, brain)| brain.setup.spectral == spectral && acts(**id, brain))
             .map(|(id, _)| *id)
             .collect();
         for id in &awake {
@@ -1624,7 +1697,11 @@ impl FrameState {
             let (Some(brain), Ok(object)) = (self.monsters.get_mut(id), self.live.get_mut(*id)) else {
                 continue;
             };
-            let act = brain.think(object.position, &prey, zone, &self.world.collision);
+            let act = if brain.duty() {
+                MonsterAct { step: brain.run_duty(object.position, &prey), damage: None }
+            } else {
+                brain.think(object.position, &prey, zone, &self.world.collision)
+            };
             if act.step != [0; 2] {
                 let spheres = brain.setup.moves.as_ref().map(|moves| Body::of(&moves.body));
                 let body = spheres.flatten().unwrap_or_default();
@@ -1682,7 +1759,11 @@ impl FrameState {
         if let Some((id, at)) = self.touched(&hands)
             && let (Some(blow), Some(brain)) = (self.land(), self.monsters.get_mut(&id))
         {
-            self.player_hits += u64::from(brain.take_blow(at, blow));
+            let hit = brain.take_blow(at, blow);
+            self.player_hits += u64::from(hit);
+            if hit {
+                self.cue([Cue::hit(at)]);
+            }
         }
     }
 
@@ -1727,9 +1808,12 @@ impl FrameState {
 
     /// Let `hands` from another unit hit a monster of this one.
     fn strike(&mut self, hands: &[([i32; 3], i32)], blow: impl FnOnce() -> Option<Blow>) -> bool {
-        self.touched(hands).is_some_and(|(id, at)| {
-            blow().zip(self.monsters.get_mut(&id)).is_some_and(|(blow, brain)| brain.take_blow(at, blow))
-        })
+        let Some((id, at)) = self.touched(hands) else { return false };
+        let hit = blow().zip(self.monsters.get_mut(&id)).is_some_and(|(blow, brain)| brain.take_blow(at, blow));
+        if hit {
+            self.cue([Cue::hit(at)]);
+        }
+        hit
     }
 
     /// Blows of Raziel that landed.
@@ -1999,6 +2083,8 @@ impl FrameState {
             }
             self.sound_orders.extend(events.take_sound_orders());
             self.sound_orders.truncate(MAX_SOUND_ORDERS);
+            self.music_orders.extend(events.take_music_orders());
+            self.music_orders.truncate(MAX_SOUND_ORDERS);
             self.fade.tick();
             self.shake.tick();
             for order in events.take_player_orders() {
@@ -2243,12 +2329,14 @@ impl FrameState {
         {
             self.realm.request_shift();
             self.player_health.shifted_from(plane);
+            self.cue(self.player_position().map(Cue::shift));
         }
         let plane = self.realm.player_plane();
         match self.player_health.tick(plane) {
             HealthEvent::ForcedShift => {
                 self.realm.request_shift();
                 self.player_health.shifted_from(plane);
+                self.cue(self.player_position().into_iter().flat_map(Cue::thrown));
             }
             // The dying state restarts the idle state with clip 214
             // (`player_clip`).
@@ -2904,6 +2992,7 @@ mod tests {
             spectral_offset: [0; 3],
             params: Vec::new(),
             spline_offset: 0,
+            light_groups: [0; 2],
         }
     }
 
@@ -3109,6 +3198,18 @@ mod tests {
     }
 
     #[test]
+    fn scripts_change_how_raziel_is_lit() {
+        use crate::engine::{lighting::Shine, scenes::PlayerOrder};
+        let mut frame = FrameState::new(world_with_raziel());
+        tick(&mut frame, 0);
+        let player = frame.player.expect("a player");
+        assert_eq!(frame.shine(player), Shine::default());
+        frame.obey_scene(PlayerOrder::Light(3));
+        frame.obey_scene(PlayerOrder::Floor(false));
+        assert_eq!(frame.shine(player), Shine { groups: [3, 0], floor: false });
+    }
+
+    #[test]
     fn a_shift_press_morphs_the_room_collision_and_settles_in_one_hundred_ticks() {
         use crate::engine::realm::Plane;
         use crate::level::MorphVertex;
@@ -3124,6 +3225,7 @@ mod tests {
         frame.queue_input(InputEvent::press(InputButton::Shift));
         tick(&mut frame, 0);
         assert_eq!(frame.realm().player_plane(), Plane::Spectral);
+        assert_eq!(frame.take_sound_cues().iter().map(|cue| (cue.sound, cue.reach)).collect::<Vec<_>>(), [(0x1d9, 32767)]);
         assert_eq!(frame.realm().morph_time(), 0, "the morph starts on the next stage 3");
         assert_eq!(frame.world().collision, material);
         for index in 1..100 {
@@ -4148,8 +4250,12 @@ mod tests {
     #[test]
     fn his_hand_hurts_the_monster_it_touches() {
         let hurt = |frame: &FrameState| frame.monsters().next().map(|(_, brain)| (brain.state(), brain.health()));
-        let frame = fight(300, false, 6);
+        let mut frame = fight(300, false, 6);
         assert_eq!(frame.player_hits(), 1, "his hand is 200 ahead");
+        let cues = frame.take_sound_cues();
+        assert_eq!(cues.iter().map(|cue| (cue.sound, cue.pitch, cue.volume)).collect::<Vec<_>>(), [(0x15, 650, 80)]);
+        assert!(frame.take_sound_cues().is_empty(), "taken once");
+        assert!(fight(380, false, 14).take_sound_cues().is_empty(), "a miss is silent");
         // It has been healing 25 per tick since.
         assert!(matches!(hurt(&frame), Some((8, 0x1000..0x1100))), "{:?}", hurt(&frame));
         assert_eq!(fight(300, false, 14).player_hits(), 1, "one blow per attack");

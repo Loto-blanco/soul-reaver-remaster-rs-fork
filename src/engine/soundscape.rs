@@ -1,16 +1,18 @@
 //! Gathers what sounds around the player and gives it to the speakers: the
 //! objects and places of the units near, what their scripts ask of them, and
-//! the steps and blows of the clips (`docs/notes/sounds.md`).
+//! the steps and blows of the clips (`docs/notes/sounds.md`); and the music of
+//! the level (`docs/notes/music.md`).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::engine::frame::FrameState;
 use crate::engine::noises::{Change, Ears, Listener, Noises, Source};
 use crate::engine::realm::Plane;
 use crate::engine::region::Region;
 use crate::engine::scene::ActorPose;
+use crate::engine::score::{Player, Score, Tune};
 use crate::engine::speakers::Speakers;
 use crate::level;
 use crate::object::{self, ModelResolver};
@@ -45,6 +47,43 @@ pub enum Maker {
 /// What a script asks: whose sound, which one and what of it.
 pub type SoundOrder = (Maker, usize, Change);
 
+/// A sound that the original plays from its code, not from data: a number,
+/// pitch, volume and reach, and where.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cue {
+    pub sound: u16,
+    pub pitch: i32,
+    pub volume: i32,
+    pub reach: u16,
+    pub at: [i32; 3],
+}
+
+impl Cue {
+    const fn new(sound: u16, pitch: i32, volume: i32, reach: u16, at: [i32; 3]) -> Self {
+        Self { sound, pitch, volume, reach, at }
+    }
+
+    /// A monster takes a blow.
+    pub const fn hit(at: [i32; 3]) -> Self {
+        Self::new(0x15, 650, 80, 15500, at)
+    }
+
+    /// Raziel shifts between the realms: heard everywhere.
+    pub const fn shift(at: [i32; 3]) -> Self {
+        Self::new(0x1d9, 0, 127, 32767, at)
+    }
+
+    /// His material health ran out and throws him to the spectral realm.
+    pub const fn thrown(at: [i32; 3]) -> [Self; 4] {
+        [
+            Self::new(0x1d9, 50, 120, 3500, at),
+            Self::new(0x1d9, 25, 120, 3500, at),
+            Self::new(0x12, -220, 120, 3500, at),
+            Self::new(0x1d9, 50, 120, 3500, at),
+        ]
+    }
+}
+
 /// What an object's file says of its sounds.
 #[derive(Debug, Default)]
 struct Voice {
@@ -70,6 +109,7 @@ pub struct Soundscape {
     units: HashMap<String, Unit>,
     listener: Listener,
     frames: u64,
+    score: Score,
 }
 
 /// What a clip plays: a sound, its volume, its pitch and from how far.
@@ -83,7 +123,8 @@ fn clip_sound(event: &AnimEvent, player: bool) -> Option<(u16, i32, i32, u16)> {
 impl Soundscape {
     /// The sounds of an archive, and why none is heard.
     pub fn open(bigfile: &Path) -> (Self, Option<String>) {
-        let (speakers, reason) = Speakers::open(bigfile);
+        let tune = Arc::new(Mutex::new(Tune::default()));
+        let (speakers, reason) = Speakers::open(bigfile, tune.clone());
         let scape = Self {
             bigfile: bigfile.to_path_buf(),
             speakers,
@@ -93,6 +134,7 @@ impl Soundscape {
             units: HashMap::new(),
             listener: Listener::default(),
             frames: 0,
+            score: Score::open(bigfile, tune),
         };
         (scape, reason)
     }
@@ -145,14 +187,32 @@ impl Soundscape {
         if due > 0 {
             self.noises.settle(&mut self.speakers);
         }
+        if self.speakers.sounding() {
+            let unit = main.world().level.name.to_ascii_lowercase();
+            let bigfile = &self.bigfile;
+            let (track, flags) = self.score.unit_of(&unit, || main.world().level.source.bytes(bigfile).ok());
+            for _ in 0..due {
+                self.score.follow(flags, Player::default());
+                self.score.tick(track.as_deref(), self.listener.spectral);
+            }
+        }
     }
 
     fn unit(&mut self, name: &str, frame: &mut FrameState, shift: [i32; 3], due: u64) {
         self.learn(name, frame);
         let raziel = self.voice("raziel");
         let Some(unit) = self.units.get(name) else { return };
+        for cue in frame.take_sound_cues() {
+            let at = std::array::from_fn(|axis| cue.at[axis] + shift[axis]);
+            if let Some(heard) = self.listener.hears(at, cue.reach, cue.volume, cue.pitch) {
+                self.speakers.play(cue.sound, heard);
+            }
+        }
         for (maker, number, change) in frame.take_sound_orders() {
             self.noises.ask((unit.number, maker), number, change, &mut self.speakers);
+        }
+        for (modifier, on) in frame.take_music_orders() {
+            self.score.modifier(modifier, on);
         }
         let moved = |at: [i32; 3]| std::array::from_fn(|axis| at[axis] + shift[axis]);
         let live = |slot: usize| {

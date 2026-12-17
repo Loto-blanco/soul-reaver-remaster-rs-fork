@@ -22,6 +22,7 @@ game and its numbers are the same. Where something differs, the note says how.
 | Raziel against walls, steps and slopes | **works** | his real size, as one simple shape |
 | Animations | **like the original** for what each one already does | [how they were deciphered](docs/how-it-was-deciphered.md) |
 | Material and spectral realm, deformation, colours and fog | **like the original** | [how they were deciphered](docs/how-it-was-deciphered.md) |
+| Light on objects | **like the original** in its data | each object takes its group of the level's three lights in each realm, and Raziel and the monsters the colour of the floor under them; the scripts change both. The models' own normals and the time of day are not used ([notes](docs/notes/object-lighting.md)) |
 | Health, damage, dying | **like the original**, without coming back to life | [notes](docs/notes/player-health.md) |
 | Fighting with claws | **like the original** | combos standing and running, no held weapons ([notes](docs/notes/player-combat.md)) |
 | Monsters: see, hear, chase, attack, dodge, be stunned, die | **mostly** | no path around obstacles, projectiles, grabs or fleeing ([notes](docs/notes/monster-combat.md)) |
@@ -31,8 +32,8 @@ game and its numbers are the same. Where something differs, the note says how.
 | Pushing blocks, climbing walls, swimming | **no** | |
 | Finishing vampires, eating souls, the Soul Reaver, glyphs | **no** | |
 | Coming back after dying, warp gates, saving | **no** | |
-| Bosses and scenes | **stand-in** | bosses use the rules of common monsters. the 156 scenes of the levels run live, with a window and headless: their own scripts start them, take Raziel, walk and turn him, play his clips, move the camera, fade and shake the picture, speak, and then give him back ([notes](docs/notes/live-scenes.md)). The other characters act too: Kain, the bosses and the enemies take their places, turn, play their clips, appear and disappear. `--scene <N>` opens a level at one of its scenes. The window writes subtitles; `--lang ES` chooses the language of voices and text (`EN`, `ES`, `FR`, `DE`, `IT`, `PT`, `RU`, `JA`, `CN`), and `--no-subtitles` hides them. `--cutscene <TOKEN>` still plays one scene by name, with subtitles ([camera](docs/notes/cutscene-script-camera.md), [voices](docs/notes/cutscene-script-voice.md), [clips](docs/notes/cutscene-script-animation.md)) |
-| Sound, music, effects, health on screen, menus | **partial** | the voices of the scenes and the sound effects play in the window: steps and blows of every clip, objects and places of each level, and what the scripts ask for, with distance and side ([notes](docs/notes/sounds.md)). `--mute` turns them off. Missing: what Raziel and the monsters say, hits, reverb, music and `.SND` sequences, on-screen health and menus |
+| Bosses and scenes | **stand-in** | bosses use the rules of common monsters. the 156 scenes of the levels run live, with a window and headless: their own scripts start them, take Raziel, walk and turn him, turn his head toward what he looks at, play his clips, move the camera, fade and shake the picture, speak, and then give him back ([notes](docs/notes/live-scenes.md)). The other characters act too: Kain, the bosses and the enemies take their places, walk where the scene sends them, turn, play their clips, appear and disappear. `--scene <N>` opens a level at one of its scenes. The window writes subtitles; `--lang ES` chooses the language of voices and text (`EN`, `ES`, `FR`, `DE`, `IT`, `PT`, `RU`, `JA`, `CN`), and `--no-subtitles` hides them. `--cutscene <TOKEN>` still plays one scene by name, with subtitles ([camera](docs/notes/cutscene-script-camera.md), [voices](docs/notes/cutscene-script-voice.md), [clips](docs/notes/cutscene-script-animation.md)) |
+| Sound, music, effects, health on screen, menus | **partial** | the voices of the scenes and the sound effects play in the window: steps and blows of every clip, objects and places of each level, and what the scripts ask for, with distance and side, and the sounds the code plays when a blow lands and when Raziel shifts realm or is thrown to the spectral one ([notes](docs/notes/sounds.md)). `--mute` turns them off. The music plays too: the window plays each level's track as the original does, through its sequence driver and a copy of the PlayStation sound chip with its reverb, bridges one track into the next and fades to the other realm's version on a shift ([notes](docs/notes/music.md)). The level's flags and the scripts' modifiers set the music's variables. Missing: the other sounds of the code (gliding, souls, monster voices when stunned or burning), the sound effects' reverb, the music variables that Raziel's state sets, on-screen health and menus. `--music` renders one track to a WAV |
 
 So you can walk through the world, shift between realms and fight. You cannot
 finish it yet.
@@ -61,6 +62,8 @@ your own install; nothing is bundled.
 | One-bone pose | `cargo run -- --mesh <FILE.SRM> --pose <BONE>:<DEG>` | Rotates exactly one decoded weighted bone slot (`0..=127`, `\|deg\| <= 360`) and shows the deformed mesh. A local cluster rotation, not a full pose. |
 | Textured meshes + mesh gallery | `cargo run -- --mesh-textured <FILE.SRM> --tex-dir <DIR>` / `cargo run -- --mesh-all <OBJECT_DIR> --tex-dir <DIR>` | Loads UVs, material indices and the three DDS textures per material; renders lit. `--mesh-all` browses a directory (`←`/`→`, Esc). |
 | `.SND`/`.SMP` audio → WAV | `cargo run -- --audio <FILE.SND> --alist` / `cargo run -- --audio <FILE.SND> --wave <N> --out <FILE.wav>` | Lists each wave's offset, bytes, frames, duration and loop span; decodes one wave as Sony 4-bit ADPCM to a canonical PCM16 mono WAV (44100 Hz chosen). The writer refuses paths inside a git work tree. |
+| Sound bank (`.PMF`) → list / WAV | `cargo run -- --pmf <AREA/LAIR/BIN/LAIR10.PMF> [--sound <N> --out <FILE.wav>]` | Lists the sounds of a bank (number, wave, rate, volume, pan, length, loop), or writes one as mono 16-bit at its own rate, outside the repository. The engine also plays the 23 loose banks under `AREA\` that the archive lacks, after the archive's own (`docs/notes/sounds.md`). |
+| Music track → WAV | `cargo run -- --music <MUSIC/ALMA/ALMA.SND> --out <FILE.wav> [--seconds <N>] [--set <VAR>=<VALUE>@<SECONDS>]` | Plays a track the way the game starts it: sequence 0, the conductor, in slot 0, which starts the others. It goes through the original's driver (tempo, loops, jumps, 128 variables, mutes) and a copy of the PlayStation sound chip (gaussian interpolation, ADSR), and writes stereo 44100 Hz. `--set 127=1@20` asks the piece to end at second 20, as the game does when the area changes. Prints notes, jumps and variable writes. Voices of zones with mode 4 go through the chip's "studio medium" reverb (`docs/notes/music.md`). |
 | `BIGFILE.DAT` index | `cargo run -- --bigfile <BIGFILE.DAT> --list` / `--show <SEL>` | Prints `index hash offset length` per entry; `--show` reads one entry in memory and shows it if it is a DDS. |
 | Archive-entry and group level access | `cargo run -- --level-geometry --bigfile <BIGFILE.DAT> --entry 115` / `cargo run -- --level-geometry --bigfile <BIGFILE.DAT> --group under` | Reads one entry slice in memory as a `.PCM` unit (entry 115 is `under1`, 1,468 V / 2,922 F), or resolves every matching entry in a group. `--level-objects`, `--level-links` and `--level-render` accept both forms. No extraction, no temp file. |
 | Level structure | `cargo run -- --level-structure <PATH>` | Reports header sanity, relocation-directory integrity (`entries`/`valid`/`zero`/`out_of_range`), non-null header slots and the 36-byte table. |
@@ -90,7 +93,7 @@ your own install; nothing is bundled.
 offset zones draw their actors (`docs/notes/play-culling.md`). Current 60-tick
 digests: `under1` `cc806bbc7fbad465`, `skinnr1` `4ad395fd0ad3d5e6`. |
 
-| Unified CLI | `cargo run -- --help` / `cargo run -- menu` / `cargo run -- texture list <BIG>` | `--help` lists the 50 capabilities in six groups (`texture` 4, `archive` 3, `mesh` 10, `audio` 3, `level` 25, `game` 5); grouped commands rewrite to the exact legacy argv; `menu` is a numbered terminal picker (`q` quits). |
+| Unified CLI | `cargo run -- --help` / `cargo run -- menu` / `cargo run -- texture list <BIG>` | `--help` lists the 52 capabilities in six groups (`texture` 4, `archive` 3, `mesh` 10, `audio` 5, `level` 25, `game` 5); grouped commands rewrite to the exact legacy argv; `menu` is a numbered terminal picker (`q` quits). |
 
 `<PATH>` accepts a `.PCM` file or a room directory. The level arms also accept
 `--bigfile <DAT> --entry <INDEX>` or `--bigfile <DAT> --group <PREFIX>`.
@@ -414,7 +417,7 @@ The summary is in [State of the game](#state-of-the-game).
   mesh tears at cluster seams. `.SRL` is a confirmed **voice-line animation
   container** (header, frame count, fps, duration and 48-byte per-frame 3x4
   cells; `docs/notes/srl-animation.md`) but has no channel-to-bone table. `.PMF`
-  remains undecoded. The consolidated verdict - what was searched, every carrier
+  is decoded: it is a sound bank (`docs/notes/sounds.md`). The consolidated verdict - what was searched, every carrier
   ruled out with its counts, and why the authored data simply does not exist - is
   in `docs/notes/animation-conclusion.md`. The decoder keeps the conservative
   named `Saturate` policy; playback chooses `Loop`/`Once` explicitly because the
@@ -439,8 +442,13 @@ The summary is in [State of the game](#state-of-the-game).
   objects with a spectral offset, timing, collision, the clear colour, the
   vertex colour and the fog, but the spectral blue light is not drawn and
   `--group` worlds do not morph.
-- **No sound sequences.** `.SND` waves export to WAV and loops are reported, but
-  they are decoded one-shot; there is no `QSMa`/sequence playback or ADSR.
+- **Music reacts to the level, not yet to Raziel.** The window plays each
+  level's track with the original's driver and chip, and follows level and
+  realm changes. The level's flags and the scripts' `game.87`/`game.88`
+  modifiers set the pieces' variables. Raziel's state (an enemy close by,
+  his fight and swim modes) does not, because the engine does not model it
+  yet (`docs/notes/music.md` §8).
+  The music has its reverb; the sound effects do not have theirs yet.
 - **Objects are real archived models, not markers.** `--level-render --objects`
   resolves 375/378 placed names to their `.PCM` OBJECT containers; only
   `campath`, `marker` and `splob` keep a flat marker. Object `type` is authoring
@@ -463,7 +471,7 @@ The summary is in [State of the game](#state-of-the-game).
   and a full mip-chain UI are deferred.
 - **Binary startup beyond `run` stays UNKNOWN**, and the loader's post-open error
   rows remain HELD with their existing prefixes pinned by regression tests.
-- **`.PMF` is undecoded**; the SR2 side is unscoped.
+- **The SR2 side is unscoped.**
 - **Menu prompts show only the operand token** (no path hint), so a menu-style
   number typed as a path fails downstream by design.
 
@@ -483,7 +491,9 @@ realm and the deformation, with a table of which clip every character plays.
 - `tools/py/doors_in_walls.py`: whether doors, turned as their records say, fit their walls. Run it inside `tools/py` without `-I`.
 - `tools/py/terrain_groups.py`: the groups of faces that scripts hide and open, per level, and which one closes each door. Run it inside `tools/py` without `-I`.
 - `tools/py/event_attributes.py`: what the event scripts of every level read and do, or one level's scripts as text. Run it inside `tools/py` without `-I`.
-- `tools/py/sound_census.py`: the sound banks, and what objects and levels play from them. Run it inside `tools/py` without `-I`.
+- `tools/py/sound_census.py`: the sound banks, and what objects and levels play from them; `--loose` compares the loose `.PMF` banks with the archive. Run it inside `tools/py` without `-I`.
+- `tools/py/light_census.py`: the light groups of every level and of Raziel, and the groups the placed objects name. Run it inside `tools/py` without `-I`.
+- `tools/py/music_census.py`: every music sequence's events and the instrument zones, one sequence as text, a check of the chip and reverb tables against the executable, every level's track with `--levels`, and the variables each track tests with `--variables`.
 - `tools/py/body_spheres.py`: collision spheres of every model and the monsters' health. Run it inside `tools/py` without `-I`.
 
 The guide covers:

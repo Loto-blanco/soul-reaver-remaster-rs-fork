@@ -29,6 +29,8 @@ pub struct PlacedObject {
     pub spectral_offset: [i16; 3],
     /// The per-instance parameter list (`docs/notes/monster-params.md`).
     pub params: Vec<crate::level::InstanceParam>,
+    /// Its groups of the level's lights, in each realm.
+    pub light_groups: [u8; 2],
 }
 
 impl PlacedObject {
@@ -45,6 +47,7 @@ impl PlacedObject {
             rotation: record.rotation,
             spectral_offset: record.spectral_offset,
             params: record.params.clone(),
+            light_groups: record.light_groups,
         }
     }
 }
@@ -129,6 +132,7 @@ mod tests {
             rotation: [0; 3],
             spectral_offset: [0; 3],
             params: Vec::new(),
+            light_groups: [0; 2],
         }
     }
 

@@ -19,6 +19,7 @@ use std::sync::Arc;
 use crate::engine::class::RenderClass;
 use crate::engine::collision::CollisionMesh;
 use crate::engine::interaction;
+use crate::engine::lighting::{self, Floors, Lights, Shine};
 use crate::engine::live::{LiveArena, LiveId};
 use crate::engine::next_rooms::{NextRooms, ScreenPart};
 use crate::engine::realm::{self, Realm};
@@ -117,6 +118,9 @@ pub struct MeshData {
     pub material_indices: Vec<u16>,
     /// Per-vertex `r, g, b`, parallel to `positions`; empty draws white.
     pub colors: Vec<[u8; 3]>,
+    /// The colours are the light of the level on an object, 128 for the texture
+    /// as it is: the shader adds no light of its own.
+    pub lit: bool,
 }
 
 /// One draw submission: a mesh plus its integer world translation.
@@ -391,6 +395,13 @@ pub struct SceneAssets {
     fog: Option<Fog>,
     /// Clip files already read, by path. One that does not decode is `None`.
     clips: BTreeMap<(PathBuf, String), Option<Arc<SraAnimation>>>,
+    /// The level's lights, how far into the spectral realm they are, the back
+    /// colours the floor gives Raziel and the monsters, and how the scripts
+    /// have each object lit. Without lights objects keep the shader's light.
+    lights: Option<Lights>,
+    weight: i32,
+    floors: Floors,
+    shine: HashMap<LiveId, Shine>,
 }
 
 impl SceneAssets {
@@ -422,6 +433,7 @@ impl SceneAssets {
             None => None,
         };
         let resolver = ModelResolver::load(path)?;
+        let lights = load_lights(path, unit);
         Ok((
             Self {
                 level,
@@ -433,6 +445,10 @@ impl SceneAssets {
                 background: [0; 3],
                 fog: None,
                 clips: BTreeMap::new(),
+                lights,
+                weight: 0,
+                floors: Floors::default(),
+                shine: HashMap::new(),
             },
             bank,
         ))
@@ -461,6 +477,8 @@ impl SceneAssets {
         self.cache.clear();
         self.room_shown = RoomShown::default();
         self.fog = None;
+        self.lights = load_lights(path, unit);
+        self.floors.clear();
         if self.resolver.is_none() {
             self.resolver = Some(ModelResolver::load(path)?);
         }
@@ -486,6 +504,32 @@ impl SceneAssets {
         let [far, near] = realm.fog(morph.fog, morph.spectral_fog);
         self.fog = Fog::new(far, near);
         morph_room(&mut self.level, &mut self.room_shown, world, realm);
+        self.weight = realm.vertex_weight();
+    }
+
+    /// How the scripts have each object of the unit lit, for the next scenes.
+    pub fn set_shine(&mut self, shine: HashMap<LiveId, Shine>) {
+        self.shine = shine;
+    }
+
+    /// The colours of the level's light on an object of this unit, posed and
+    /// placed as `mesh` and standing at `at`.
+    fn light(&mut self, id: LiveId, class: RenderClass, at: [i32; 3], mesh: &mut MeshData) {
+        let Some(lights) = &self.lights else { return };
+        let shine = self.shine.get(&id).copied().unwrap_or_default();
+        let group = lights.group(shine.groups, class == RenderClass::Raziel, self.weight);
+        let back = if matches!(class, RenderClass::Raziel | RenderClass::Monster) {
+            let floor = lighting::floor_under(&self.level.positions, &self.level.indices, at).filter(|_| shine.floor);
+            let colour = |index: usize| self.level.colors.get(index).copied().unwrap_or([255; 3]);
+            self.floors.follow(id, floor.map(|(corners, weights)| (corners.map(colour), weights)))
+        } else {
+            [0; 3]
+        };
+        mesh.colors = lighting::vertex_normals(&mesh.positions, &mesh.indices)
+            .into_iter()
+            .map(|normal| group.shade(normal, back))
+            .collect();
+        mesh.lit = true;
     }
 
     /// The clips of one `.SRA` file for the body of `name`, read once.
@@ -678,7 +722,7 @@ impl SceneAssets {
             items.push(DrawItem { mesh, world: unit.shift, visible: true, class, part: Some(unit.part) });
         }
 
-        let mut handles: BTreeMap<(String, [i16; 3]), MeshHandle> = BTreeMap::new();
+        let mut handles: BTreeMap<(String, [i16; 3], [u8; 2]), MeshHandle> = BTreeMap::new();
         let here = (live, poses, [0; 3], None);
         let around = beside.iter().map(|unit| (unit.live, unit.poses, unit.shift, Some(unit.part)));
         for (live, poses, shift, part) in std::iter::once(here).chain(around) {
@@ -698,7 +742,8 @@ impl SceneAssets {
                 if let Some(mesh) = posed.as_mut().filter(|_| !turns) {
                     crate::pose::turn_placed(mesh.positions.iter_mut(), object.rotation);
                 }
-                let key = (object.name.clone(), object.rotation);
+                let shine = self.shine.get(&id).copied().unwrap_or_default();
+                let key = (object.name.clone(), object.rotation, shine.groups);
                 let known = if posed.is_none() { handles.get(&key).copied() } else { None };
                 let handle = known.unwrap_or_else(|| {
                     let handle = MeshHandle(meshes.len() as u32);
@@ -715,6 +760,10 @@ impl SceneAssets {
                                 .unwrap_or_default()
                         }
                     };
+                    let mut data = data;
+                    if part.is_none() {
+                        self.light(id, object.class, placed, &mut data);
+                    }
                     meshes.push(data);
                     handle
                 });
@@ -751,6 +800,11 @@ impl SceneAssets {
         Some(SourceMesh::from_textured(mesh))
     }
 
+    /// See [`ModelResolver::bones_of`].
+    pub fn bones_of(&mut self, name: &str, poses: &[crate::pose::SlotPose], bone: usize) -> Option<(Vec<crate::pose::PoseMatrix>, usize)> {
+        self.resolver.as_mut()?.bones_of(name, poses, bone)
+    }
+
     fn object_mesh(&mut self, name: &str) -> Option<SourceMesh> {
         if let Some(cached) = self.cache.get(name) {
             return cached.clone();
@@ -780,8 +834,18 @@ impl SceneAssets {
             background: [0; 3],
             fog: None,
             clips: BTreeMap::new(),
+            lights: None,
+            weight: 0,
+            floors: Floors::default(),
+            shine: HashMap::new(),
         }
     }
+}
+
+/// The lights of the unit's level, when it reads.
+fn load_lights(path: &Path, unit: &LevelData) -> Option<Lights> {
+    let bytes = unit.source.bytes(path).ok()?;
+    level::unit_region(&bytes).map(Lights::read)
 }
 
 /// Read the unit's room mesh, textured when it has textures and flat geometry
@@ -902,6 +966,7 @@ pub(crate) fn remap_mesh(
         indices: source.indices.clone(),
         material_indices,
         colors: source.colors.clone(),
+        lit: false,
     }
 }
 
