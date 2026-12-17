@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use crate::engine::collision::CollisionMesh;
-use crate::engine::monster::MonsterBrain;
+use crate::engine::monster::{Duty, MonsterBrain};
 use crate::engine::perception::{self, Prey, SEEN, Sensed};
 use crate::engine::player_health::approx_distance;
 use crate::engine::player_physics::TIME_MULT_PER_TICK;
@@ -41,6 +41,9 @@ const STEP_ROOM: i32 = 750;
 /// The ground a step needs: not higher and not deeper than this.
 const STEP_UP: i32 = 200;
 const STEP_DOWN: i32 = 400;
+
+/// How near is there, when a scene sends it.
+const ARRIVED: i64 = 300;
 
 const WALK: usize = 2;
 const RUN: usize = 3;
@@ -249,6 +252,10 @@ fn raised(point: [i32; 3]) -> [i32; 3] {
     [point[0], point[1], point[2].saturating_add(FEELER_HEIGHT)]
 }
 
+fn distance(from: [i32; 3], to: [i32; 3]) -> i64 {
+    [0, 1, 2].map(|axis| i64::from(to[axis] - from[axis]).pow(2)).iter().sum::<i64>().isqrt()
+}
+
 fn flat_distance(from: [i32; 3], to: [i32; 3]) -> i64 {
     approx_distance(i64::from(to[0]) - i64::from(from[0]), i64::from(to[1]) - i64::from(from[1]))
 }
@@ -330,6 +337,52 @@ impl MonsterBrain {
     /// Stand: no clip moves the body.
     pub(super) fn stand(&mut self) {
         self.fight.play = None;
+    }
+
+    /// Send it somewhere, or turn it.
+    pub fn send(&mut self, duty: Duty) {
+        self.duty = Some(duty);
+        if let Duty::Walk(_) = duty {
+            self.switch(5);
+            self.run_pending_entry();
+            self.play_action(WALK, true);
+        }
+    }
+
+    pub fn stop_duty(&mut self) {
+        if self.duty.take().is_some() {
+            self.stand();
+        }
+    }
+
+    pub fn duty(&self) -> bool {
+        self.duty.is_some()
+    }
+
+    /// One tick of what a scene sent it to do, instead of its own mind. Returns
+    /// the step of its clip.
+    pub fn run_duty(&mut self, position: [i32; 3], prey: &Prey) -> [i32; 2] {
+        self.pass_time();
+        match self.duty {
+            Some(Duty::Walk(place)) => {
+                let step = self.advance_clip(prey);
+                let rate = self.moves().map_or(0, |moves| moves.variants[self.setup.variant_index].walk_turn);
+                self.turn_at(position, place, rate.into());
+                if distance(position, place) < ARRIVED {
+                    self.duty = None;
+                    self.switch(2);
+                    self.run_pending_entry();
+                }
+                step
+            }
+            Some(Duty::Turn(yaw)) => {
+                if self.turn_to(yaw) {
+                    self.duty = None;
+                }
+                [0; 2]
+            }
+            None => [0; 2],
+        }
     }
 
     /// State 1: run at the player, or home when too far from it.
@@ -667,6 +720,28 @@ pub(crate) mod tests {
         assert_eq!(brain.state(), 13);
         let left = 2500 + i64::from(position[1]);
         assert!((1200..1400).contains(&left), "about the reach minus 200: {left}");
+    }
+
+    #[test]
+    fn a_scene_sends_a_monster_to_a_place_and_turns_it() {
+        let (mut brain, mut position) = (fighter(6), [0; 3]);
+        brain.send(Duty::Walk([1000, 0, 0]));
+        let mut ticks = 0;
+        while brain.duty() && ticks < 2000 {
+            let step = brain.run_duty(position, &prey(-2500));
+            position = [position[0] + step[0], position[1] + step[1], 0];
+            ticks += 1;
+        }
+        assert!(distance(position, [1000, 0, 0]) < ARRIVED, "{position:?} after {ticks}");
+        assert_eq!((brain.state(), brain.shown()), (2, None), "there it stands");
+        brain.send(Duty::Turn(2048));
+        while brain.duty() {
+            assert_eq!(brain.run_duty(position, &prey(-2500)), [0; 2]);
+        }
+        assert_eq!(brain.facing(), 2048);
+        brain.send(Duty::Walk([0; 3]));
+        brain.stop_duty();
+        assert!(!brain.duty() && brain.shown().is_none());
     }
 
     #[test]

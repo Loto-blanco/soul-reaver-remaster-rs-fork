@@ -751,6 +751,11 @@ impl SceneAssets {
         Some(SourceMesh::from_textured(mesh))
     }
 
+    /// See [`ModelResolver::bones_of`].
+    pub fn bones_of(&mut self, name: &str, poses: &[crate::pose::SlotPose], bone: usize) -> Option<(Vec<crate::pose::PoseMatrix>, usize)> {
+        self.resolver.as_mut()?.bones_of(name, poses, bone)
+    }
+
     fn object_mesh(&mut self, name: &str) -> Option<SourceMesh> {
         if let Some(cached) = self.cache.get(name) {
             return cached.clone();

@@ -660,6 +660,15 @@ impl ModelResolver {
         }
     }
 
+    /// Where `poses` put every bone of `name`, and the bone that `bone` hangs from.
+    pub fn bones_of(&mut self, name: &str, poses: &[crate::pose::SlotPose], bone: usize) -> Option<(Vec<crate::pose::PoseMatrix>, usize)> {
+        let model = self.model(name)?;
+        let parent = usize::from(model.bones.get(bone)?.parent);
+        let hierarchy = BoneHierarchy::from_parents(bone_parents(&model.bones));
+        let rest: Vec<[f32; 3]> = model.bones.iter().map(|bone| bone.local.map(f32::from)).collect();
+        Some((crate::pose::compose_with_locals(&hierarchy, poses, &rest), parent))
+    }
+
     /// Per-face textured mesh for `name` with every vertex skinned by one root
     /// yaw plus an optional decoded animation pose list.
     ///

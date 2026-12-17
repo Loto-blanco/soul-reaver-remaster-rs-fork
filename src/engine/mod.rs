@@ -46,6 +46,8 @@ pub mod monster_hurt;
 pub mod player_attack;
 /// How monsters notice the player: senses, turns and line of sight.
 pub mod perception;
+/// Where Raziel's head looks in a scene.
+pub mod gaze;
 /// The sounds of objects and places, and what plays them.
 pub mod noises;
 pub mod speakers;

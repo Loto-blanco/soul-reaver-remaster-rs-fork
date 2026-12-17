@@ -19,6 +19,9 @@ pub enum CastOrder {
     /// Put it there, or turn it about x, y and z, at once.
     Place([i32; 3]),
     Face([i16; 3]),
+    /// Make a monster walk somewhere, or turn to an angle.
+    Walk([i32; 3]),
+    Turn(i16),
     /// Keep a monster from acting by itself, or let it.
     Take(bool),
     Clip(SceneClip),

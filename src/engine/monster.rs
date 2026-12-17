@@ -214,8 +214,17 @@ pub struct MonsterBrain {
     alert_until: u64,
     /// Where it was placed: behaviour 7 stays near it.
     home: [i32; 3],
+    /// What a scene sent it to do.
+    pub(super) duty: Option<Duty>,
     pub(super) fight: Fight,
     pub(super) hurt: Hurt,
+}
+
+/// What a scene makes a monster do with its own legs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Duty {
+    Walk([i32; 3]),
+    Turn(i64),
 }
 
 impl MonsterBrain {
@@ -233,6 +242,7 @@ impl MonsterBrain {
             clock: 0,
             alert_until: 0,
             home: [0; 3],
+            duty: None,
             fight: Fight::new(0),
             hurt: Hurt::default(),
         }
@@ -248,13 +258,17 @@ impl MonsterBrain {
         self.home
     }
 
+    pub(super) fn pass_time(&mut self) {
+        self.clock += 1;
+    }
+
     pub(super) fn clock(&self) -> u64 {
         self.clock
     }
 
     /// Whether its state moves it on its own.
     pub fn engaged(&self) -> bool {
-        matches!(self.state, 1 | 6 | 8 | 9 | 13 | 16 | 23 | 24 | 25)
+        self.duty.is_some() || matches!(self.state, 1 | 6 | 8 | 9 | 13 | 16 | 23 | 24 | 25)
     }
 
     /// The creation step: the ground probe sets the "on ground" flag, the
@@ -464,6 +478,13 @@ impl MonsterBrain {
     /// Turn toward a point at the variant's rate.
     pub(super) fn turn_toward(&mut self, position: [i32; 3], target: [i32; 3]) {
         self.turn_at(position, target, i64::from(self.setup.variant.turn_rate));
+    }
+
+    /// Turn to an angle at the variant's rate. `true` when it looks there.
+    pub(super) fn turn_to(&mut self, yaw: i64) -> bool {
+        let step = (i64::from(self.setup.variant.turn_rate) * TIME_MULT_PER_TICK) >> 12;
+        self.facing = approach(self.facing, yaw & 0xfff, step);
+        self.facing == yaw & 0xfff
     }
 
     /// Turn toward a point at a rate per 1/30 s.

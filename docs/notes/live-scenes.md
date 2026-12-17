@@ -41,7 +41,8 @@ They run the same with `--headless`.
 | `game.42.48` | back to the camera before the shots |
 | `game.42.68` / `69` | roll at once / in so many ticks |
 | `game.42.75` | the shot is at the end of its paths |
-| `game.52` / `51` | stop the monsters / let them go |
+| `player.53` / `54` | turn his head to a place / keep it as it is until he is given back |
+| `game.52` / `51` | take every monster from its own mind, as `4E` does / give them back |
 
 He has arrived when he is within two frames of the place. The camera looks at a
 place that follows the real one by an eighth each tick; without `45` it watches
@@ -58,6 +59,7 @@ script names.
 | `obj.34` / `35` | only not drawn / only not in the way; `= 0` undoes it |
 | `obj.4C` / `4D` | put it at a place / turn it like another object, at once |
 | `obj.4E` / `4F` | keep a monster from acting by itself / let it |
+| `obj.4B`, `obj.72` / `obj.50` | a monster walks to a place with its walk clip / turns to an angle |
 | `obj.1D.65` / `1E` / `66` / `28` | whose clips / which clip / frames to blend / where it begins, in the time units of the clip |
 | `obj.1D.2A` / `29` / `0D` / `6B` | play it over and over / once / once / stay at that start |
 | `obj.1D.0E` | stop at the frame it is at |
@@ -108,6 +110,22 @@ cargo run --release -- --play --bigfile <BIGFILE.DAT> --textures <TEXTURES.BIG> 
 Fades and shakes belong to `src/engine/picture.rs`, the way to a shot to
 `src/engine/scenes.rs`.
 
+## The head and the legs
+
+- `player.53` turns his head (bone 17) to a place. It is seen from his place: up to
+  3200 away, and less than 967 (of 4096) to a side, up or down. The neck turns at
+  most 512 to a side or down and 658 up, from the way he faces. The head goes a third
+  of the way there each frame, and keeps its turn in the world while his clip moves
+  the rest of him. When it cannot see the place, it goes back to his clip in 9 frames.
+- `player.54` keeps the head as it is; it goes back when the scene gives him back.
+- `obj.4B` and `obj.72` put a monster in state 5 with its walk clip. Its clip carries
+  it, and it turns at its walking rate toward the place. Within 300 it stands (state
+  2). `obj.50` turns it to an angle at its own rate. A clip from a script stops the
+  walk, because the clip moves it from then on.
+- `game.52` is the order `4E` sent to every monster at once. Monsters held so still
+  obey a scene that sends them somewhere: the `morlock` of `boss2` walks to Raziel
+  and turns to him.
+
 ## Checked
 
 Every one of the 156 scenes was started by itself. 155 come to their end;
@@ -118,8 +136,10 @@ gives them back (`huba4`), or because the level's own scene runs at the same tim
 
 ## Limits
 
-- Not done: turning the head (`53`/`54`), transparency (`5B`), and monsters
-  that a script makes walk or turn step by step (`4B`, `72`, `50`: 7 orders).
+- Not done: `5B` chooses which group of the level's lights lights an object, and
+  `67` whether the floor under it tints it. The engine does not light objects yet.
+- The souls and the flames of the bosses' rooms are effects in the original. Here
+  they are the one triangle of their models.
 - When a clip that a monster plays once ends, it goes back to what it does by
   itself. That is how the idle state seems to work; it was not compared with the
   running game.

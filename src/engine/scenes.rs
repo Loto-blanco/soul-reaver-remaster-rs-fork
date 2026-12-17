@@ -27,6 +27,9 @@ pub enum PlayerOrder {
     Walk([i32; 3]),
     Go([i32; 3]),
     Stand,
+    /// Turn his head to a place, or stop following it.
+    Look([i32; 3]),
+    LookAway,
     Clip(SceneClip),
     /// Stop every monster, or let them go on.
     Freeze(bool),

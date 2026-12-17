@@ -30,6 +30,7 @@ use crate::engine::doorway::Doorway;
 use crate::engine::follow_camera;
 use crate::engine::next_rooms::{self, NextRooms, Sight};
 use crate::engine::region::Region;
+use crate::engine::gaze::{self, Head};
 use crate::engine::noises::Listener;
 use crate::engine::soundscape::{self, Soundscape};
 use crate::engine::subtitles::{Spoken, Subtitles};
@@ -2989,6 +2990,7 @@ fn open_window(
         script_puppet_ended: false,
         scene_voice: None,
         sounds: None,
+        head: Head::default(),
         scene_clips: 0,
         explicit_cutscene: options.cutscene.is_some(),
         mute: options.mute,
@@ -3733,6 +3735,7 @@ struct PlayApp {
     scene_voice: Option<VoicePlayer>,
     /// The sounds around the player; none with `--mute`.
     sounds: Option<Soundscape>,
+    head: Head,
     scene_clips: u64,
     /// `--cutscene` was explicit: unit changes never replace its timeline.
     explicit_cutscene: bool,
@@ -4225,7 +4228,21 @@ impl PlayApp {
                 position: None,
             });
         }
+        self.turn_head(&mut poses);
         poses
+    }
+
+    /// Raziel looks where a scene tells him.
+    fn turn_head(&mut self, poses: &mut [ActorPose]) {
+        let Some(player) = self.frame.player() else { return };
+        let Ok(body) = self.frame.live().get(player) else { return };
+        let Some(pose) = poses.iter_mut().find(|pose| pose.actor == player) else { return };
+        let at = pose.position.unwrap_or(body.position);
+        if let Some(slots) = &mut pose.animation
+            && let Some((bones, neck)) = self.assets.bones_of(&body.name, slots, gaze::HEAD)
+        {
+            self.head.turn(self.frame.gaze(), self.frame.ticks(), at, pose.yaw_binary, neck, &bones, slots);
+        }
     }
 
     /// Resolve per-actor animation once, after the first tick realized the
