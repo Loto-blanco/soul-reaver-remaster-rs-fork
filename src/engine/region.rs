@@ -49,6 +49,10 @@ impl Region {
         self.units.get(name)
     }
 
+    pub fn unit_mut(&mut self, name: &str) -> Option<&mut FrameState> {
+        self.units.get_mut(name)
+    }
+
     /// Units kept, visited or near, without the player's.
     pub fn count(&self) -> usize {
         self.units.len()

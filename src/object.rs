@@ -716,7 +716,7 @@ impl ModelResolver {
     }
 
     /// The archived container called `name`, or the loose one.
-    fn read_bytes(&self, name: &str) -> Option<Vec<u8>> {
+    pub fn read_bytes(&self, name: &str) -> Option<Vec<u8>> {
         self.archived_bytes(name).or_else(|| crate::loose::object_bytes(&self.path, name))
     }
 
