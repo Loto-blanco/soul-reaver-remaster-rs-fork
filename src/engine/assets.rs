@@ -60,6 +60,8 @@ pub struct ModelAsset {
     pub moves: Option<crate::player_moves::PlayerMoves>,
     /// What makes it a door or a switch.
     pub switch: Option<std::sync::Arc<crate::switch_data::SwitchModel>>,
+    /// The type bits of a block Raziel pushes.
+    pub block: Option<u16>,
     /// The flags of its header, and what it is solid with.
     pub header: u32,
     pub shape: crate::engine::movers::Shape,
@@ -200,6 +202,7 @@ impl AssetSource for ImmediateSource {
                     monster,
                     moves,
                     switch,
+                    block: crate::engine::blocks::block_kind(&bytes),
                     header: object::header_flags(&bytes),
                     manner: crate::engine::cast::Manner::of(&bytes, matches!(class, RenderClass::Raziel | RenderClass::Monster)),
                     shape: object::solid_triangles(&bytes).into(),

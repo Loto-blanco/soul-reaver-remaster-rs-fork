@@ -156,6 +156,7 @@ use crate::engine::events::{EngineEvent, EventQueue};
 use crate::engine::input::{InputButton, InputEvent, InputFrame, InputQueue};
 use crate::engine::event_runtime::{EventRuntime, UNIT_ENTERED};
 use crate::level::TerrainGroup;
+use crate::engine::blocks::{self, Block, Hold};
 use crate::engine::movers::Mover;
 use crate::engine::picture::{Fade, Shake};
 use crate::engine::cast::{Cast, CastOrder, Manner};
@@ -401,6 +402,8 @@ pub struct DeferredSpawn {
     pub switch: Option<Switch>,
     /// The path it moves along.
     pub mover: Option<Mover>,
+    /// What makes it a block Raziel pushes.
+    pub block: Option<Block>,
     /// The actor profile the loaded model carried, if any. It is copied from
     /// `ModelAsset::actor` and initialised here, **after** the class was
     /// captured; the class never comes from this profile.
@@ -572,6 +575,9 @@ pub struct FrameState {
     movers: BTreeMap<LiveId, Mover>,
     solids: BTreeMap<LiveId, CollisionMesh>,
     player_rides: Option<LiveId>,
+    /// The blocks Raziel pushes, and the one he holds.
+    blocks: BTreeMap<LiveId, Block>,
+    player_hold: Option<Hold>,
     /// The unit's event scripts.
     event_runtime: Option<EventRuntime>,
     spawn_queue: Vec<DeferredSpawn>,
@@ -671,6 +677,8 @@ impl FrameState {
             movers: BTreeMap::new(),
             solids: BTreeMap::new(),
             player_rides: None,
+            blocks: BTreeMap::new(),
+            player_hold: None,
             player_use: None,
             player_uses: 0,
             event_runtime: None,
@@ -884,7 +892,8 @@ impl FrameState {
         std::mem::swap(&mut self.switches, &mut next.switches);
         std::mem::swap(&mut self.movers, &mut next.movers);
         std::mem::swap(&mut self.solids, &mut next.solids);
-        self.player_rides = None;
+        std::mem::swap(&mut self.blocks, &mut next.blocks);
+        (self.player_rides, self.player_hold) = (None, None);
         std::mem::swap(&mut self.event_runtime, &mut next.event_runtime);
         std::mem::swap(&mut self.sound_orders, &mut next.sound_orders);
         std::mem::swap(&mut self.music_orders, &mut next.music_orders);
@@ -1015,7 +1024,8 @@ impl FrameState {
         self.switches.clear();
         self.movers.clear();
         self.solids.clear();
-        (self.player_use, self.player_rides) = (None, None);
+        self.blocks.clear();
+        (self.player_use, self.player_rides, self.player_hold) = (None, None, None);
         self.set_event_runtime(None);
         self.spawn_queue.clear();
         self.despawn_queue.clear();
@@ -1182,6 +1192,15 @@ impl FrameState {
         if self.player_crouching {
             // The crouch state's hold: clip 4, 8 interpolation frames, loop.
             return Some(PlayerClip::looped(4, 8));
+        }
+        if let Some(hold) = &self.player_hold {
+            let serial = hold.serial;
+            return Some(match hold.path {
+                Some(blocks::PUSH_PATH) => PlayerClip { serial, ..PlayerClip::once(blocks::PUSH_CLIP, 0) },
+                Some(_) => PlayerClip { serial, ..PlayerClip::once(blocks::PULL_CLIP, 0) },
+                None if hold.ticks < self.player_moves.grab_ticks => PlayerClip::once(blocks::GRAB_CLIP, blocks::GRAB_BLEND),
+                None => PlayerClip::looped(blocks::HOLD_CLIP, 3),
+            });
         }
         if let Some(used) = &self.player_use {
             let (clip, interp_frames, looping) = used.clip();
@@ -1482,6 +1501,7 @@ impl FrameState {
             rotation: [0; 3],
             switch: None,
             mover: None,
+            block: None,
             actor,
             anchor: None,
             monster: None,
@@ -1524,6 +1544,7 @@ impl FrameState {
             rotation: [0; 3],
             switch: None,
             mover: None,
+            block: None,
             actor,
             anchor: RealmAnchor::new(position, spectral_offset),
             monster,
@@ -1536,6 +1557,22 @@ impl FrameState {
         if let Some(spawn) = self.spawn_queue.last_mut() {
             (spawn.rotation, spawn.switch, spawn.mover) = (rotation, switch, mover);
         }
+    }
+
+    /// Make the spawn queued last a block Raziel pushes.
+    pub fn furnish_block(&mut self, block: Option<Block>) {
+        if let Some(spawn) = self.spawn_queue.last_mut() {
+            spawn.block = block;
+        }
+    }
+
+    /// The blocks Raziel pushes, and the one he holds.
+    pub fn blocks(&self) -> &BTreeMap<LiveId, Block> {
+        &self.blocks
+    }
+
+    pub fn player_hold(&self) -> Option<&Hold> {
+        self.player_hold.as_ref()
     }
 
     /// Which record the spawn queued last is of, so that scripts can name it.
@@ -2106,6 +2143,108 @@ impl FrameState {
         }
         self.tick_switches();
         self.tick_movers();
+        self.tick_blocks();
+    }
+
+    /// One tick of the moving blocks: each goes on with its move, and Raziel
+    /// with the one he holds.
+    fn tick_blocks(&mut self) {
+        let moved: Vec<(LiveId, [i32; 3], bool)> =
+            self.blocks.iter_mut().filter_map(|(&id, block)| block.tick().map(|(at, over)| (id, at, over))).collect();
+        for (id, at, over) in moved {
+            let Ok(object) = self.live.get_mut(id) else { continue };
+            let was = std::mem::replace(&mut object.position, at);
+            if let Some(block) = self.blocks.get(&id) {
+                self.solids.insert(id, block.solid(at));
+            }
+            let Some(hold) = self.player_hold.as_mut().filter(|hold| hold.block == id) else { continue };
+            if over {
+                hold.path = None;
+            }
+            if let Some(player) = self.player.and_then(|player| self.live.get_mut(player).ok()) {
+                player.position[0] += at[0] - was[0];
+                player.position[1] += at[1] - was[1];
+            }
+        }
+    }
+
+    /// Whether a block at `at` can move one square along `axis`: a floor of the
+    /// level or the top of another block ahead, and nothing of either in the
+    /// way. No block may move while another does.
+    fn block_way_open(&self, id: LiveId, at: [i32; 3], axis: [i32; 2]) -> bool {
+        if self.blocks.values().any(Block::moving) {
+            return false;
+        }
+        let others = || self.solids.iter().filter(move |(other, _)| **other != id).map(|(_, solid)| solid);
+        let collision = &self.world.collision;
+        (blocks::floor_ahead(at, axis, collision) || others().any(|solid| blocks::floor_ahead(at, axis, solid)))
+            && blocks::clear_ahead(at, axis, collision)
+            && others().all(|solid| blocks::clear_ahead(at, axis, solid))
+    }
+
+    /// Raziel and the blocks (`docs/notes/push-blocks.md`): the button takes
+    /// hold of one in front of him; while he holds it, forward pushes it and
+    /// back pulls it one square, and letting go of the button lets go of it.
+    /// Returns the world step while he holds one.
+    fn tick_hold(&mut self, player: LiveId) -> Option<[i32; 2]> {
+        let at = self.player_position()?;
+        if let Some(mut hold) = self.player_hold {
+            hold.ticks += 1;
+            let block_at = self.live.get(hold.block).ok().map(|object| object.position);
+            let busy = hold.path.is_some() || hold.ticks < self.player_moves.grab_ticks;
+            if !busy && (!self.current_input.is_held(InputButton::Action) || block_at.is_none()) {
+                self.player_hold = None;
+                return Some([0; 2]);
+            }
+            let [_, forward] = self.current_input.move_axis();
+            if let (false, Some(block_at)) = (busy, block_at)
+                && forward != 0
+            {
+                let (path, axis) = if forward > 0 { (blocks::PUSH_PATH, hold.toward.map(|part| -part)) } else { (blocks::PULL_PATH, hold.toward) };
+                // Pulling, he steps back a square himself.
+                let his_way = path == blocks::PUSH_PATH || {
+                    let behind = [block_at[0] + hold.toward[0] * blocks::SQUARE, block_at[1] + hold.toward[1] * blocks::SQUARE, block_at[2]];
+                    blocks::floor_ahead(behind, axis, &self.world.collision) && blocks::clear_ahead(behind, axis, &self.world.collision)
+                };
+                if his_way
+                    && self.block_way_open(hold.block, block_at, axis)
+                    && self.blocks.get_mut(&hold.block).is_some_and(|block| block.start(block_at, axis, path))
+                {
+                    (hold.path, hold.serial) = (Some(path), hold.serial + 1);
+                }
+            }
+            self.player_hold = Some(hold);
+            return Some([0; 2]);
+        }
+        if !self.current_input.is_pressed(InputButton::Action) || self.player_crouching || self.player_swing.is_some() {
+            return None;
+        }
+        // The model looks along -y, Raziel's angle 0 along +x.
+        let facing = i64::from(self.player_facing.unwrap_or(1024));
+        let reach = |(&id, block): (&LiveId, &Block)| {
+            let place = self.live.get(id).ok().filter(|_| !block.moving())?.position;
+            let (dx, dy) = (i64::from(place[0] - at[0]), i64::from(place[1] - at[1]));
+            let distance = ((dx * dx + dy * dy) as f64).sqrt() as i64;
+            let toward = ((dy as f64).atan2(dx as f64) * 2048.0 / std::f64::consts::PI) as i64;
+            let off = (toward - facing).rem_euclid(4096);
+            let off = off.min(4096 - off);
+            (distance < blocks::GRAB_REACH && (place[2] - at[2]).abs() <= blocks::GRAB_HEIGHT && off < blocks::GRAB_ANGLE)
+                .then_some((distance, id, place))
+        };
+        let (_, id, place) = self.blocks.iter().filter_map(reach).min()?;
+        let toward = blocks::face_toward(place, at);
+        if let Ok(object) = self.live.get_mut(player) {
+            object.position = [place[0] + toward[0] * blocks::HOLD_AT, place[1] + toward[1] * blocks::HOLD_AT, at[2]];
+        }
+        // He faces the block: against the side's way out.
+        self.player_facing = Some(match toward {
+            [1, 0] => 2048,
+            [-1, 0] => 0,
+            [0, 1] => 3072,
+            _ => 1024,
+        });
+        self.player_hold = Some(Hold { block: id, toward, ticks: 0, path: None, serial: 0 });
+        Some([0; 2])
     }
 
     /// One tick of the objects that move along a path.
@@ -2187,8 +2326,14 @@ impl FrameState {
     /// attack. Returns the world step of the clip while it holds him.
     fn tick_use(&mut self, player: LiveId) -> Option<[i32; 2]> {
         if !self.player_grounded || self.player_jump.is_some() || self.player_health.dying() {
-            self.player_use = None;
+            (self.player_use, self.player_hold) = (None, None);
             return None;
+        }
+        // Holding a block comes first, as in the original.
+        if self.player_use.is_none()
+            && let Some(step) = self.tick_hold(player)
+        {
+            return Some(step);
         }
         if let Some(used) = self.player_use.as_mut() {
             let held = self.current_input.is_held(InputButton::Action);
@@ -2860,6 +3005,7 @@ impl FrameState {
                 self.monsters.remove(&id);
                 self.switches.remove(&id);
                 self.movers.remove(&id);
+                self.blocks.remove(&id);
                 self.solids.remove(&id);
                 if self.player == Some(id) {
                     self.player = None;
@@ -2894,6 +3040,10 @@ impl FrameState {
             }
             if let Some(switch) = spawn.switch {
                 self.switches.insert(id, switch);
+            }
+            if let Some(block) = spawn.block {
+                self.solids.insert(id, block.solid(position));
+                self.blocks.insert(id, block);
             }
             if let Some(mover) = spawn.mover {
                 self.movers.insert(id, mover);
@@ -4241,6 +4391,82 @@ mod tests {
         assert_eq!(frame.player_swings(), 3);
         // The second clip lunges 100 ahead: along +y, where he starts looking.
         assert!(matches!(frame.player_position(), Some([0, 60..=100, _])), "{:?}", frame.player_position());
+    }
+
+    /// Raziel at the origin looking along +y, on a floor that ends at `edge`
+    /// along y, with a block whose base is at `[0, y, 0]`.
+    fn with_block(y: i32, edge: i32) -> (FrameState, LiveId) {
+        use crate::engine::blocks::Block;
+        let mut world = world_with_floor(0, 0);
+        world.collision = floor_mesh(&[(0, -5000, 5000, -5000, edge)]);
+        let mut frame = FrameState::new(world);
+        tick(&mut frame, 0);
+        let mut object = frame.live.get(frame.player.expect("player")).expect("live").clone();
+        (object.name, object.position) = ("pshblk".to_string(), [0, y, 0]);
+        let id = frame.live.spawn(object);
+        let block = Block::new(0x0E, crate::engine::movers::Shape::from(Vec::new()));
+        frame.solids.insert(id, block.solid([0, y, 0]));
+        frame.blocks.insert(id, block);
+        (frame, id)
+    }
+
+    fn run(frame: &mut FrameState, from: u64, ticks: u64) {
+        for index in from..from + ticks {
+            tick(frame, index);
+        }
+    }
+
+    fn block_at(frame: &FrameState, id: LiveId) -> [i32; 3] {
+        frame.live.get(id).expect("block").position
+    }
+
+    #[test]
+    fn he_takes_hold_of_a_block_in_front_and_pushes_it_one_square() {
+        let (mut frame, id) = with_block(500, 5000);
+        frame.queue_input(InputEvent::press(InputButton::Action));
+        tick(&mut frame, 1);
+        assert_eq!(frame.player_hold().map(|hold| hold.toward), Some([0, -1]));
+        assert_eq!(frame.player_position(), Some([0, 500 - crate::engine::blocks::HOLD_AT, 0]), "he stands at his distance");
+        assert_eq!(clip_of(&frame), Some(crate::engine::blocks::HOLD_CLIP), "no grab clip in the test moves");
+        frame.queue_input(InputEvent::press(InputButton::Forward));
+        tick(&mut frame, 2);
+        assert_eq!(clip_of(&frame), Some(crate::engine::blocks::PUSH_CLIP));
+        frame.queue_input(InputEvent::release(InputButton::Forward));
+        run(&mut frame, 3, 120);
+        assert_eq!(block_at(&frame, id), [0, 500 + crate::engine::blocks::SQUARE, 0]);
+        assert_eq!(frame.player_position().map(|at| at[1]), Some(500 + crate::engine::blocks::SQUARE - crate::engine::blocks::HOLD_AT), "he goes with it");
+        frame.queue_input(InputEvent::release(InputButton::Action));
+        run(&mut frame, 123, 2);
+        assert!(frame.player_hold().is_none(), "letting go of the button lets go of the block");
+    }
+
+    #[test]
+    fn he_pulls_a_block_and_cannot_push_it_off_the_floor() {
+        let (mut frame, id) = with_block(500, 1200);
+        frame.queue_input(InputEvent::press(InputButton::Action));
+        tick(&mut frame, 1);
+        frame.queue_input(InputEvent::press(InputButton::Forward));
+        run(&mut frame, 2, 120);
+        assert_eq!(block_at(&frame, id), [0, 500, 0], "the floor ends under the next square");
+        frame.queue_input(InputEvent::release(InputButton::Forward));
+        frame.queue_input(InputEvent::press(InputButton::Back));
+        tick(&mut frame, 122);
+        frame.queue_input(InputEvent::release(InputButton::Back));
+        run(&mut frame, 123, 100);
+        assert_eq!(block_at(&frame, id), [0, 500 - crate::engine::blocks::SQUARE, 0]);
+        assert_eq!(frame.player_position().map(|at| at[1]), Some(500 - crate::engine::blocks::SQUARE - crate::engine::blocks::HOLD_AT));
+    }
+
+    #[test]
+    fn a_block_behind_him_or_too_far_is_not_taken() {
+        let (mut frame, _) = with_block(-500, 5000);
+        frame.queue_input(InputEvent::press(InputButton::Action));
+        tick(&mut frame, 1);
+        assert!(frame.player_hold().is_none(), "behind him");
+        let (mut frame, _) = with_block(600, 5000);
+        frame.queue_input(InputEvent::press(InputButton::Action));
+        tick(&mut frame, 1);
+        assert!(frame.player_hold().is_none(), "beyond 525");
     }
 
     /// Raziel attacks a monster that stands `y` ahead of him for `ticks`.

@@ -150,6 +150,7 @@ pub(crate) mod tests {
             clips: clips.map(|(index, travel)| (index, clip(travel))).into(),
             hand_radius: [47; 2],
             fidget_ticks: 0,
+            grab_ticks: 0,
         }
     }
 
