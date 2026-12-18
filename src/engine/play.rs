@@ -28,6 +28,7 @@ use crate::campath::{Campath, CampathError};
 use crate::engine::cast::Manner;
 use crate::engine::doorway::Doorway;
 use crate::engine::follow_camera;
+use crate::engine::torchlight::Glow;
 use crate::engine::next_rooms::{self, NextRooms, Sight};
 use crate::engine::region::Region;
 use crate::engine::gaze::{self, Head};
@@ -1772,6 +1773,16 @@ struct CutsceneApp {
     last_index: Option<usize>,
     /// First tick at or past the dialogue's end; the camera freezes there.
     end_tick: u64,
+}
+
+/// The light of the torch of `frame` that shines, in the player's unit's
+/// coordinates: `shift` is where another unit lies.
+fn torch_glow(assets: &mut SceneAssets, frame: &FrameState, poses: &[ActorPose], shift: Option<[i32; 3]>, tick: u64) -> Option<Glow> {
+    let (torch, light, strength) = frame.shining()?;
+    let pose = poses.iter().find(|pose| pose.actor == torch);
+    let bones = assets.bones_in_world(frame.live().get(torch).ok()?, pose)?;
+    let glow = light.glow(torch, *bones.get(light.bone)?, tick, strength);
+    Some(shift.map_or(glow, |shift| glow.from_beside(shift)))
 }
 
 impl CutsceneApp {
@@ -4752,12 +4763,6 @@ impl ApplicationHandler for PlayApp {
                 let poses = self.actor_poses();
                 self.assets.apply_realm(self.frame.world(), self.frame.realm());
                 self.assets.set_shine(self.frame.live().iter().map(|(id, _)| (id, self.frame.shine(id))).collect());
-                let glow = self.frame.shining().and_then(|(torch, light, strength)| {
-                    let pose = poses.iter().find(|pose| pose.actor == torch);
-                    let bones = self.assets.bones_in_world(self.frame.live().get(torch).ok()?, pose)?;
-                    Some(light.glow(torch, *bones.get(light.bone)?, self.frame.ticks(), strength))
-                });
-                self.assets.set_glow(glow);
                 self.rooms.apply_realm(&self.region);
                 let seen: Vec<_> = next_rooms::seen(self.region.places(), &camera.mvp, &self.assets.transform(), self.sight)
                     .into_iter()
@@ -4776,6 +4781,13 @@ impl ApplicationHandler for PlayApp {
                         Some(Beside { name, shift: *shift, part: *part, live, poses: &around[name] })
                     })
                     .collect();
+                let nobody = Vec::new();
+                let lit = match self.region.shining() {
+                    Some((place, unit)) if self.frame.shining().is_none() => (unit, around.get(&place.name).unwrap_or(&nobody), Some(place.shift)),
+                    _ => (&self.frame, &poses, None),
+                };
+                let glow = torch_glow(&mut self.assets, lit.0, lit.1, lit.2, self.frame.ticks());
+                self.assets.set_glow(glow);
                 if let Some(sounds) = &mut self.sounds {
                     sounds.clips(&self.frame, [0; 3], &poses);
                     for (name, poses) in &around {
