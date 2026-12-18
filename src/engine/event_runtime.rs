@@ -63,11 +63,7 @@ enum Val {
 /// no axis asked for, x and y must; with `0x60`..`0x62` either way round will
 /// do.
 fn same_turn(a: [i16; 3], b: [i16; 3], axis: Option<u16>) -> bool {
-    let matrix = |turn: [i16; 3]| {
-        let [x, y, z] = turn.map(f32::from);
-        crate::pose::rotation_from_binary_angles(x, y, z)
-    };
-    let (a, b) = (matrix(a), matrix(b));
+    let (a, b) = (crate::pose::placed_turn(a), crate::pose::placed_turn(b));
     let along = |axis: usize| ((0..3).map(|row| a[row][axis] * b[row][axis]).sum::<f32>() * 4096.0).round() as i32;
     let same = |dot: i32| (3968..=4224).contains(&dot);
     match axis {

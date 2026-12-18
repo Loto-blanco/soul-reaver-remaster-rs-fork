@@ -365,12 +365,12 @@ impl Missile {
 
 /// The angles of a staff lying on the floor along `facing`.
 pub fn lying(facing: i64) -> [i16; 3] {
-    [0x400, 0, ((facing + 0x400) & 0xfff) as i16]
+    pose::placed_angles(pose::rotation_from_binary_angles(0x400 as f32, 0.0, (facing + 0x400) as f32))
 }
 
 /// A point of a weapon turned by its angles.
 pub fn turned_point(at: [i32; 3], rotation: [i16; 3], point: [i32; 3]) -> [i32; 3] {
-    let turn = pose::rotation_from_binary_angles(f32::from(rotation[0]), f32::from(rotation[1]), f32::from(rotation[2]));
+    let turn = pose::placed_turn(rotation);
     [0, 1, 2].map(|row| at[row] + (0..3).map(|axis| turn[row][axis] * point[axis] as f32).sum::<f32>().round() as i32)
 }
 
@@ -401,7 +401,7 @@ pub fn grasped(at: [i32; 3], yaw: f32, bone: &PoseMatrix) -> ([i32; 3], [i16; 3]
         ..PoseMatrix::identity()
     };
     let there = stand.then(bone);
-    (there.translation.map(|axis| axis.round() as i32), pose::binary_angles_of(there.rotation))
+    (there.translation.map(|axis| axis.round() as i32), pose::placed_angles(there.rotation))
 }
 
 #[cfg(test)]
@@ -440,7 +440,8 @@ mod tests {
         let tilt = pose::rotation_from_binary_angles(0x200 as f32, 0.0, 0.0);
         let hand = PoseMatrix { rotation: tilt, translation: [0.0, -50.0, 30.0], ..PoseMatrix::identity() };
         let (at, turn) = grasped([100, 0, 0], 1024.0, &hand);
-        assert_eq!((at, turn), ([150, 0, 30], [0x200, 0, 0x400]));
+        // Turned a quarter, what leaned about x leans about y.
+        assert_eq!((at, turn), ([150, 0, 30], [0, 0x200, 0x400]));
     }
 
     #[test]

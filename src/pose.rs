@@ -316,16 +316,24 @@ pub fn rotation_from_binary_angles(a: f32, b: f32, c: f32) -> Mat3 {
     mat3_mul(mat3_mul(rz, ry), rx)
 }
 
-/// The angles [`rotation_from_binary_angles`] makes `turn` of.
-pub fn binary_angles_of(turn: Mat3) -> [i16; 3] {
-    let flat = turn[0][0].hypot(turn[1][0]);
+/// The turn of an object by its angles: about z first, then y, then x. The
+/// bones of a clip turn the other way round ([`rotation_from_binary_angles`]).
+pub fn placed_turn(rotation: [i16; 3]) -> Mat3 {
+    let [x, y, z] = rotation.map(f32::from);
+    let about = [(x, 0.0, 0.0), (0.0, y, 0.0), (0.0, 0.0, z)].map(|(a, b, c)| rotation_from_binary_angles(a, b, c));
+    mat3_mul(mat3_mul(about[0], about[1]), about[2])
+}
+
+/// The angles [`placed_turn`] makes `turn` of.
+pub fn placed_angles(turn: Mat3) -> [i16; 3] {
+    let flat = turn[0][0].hypot(turn[0][1]);
     let (x, z) = if flat > EPS {
-        (turn[2][1].atan2(turn[2][2]), turn[1][0].atan2(turn[0][0]))
+        ((-turn[1][2]).atan2(turn[2][2]), (-turn[0][1]).atan2(turn[0][0]))
     } else {
-        // Straight up or down, x and z turn about the same axis.
-        ((-turn[1][2]).atan2(turn[1][1]), 0.0)
+        // On its side, x and z turn about the same axis.
+        (turn[2][1].atan2(turn[1][1]), 0.0)
     };
-    [x, (-turn[2][0]).atan2(flat), z].map(|angle| ((angle / std::f32::consts::TAU * 4096.0).round() as i32 & 0xfff) as i16)
+    [x, turn[0][2].atan2(flat), z].map(|angle| ((angle / std::f32::consts::TAU * 4096.0).round() as i32 & 0xfff) as i16)
 }
 
 /// Turn model points as a placed record says (`docs/notes/object-rotation-field.md`).
@@ -333,8 +341,7 @@ pub fn turn_placed<'a>(points: impl Iterator<Item = &'a mut [f32; 3]>, rotation:
     if rotation == [0; 3] {
         return;
     }
-    let [a, b, c] = rotation.map(f32::from);
-    let turn = rotation_from_binary_angles(a, b, c);
+    let turn = placed_turn(rotation);
     for point in points {
         let from = *point;
         *point = std::array::from_fn(|row| (0..3).map(|column| turn[row][column] * from[column]).sum());
@@ -1132,6 +1139,19 @@ mod tests {
         let turn = binary_angle_to_radians(4096.0);
         assert!((turn - std::f32::consts::TAU).abs() < 1e-5, "{turn}");
         assert!((binary_angle_to_radians(-4096.0) + std::f32::consts::TAU).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_placed_object_turns_about_z_before_it_leans() {
+        // A torch of `hubb1`: turned half round, it still leans towards +y.
+        let mut tip = [[0.0f32, 0.0, 300.0]];
+        turn_placed(tip.iter_mut(), [-221, 0, -2048]);
+        assert!((tip[0][1] - 99.7).abs() < 1.0 && tip[0][2] > 280.0, "{tip:?}");
+        for angles in [[-221, 0, -2048], [300, -700, 1500], [0, 0, 1024], [1024, 0, 0], [0, 1024, 512], [2000, -1024, 0]] {
+            let (turn, again) = (placed_turn(angles), placed_turn(placed_angles(placed_turn(angles))));
+            let far = (0..9).map(|at| (turn[at / 3][at % 3] - again[at / 3][at % 3]).abs()).fold(0.0, f32::max);
+            assert!(far < 0.003, "{angles:?}: {far}");
+        }
     }
 
     #[test]
