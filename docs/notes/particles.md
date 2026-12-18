@@ -16,12 +16,36 @@ work this way. Read from the PC game and its data.
 | 1 | a torch (§4) | bone |
 | 5 | an emitter of the shared table (§2) | entry, bone if not 0, frames it works if not 0 |
 
-Types 2, 3, 4, 6, 7, 9 and 12–21 also exist: glows, streaks, sounds and
-others. They are not read here.
+The other types, read only as far as how they start:
+
+| Type | Effect |
+|---:|---|
+| 2, 3, 7 | glows |
+| 6, 14, 15, 16, 18 | entries of the other tables of `particle`; what they draw was not read |
+| 12 | an emitter of the table, its box taken from the object's placement |
+| 17 | the object breaks into pieces (`weapons.md` §10) |
+| 4, 9 | nothing |
+
+Types 8, 10, 11, 13 and 19–21 were not followed.
 
 A weapon that burns starts its effects when it is lit and ends them when it
 goes out. `tools/py/effect_census.py` lists the effects of every object, and with
 an object's name it decodes its emitters.
+
+## 1b. Effects that start later (CONFIRMED)
+
+- **Clips.** An event of type 1 in the list of a clip (`sra-anim-list.md` §6b)
+  holds the same four bytes as an effect of the object. Raziel has 207 of them in
+  28 clips, mostly for his glyph spells and the Soul Reaver. `tools/py/clip_effects.py`
+  lists them all.
+- **Scripts.** Object attribute `0x37` starts the effect with that number in the
+  object's own list, or all of them without a value. 17 units set it, 235 times:
+  explosions (`comblst`), the burning beams of `skinnr1` (`skplank`), the blood of
+  the mashers of `skinnr9`.
+
+Started this way, an emitter also works when `+0x02` of its entry is 0. It ends
+after its time, or with its object. While the object is hidden it throws
+nothing, but its time goes on.
 
 ## 2. The shared table
 
@@ -91,6 +115,10 @@ window has them, so the simulation and its digests do not change. The units seen
 through doorways have theirs. A unit that comes into sight starts with a second of
 fire already done.
 
+The events of the clips come with the poses (`ActorPose::events`), and the orders
+of the scripts as `CastOrder::Effect`. `Burning::started` keeps what they started,
+also while its unit is out of sight.
+
 ## Check
 
 Rendered without a window: the fires of `stone10` and `tomb1`, the campfire of
@@ -98,8 +126,8 @@ Rendered without a window: the fires of `stone10` and `tomb1`, the campfire of
 
 ## Limits
 
-- Streaks (`+0x03` = 3), effects that a script or a blow starts and the other
-  types are missing.
+- Streaks (`+0x03` = 3), effects that a blow starts and the types other than 1, 5
+  and 17 are missing. 17 only works for weapons.
 - The original's fog on particles was not read. Here they fade with it.
 - A sprite without `0x20` and `0x40` is solid in the original. None was looked
   for.

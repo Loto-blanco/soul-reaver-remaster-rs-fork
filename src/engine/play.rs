@@ -4761,6 +4761,13 @@ impl ApplicationHandler for PlayApp {
                 let aspect = self.aspect();
                 let camera = self.camera_view(aspect);
                 let poses = self.actor_poses();
+                let own = std::iter::once((self.frame.world().level.name.to_ascii_lowercase(), &mut self.frame));
+                let others = self.region.units_mut().map(|(name, unit)| (name.clone(), unit));
+                for (name, unit) in own.chain(others) {
+                    for (id, number) in unit.take_effect_orders() {
+                        self.flames.start_listed(&self.assets, &name, unit, id, number);
+                    }
+                }
                 self.assets.apply_realm(self.frame.world(), self.frame.realm());
                 self.assets.set_shine(self.frame.live().iter().map(|(id, _)| (id, self.frame.shine(id))).collect());
                 self.rooms.apply_realm(&self.region);
@@ -4797,11 +4804,10 @@ impl ApplicationHandler for PlayApp {
                         }
                     }
                 }
-                let tick = self.frame.ticks();
                 let debris = |frame: &FrameState, unit: Option<&str>, shift: [i32; 3], part| {
                     let wrecks = frame.wrecks().to_vec().into_iter();
                     let unit = unit.map(str::to_string);
-                    wrecks.map(move |wreck| Debris { wreck, unit: unit.clone(), shift, part, tick }).collect::<Vec<_>>()
+                    wrecks.map(move |wreck| Debris { wreck, unit: unit.clone(), shift, part }).collect::<Vec<_>>()
                 };
                 let mut broken = debris(&self.frame, None, [0; 3], None);
                 for unit in &beside {
@@ -4810,7 +4816,7 @@ impl ApplicationHandler for PlayApp {
                 self.assets.set_debris(broken);
                 let live = self.frame.live();
                 let mut scene = self.assets.build_region(live, camera, &poses, &self.rooms, &beside);
-                let (here, tick) = (&self.frame.world().level.name, self.frame.ticks());
+                let (here, tick) = (&self.frame.world().level.name.to_ascii_lowercase(), self.frame.ticks());
                 self.flames.follow(&mut self.assets, here, &self.frame, &poses, tick);
                 scene.sprites.extend(self.flames.sprites(here, tick, [0; 3], None));
                 for unit in &beside {

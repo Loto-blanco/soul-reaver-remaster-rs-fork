@@ -88,7 +88,8 @@ kept as a missing index, not a decoder failure.
 - The engine parses the lists, including borrowed clips, and fires them per
   frame into `ActorPose::events` with the same crossing rule (a loop wrap fires
   the events past the old time and up to the new one). The window plays those of
-  type 0; types 1 (effects) and 2 (Raziel's own) are not used yet.
+  type 0 and starts the effects of type 1 (`particles.md` §1b); type 2 (Raziel's
+  own) is not used yet.
 
 ## 6c. `soul` has no skeletal animation (CONFIRMED in the data)
 
@@ -102,7 +103,7 @@ comes from its own code (position, effects), not from this file.
 
 ## 7. UNKNOWN
 
-- The payload meaning of event types 1 and 2.
+- The payload meaning of event type 2.
 
 - The original resolves a reference only once the named object is loaded, and
   a reference to an object that never loads stays unresolved in-game. The

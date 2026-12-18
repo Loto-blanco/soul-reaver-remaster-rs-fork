@@ -829,7 +829,7 @@ impl SceneAssets {
         }
 
         let debris = std::mem::take(&mut self.debris);
-        for Debris { wreck, unit, shift, part, tick } in &debris {
+        for Debris { wreck, unit, shift, part } in &debris {
             let Some(mut mesh) = self.object_mesh(&wreck.object.name) else { continue };
             crate::pose::turn_placed(mesh.positions.iter_mut(), wreck.object.rotation);
             let mut whole = remap_mesh(&mesh, &mut material_pages, &mut page_indices);
@@ -844,7 +844,7 @@ impl SceneAssets {
                 class: wreck.object.class.code(),
                 part: *part,
             });
-            meshes.push(wreck.pieces(&whole, *tick));
+            meshes.push(wreck.pieces(&whole));
         }
         self.debris = debris;
 
