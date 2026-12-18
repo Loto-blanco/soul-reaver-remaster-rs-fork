@@ -50,6 +50,8 @@ pub struct Soul {
     pub juice: i16,
     /// It has faded into the spectral realm.
     pub spectral: bool,
+    /// The body it came out of.
+    pub body: Option<crate::engine::live::LiveId>,
 }
 
 /// One axis: the speed after a tick and the travel, in 1/4096 units.
@@ -70,7 +72,7 @@ impl Soul {
     /// `MON_BirthSoul` and the birth state's entry.
     pub fn born(body: [i32; 3], juice: i16) -> Self {
         let at = [i64::from(body[0]), i64::from(body[1]), i64::from(body[2]) + RISE];
-        Self { fine: at.map(|axis| axis << 12), velocity: [0; 3], phase: Phase::Birth, age: 0, juice, spectral: false }
+        Self { fine: at.map(|axis| axis << 12), velocity: [0; 3], phase: Phase::Birth, age: 0, juice, spectral: false, body: None }
     }
 
     pub fn position(&self) -> [i32; 3] {

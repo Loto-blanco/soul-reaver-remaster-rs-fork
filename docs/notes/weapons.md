@@ -58,11 +58,7 @@ weapon (type bit `1`) is engaged when:
 
 There is no angle check. With several in reach we take the nearest.
 
-Eight weapons are placed on a monster whose initial behaviour is 13, placed
-dead: a corpse run through by it (`skinnr4`, `skinnr7`, `oracle5`, `oracle8`,
-`oracle14`, `nighta2`, `nightb9`, `tompil3`). We take such a weapon as held by
-the corpse, so he cannot pick it up. INFERRED: the original lets go of a
-holder that answers a certain query, and what a corpse answers was not read.
+A weapon in a dead body can be pulled out, and the body gets up (§6).
 
 ## 3. Picking up
 
@@ -115,7 +111,44 @@ A staff (`0x2000`) deals `0x7D0`, `0x1388` and `0x2000` in its standing combo
 The heavy class names segment 2, which an urn's model gives no sphere, so its
 swing touches nothing.
 
-## 6. In the engine
+## 6. Running a vampire through (CONFIRMED unless marked)
+
+**When.** The action button, holding a weapon that is not of class 3 and does
+not burn (type bit `0x20`). In front of him there must be a vampire:
+
+- nearer than 960, from `0xFF` below to `0x100` above, in a cone of `0x555`.
+  INFERRED: the senses keep two ranges, 640 for the grab and 960, and this
+  takes the second;
+- stunned, in state 24, or with no enemy noticed.
+
+It comes before grabbing, which needs empty hands. Humans cannot be run
+through.
+
+**Raziel.** Clip 59 on the legs and torso, blend 3. He is turned to it and
+placed 520 from it.
+
+| When | What |
+|---|---|
+| the blend ends (6 ticks) | the vampire is placed 520 ahead facing him, state 7 |
+| clip time 4500 | the weapon leaves his hand for the vampire's bone 3 |
+| the clip ends | he is free |
+
+**The vampire.** State 7 stops it and plays action `0x0D`. When the weapon
+goes in it plays `0x16`, and at its end it is dead (state 23) and its soul
+comes out. If the weapon never goes in, it is let go 1000 ms after the clip.
+
+**The body.** A dead monster with a weapon in it stays. Pulling the weapon out
+plays action `0x17`, its soul goes back and it fights again.
+
+**Corpses.** A monster with initial behaviour 13 is placed dead, 13 in all
+(`tools/py/corpse_census.py`):
+
+- Command 16 is how it died. `0`, or no command, is run through: it takes the
+  nearest weapon within 1000. `2` and `3` have none.
+- Command 15 is the id of a soul placed elsewhere that belongs to it. The two
+  without it (`nighta1`, `nightb9`) have their soul in the spectral realm.
+
+## 7. In the engine
 
 - `src/engine/weapons.rs`:
   - `Weapon` and `weapon_of` read the record;
@@ -130,9 +163,13 @@ swing touches nothing.
   - each tick the held weapon follows his hand.
 - `AttackClip.held` is bone 49 at every key of an attack clip, and
   `Swing::edges` puts the weapon's spheres on it.
-- `FrameState::pinned` is the corpse rule.
-- `PlayApp::hold_weapon` draws the weapon at the animated bone 49 through
-  `weapons::grasped`, after his clip and his head are posed.
+- `FrameState::tick_stab` is §6 and `weapons::Stab` its clock. `skewers` maps
+  each weapon in a body to that body; `skewer_corpses` fills it for corpses and
+  `pull_out` empties it.
+- `MonsterBrain::skewer`, `pierce` and `pull_out` are the vampire's side, and
+  `soulless` lets the body go once its soul is eaten.
+- `hang_weapons` draws a weapon at the animated bone it hangs from, 49 or 3,
+  through `weapons::grasped`.
 
 ## Check
 
@@ -140,9 +177,16 @@ swing touches nothing.
 `ronin`: he picks the spear up, its combo plays clips 48, 136 and 49, and on
 three of nine scripted walks a swing hits a monster.
 
-Before the corpse rule, picking up was checked in `skinnr4` with the script
-`devour:10,action:2,forward:60,crouch:2,forward:60`. That staff is in a corpse
-and now stays there:
+From the same place, with a temporary probe that let him run through a vampire
+that is not stunned, three scripted walks all ended alike: the `ronin` stood
+520 from him in state 7, the spear went in at clip time 4500, and it lay dead
+in state 23.
+
+In `skinnr4` and `nighta2` the corpse stays in state 23 while its weapon is in
+it, and after he pulls it out it is chasing him (state 13).
+
+Picking up was checked in `skinnr4` with the script
+`devour:10,action:2,forward:60,crouch:2,forward:60`:
 
 - Raziel starts 414 units from an `stdskin`.
 - At tick 10 he picks it up and clip 11 plays on his torso.
@@ -157,9 +201,14 @@ and now stays there:
   animated bone, and without `OBJECT/RAZIEL.SRA` the drawing does not either.
 - The original puts the weapon down when the crouch is released during the
   crouch-down clip. We drop it on the press and he does not crouch.
+- A vampire's soul goes back at once when the weapon is pulled out. In the
+  original a soul that can still be reached flies back to the body first. A
+  soul placed elsewhere for a corpse is not tied to it.
+- Pressing the button at a vampire that is neither stunned nor unaware makes
+  the original play clip 72, a failed try. We attack.
+- The blood is not drawn.
 - Not done yet:
   - throwing it;
-  - impaling a vampire with a spear;
   - burning one with a torch, and lighting it;
   - pulling a staff or stake out of a wall;
   - the drop sound.

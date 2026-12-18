@@ -3653,6 +3653,27 @@ fn turn_monsters(poses: &mut Vec<ActorPose>, unit: &FrameState) {
     }
 }
 
+/// A weapon in a hand or a body moves with the bone it hangs from.
+fn hang_weapons(assets: &mut SceneAssets, poses: &mut Vec<ActorPose>, unit: &FrameState) {
+    for (weapon, holder, bone) in unit.hanging_weapons() {
+        let Ok(body) = unit.live().get(holder) else { continue };
+        let Some(pose) = poses.iter().find(|pose| pose.actor == holder) else { continue };
+        let Some(slots) = &pose.animation else { continue };
+        let Some((bones, _)) = assets.bones_of(&body.name, slots, bone) else { continue };
+        let Some(hold) = bones.get(bone) else { continue };
+        let (position, rotation) = weapons::grasped(pose.position.unwrap_or(body.position), pose.yaw_binary, hold);
+        poses.retain(|pose| pose.actor != weapon);
+        poses.push(ActorPose {
+            actor: weapon,
+            yaw_binary: 0.0,
+            animation: None,
+            events: Vec::new(),
+            position: Some(position),
+            rotation: Some(rotation),
+        });
+    }
+}
+
 struct PlayApp {
     frame: FrameState,
     assets: SceneAssets,
@@ -3978,6 +3999,7 @@ impl PlayApp {
         let ticks = self.frame.ticks();
         let mut poses = look.actors.poses(unit.live(), ticks, self.anim_fps, self.anim_policy, None, None);
         turn_monsters(&mut poses, unit);
+        hang_weapons(&mut self.assets, &mut poses, unit);
         poses
     }
 
@@ -4241,28 +4263,8 @@ impl PlayApp {
             });
         }
         self.turn_head(&mut poses);
-        self.hold_weapon(&mut poses);
+        hang_weapons(&mut self.assets, &mut poses, &self.frame);
         poses
-    }
-
-    /// The weapon in Raziel's hand moves with the hand.
-    fn hold_weapon(&mut self, poses: &mut Vec<ActorPose>) {
-        let Some((held, player)) = self.frame.weapon_in_hand().zip(self.frame.player()) else { return };
-        let Ok(body) = self.frame.live().get(player) else { return };
-        let Some(pose) = poses.iter().find(|pose| pose.actor == player) else { return };
-        let Some(slots) = &pose.animation else { return };
-        let Some((bones, _)) = self.assets.bones_of(&body.name, slots, crate::player_moves::HAND) else { return };
-        let Some(hand) = bones.get(crate::player_moves::HAND) else { return };
-        let (position, rotation) = weapons::grasped(pose.position.unwrap_or(body.position), pose.yaw_binary, hand);
-        poses.retain(|pose| pose.actor != held);
-        poses.push(ActorPose {
-            actor: held,
-            yaw_binary: 0.0,
-            animation: None,
-            events: Vec::new(),
-            position: Some(position),
-            rotation: Some(rotation),
-        });
     }
 
     /// Raziel looks where a scene tells him.

@@ -62,8 +62,8 @@ block. `B` means the AI block (the per-monster runtime record).
 | 12 | 1 | `B+0x26A` (byte) | UNKNOWN | 1, 2 |
 | 13 | 1 | `B+0x240` (i16) | UNKNOWN | 1 |
 | 14 | n | `n` × i16 copied to `B+0x298`, zero-terminated | **allowed-zone list**. The ids are unit ids (`monster-perception.md` §5). State 2 gives up when the monster's own unit is not in it (CONFIRMED use) | 1..3 ids, e.g. `-4796` |
-| 15 | 1 | `B+0x1E4` (u32) | UNKNOWN | 1654..3287 |
-| 16 | 1 | `B+0x26C` (byte). Sets `B+0x1E4 = 0x7FFFFFFF` when cmd 15 left it 0 | UNKNOWN | 0, 2, 3 |
+| 15 | 1 | `B+0x1E4` (u32) | **id of the placed soul** that belongs to a monster placed dead (CONFIRMED use, `weapons.md` §6) | 1654..5601 |
+| 16 | 1 | `B+0x26C` (byte). Sets `B+0x1E4 = 0x7FFFFFFF` when cmd 15 left it 0 | **how it died**: 0 run through by the nearest weapon (CONFIRMED use) | 0, 2, 3 |
 | 17 | 0 | clears AI word-1 bit `0x80000000` (set by default) | UNKNOWN | — |
 | 20 | 1 | `B+0x271` (byte) | UNKNOWN | 7 |
 | 22 | 1 | `B+0x252` (i16). Default: the model data's `+0x2C` | **trigger radius**: a range test some behaviours make on an already noticed target, with the cone of cmds 23 and 24. The senses themselves use the model's own block (`monster-perception.md` §1) (CONFIRMED use) | 640..11000 |
