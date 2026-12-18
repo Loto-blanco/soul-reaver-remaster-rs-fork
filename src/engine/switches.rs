@@ -8,7 +8,7 @@ use crate::engine::monster_fight::Play;
 use crate::engine::perception;
 use crate::engine::player_physics::angle_diff;
 use crate::monster_moves::MonsterClip;
-use crate::switch_data::{ENABLED, HELD, ON, SwitchModel, TURNING_OFF, TURNING_ON, TURNS};
+use crate::switch_data::{Fire, ENABLED, HELD, ON, SwitchModel, TURNING_OFF, TURNING_ON, TURNS};
 
 /// What a script asks of a switch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,6 +176,8 @@ pub struct Use {
     walking: bool,
     /// He holds a lever for as long as the button.
     holds: bool,
+    /// The time of his clip at which the torch in his hand takes fire.
+    lights: Option<i64>,
 }
 
 /// What one tick of it does.
@@ -186,6 +188,8 @@ pub struct UseTick {
     pub over: bool,
     /// He lets go of a lever: it is worked again.
     pub lets_go: bool,
+    /// The torch in his hand takes fire.
+    pub lights: bool,
 }
 
 /// His clip while he walks on through a door, and its blend-in.
@@ -229,8 +233,24 @@ impl Use {
             walk: if record.is_door() { walk * 2 } else { 0 },
             walking: false,
             holds: record.kind == HELD,
+            lights: None,
         };
         Some((use_, [place[0], place[1], player[2]], facing, turn))
+    }
+
+    /// Hold an unlit torch in `fire`.
+    pub fn kindle(target: LiveId, name: &str, fire: &Fire, serial: u64) -> Self {
+        Self {
+            target,
+            lender: name.to_owned(),
+            motion: Some(fire.gesture.clone()),
+            play: Play::new(usize::from(fire.clip), &fire.gesture, false, serial),
+            walk: 0,
+            walking: false,
+            holds: false,
+            // One fire lights it as his clip starts.
+            lights: Some(fire.lights.max(1)),
+        }
     }
 
     pub fn target(&self) -> LiveId {
@@ -246,11 +266,13 @@ impl Use {
     pub fn tick(&mut self, held: bool) -> UseTick {
         if self.walking {
             self.walk -= 1;
-            return UseTick { travel: [0, -WALK_SPEED, 0], over: self.walk <= 0, lets_go: false };
+            return UseTick { travel: [0, -WALK_SPEED, 0], over: self.walk <= 0, ..UseTick::default() };
         }
+        let before = self.play.time();
         let travel = self.motion.as_ref().map_or([0; 3], |motion| self.play.advance(motion));
+        let lights = self.lights.is_some_and(|time| before < time && (self.play.time() >= time || self.play.ended));
         if self.motion.is_some() && !self.play.ended {
-            return UseTick { travel, ..UseTick::default() };
+            return UseTick { travel, lights, ..UseTick::default() };
         }
         if self.holds && held {
             return UseTick { travel, ..UseTick::default() };
@@ -259,7 +281,7 @@ impl Use {
             self.walking = true;
             return UseTick { travel, ..UseTick::default() };
         }
-        UseTick { travel, over: true, lets_go: self.holds }
+        UseTick { travel, over: true, lets_go: self.holds, lights }
     }
 
     /// The clip he shows, its blend-in and whether it loops.

@@ -2,8 +2,8 @@
 
 Staffs, spears, torches and heavy urns or boulders lie in the world. Raziel
 picks one up with the action button, carries it, fights with it, and puts it
-down by crouching. He runs vampires through with it and throws it. Burning
-comes later.
+down by crouching. He runs vampires through with it, burns them with a torch
+and throws it.
 
 ## 1. The record
 
@@ -183,7 +183,44 @@ it flies level, the way he faces. After 150 frames it is gone.
 The sphere that counts is the one of the throw segment (`+0x15`). On a staff it
 is at the end away from its striking head, which flies first.
 
-## 8. In the engine
+## 8. Torches (CONFIRMED unless marked)
+
+A weapon with type bit `0x20` burns. One that has a light (`+0x18`) starts
+burning, unless command `0x15` of its placement has bit 0; no shipped
+`hndtrch` has it.
+
+**Burning**, it strikes with its damage (`+0x08`). **Out**, it strikes with the
+other one (`+0x0C`).
+
+**Setting fire to a vampire.** The button, range and cone are those of §6. He
+plays clip 138 on two sections, without a blend, and ends 486 from the vampire
+in 20 frames. The vampire is not taken. At clip time 900 it gets the world's
+fire (`0x100000C` with `0x20`, `vampire-deaths.md`), and the torch goes out.
+
+**Thrown**, it does the same to a monster that is stunned or has noticed no
+enemy. Any other gets a blow.
+
+**Going out.** The flame fades in 30 frames. Below the water of the unit a
+torch goes out at once.
+
+**Lighting it again.** Fires are family 3, the same as the stakes in the walls:
+
+| Offset | Meaning | `flamed`, `blaze`, `flamblk` |
+|---|---|---|
+| `+0x08`, `+0x0A` u16 | what he must hold: `0x200` a burning torch, `0x400` one that is out, `0x800` nothing | `0x40`, `0x400` |
+| `+0x0C`, `+0x0E` u16 | what it does for each; 2 lights the torch | 6, 2 |
+| `+0x12`, `+0x13` | his clip for each, from the fire's own `.SRA` | 1, 2 |
+| `+0x14` | clip frame at which it happens | 20 |
+| `+0x16` u16 | how far he stands | 320 |
+| `+0x1E` u16 | how near he must be | 500 |
+| `+0x20`, `+0x22` i16 | between which heights | −640, 384 |
+| `+0x24`, `+0x25` | cone, in degrees | 120, 90 |
+
+`flameq` and `walfire` are the same at other heights. `flamej` (`aluka47`)
+lights it as the clip starts, 330 from it and from as far as 700. The other flames
+(`flameh`, `flameb`, `flamec`, `flamegs`) light nothing.
+
+## 9. In the engine
 
 - `src/engine/weapons.rs`:
   - `Weapon` and `weapon_of` read the record;
@@ -207,6 +244,9 @@ is at the end away from its striking head, which flies first.
   weapon go and `tick_missiles` moves each `weapons::Missile`. The sphere is
   tested four times a tick.
 - `MonsterBrain::spear` is state 3.
+- `Weapon::lit` says whether a torch burns. `Stab::torch` is §8's finisher, and
+  `switch_data::Fire` a fire that lights one; `Use::kindle` plays his clip.
+- `FrameState::walk_into_unit` takes the weapon in his hand to the next unit.
 - `hang_weapons` draws a weapon at the animated bone it hangs from, 49 or 3,
   through `weapons::grasped`.
 
@@ -235,6 +275,16 @@ temporary probe that printed each event:
   second the probe skipped that condition: it died with the staff in it.
 
 Aiming at a monster is covered by the unit tests only.
+
+Torches, with a temporary probe that moved him next to the target:
+
+- in `stone10` he held a torch that was out in a `flamed`, 320 from it, and it
+  burned again when the clip was over;
+- in `aluka28` he set fire to an `aluka` that had not noticed him: state 16,
+  and the torch went out.
+
+`tools/py/torch_census.py` lists the weapons that burn, the fires and their
+levels.
 
 Picking up was checked in `skinnr4` with the script
 `devour:10,action:2,forward:60,crouch:2,forward:60`:
@@ -265,7 +315,11 @@ Picking up was checked in `skinnr4` with the script
   the weapon (INFERRED).
 - He does not look at the target while he aims, and the first-person throw is
   missing.
+- A torch that goes out does so at once, without the 30 frames of fading.
+- Flames and light are not drawn, so a torch looks the same burning or out.
+- `walbose`, the egg of the boss of `cathy55`, also burns and lights in
+  `walfire`. The boss that makes them is not reproduced.
+- Command `0x15` is not read.
 - Not done yet:
-  - burning one with a torch, and lighting it;
   - pulling a staff or stake out of a wall;
   - the drop sound.

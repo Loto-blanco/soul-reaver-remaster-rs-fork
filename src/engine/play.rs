@@ -1959,9 +1959,10 @@ pub(super) fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedC
     let mut player_facing = None;
     let mut counts = SeedCounts::default();
     use crate::engine::weapons::Weapon;
-    type Resolved = (bool, Option<ActorProfile>, RenderClass, Option<MonsterAttributes>, Option<Arc<SwitchModel>>, Option<(u32, Shape, Manner, Option<u16>, Option<Weapon>)>);
+    use crate::switch_data::Fire;
+    type Resolved = (bool, Option<ActorProfile>, RenderClass, Option<MonsterAttributes>, Option<Arc<SwitchModel>>, Option<(u32, Shape, Manner, Option<u16>, Option<Weapon>, Option<Arc<Fire>>)>);
     let mut resolved: BTreeMap<String, Resolved> = BTreeMap::new();
-    let mut spawns: Vec<(String, RenderClass, [i16; 3], [i16; 3], [i16; 3], Option<ActorProfile>, Option<MonsterSetup>, Option<Switch>, (Option<Mover>, Option<Block>, Option<Weapon>), (usize, u32, Manner))> =
+    let mut spawns: Vec<(String, RenderClass, [i16; 3], [i16; 3], [i16; 3], Option<ActorProfile>, Option<MonsterSetup>, Option<Switch>, (Option<Mover>, Option<Block>, Option<Weapon>, Option<Arc<Fire>>), (usize, u32, Manner))> =
         Vec::new();
 
     let records = frame.world().placed.records_for_boot();
@@ -2024,7 +2025,7 @@ pub(super) fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedC
                     counts.unresolved += 1;
                 }
                 let switch = asset.and_then(|asset| asset.switch.clone());
-                let moves = asset.map(|asset| (asset.header, asset.shape.clone(), asset.manner, asset.block, asset.weapon.clone()));
+                let moves = asset.map(|asset| (asset.header, asset.shape.clone(), asset.manner, asset.block, asset.weapon.clone(), asset.fire.clone()));
                 let known = (loaded, actor, class, monster, switch, moves);
                 resolved.insert(name.clone(), known.clone());
                 known
@@ -2040,10 +2041,11 @@ pub(super) fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedC
             let manner = Manner { light: record.light_groups, ..moves.as_ref().map_or(Manner::default(), |moves| moves.2) };
             let block = moves.as_ref().and_then(|moves| Some(Block::new(moves.3?, moves.1.clone())));
             let weapon = moves.as_ref().and_then(|moves| moves.4.clone());
+            let fire = moves.as_ref().and_then(|moves| moves.5.clone());
             let mover = paths
                 .get(&slot)
                 .zip(moves)
-                .map(|(path, (header, shape, _, _, _))| Mover::new(path.clone(), header, shape, home, record.rotation));
+                .map(|(path, (header, shape, _, _, _, _))| Mover::new(path.clone(), header, shape, home, record.rotation));
             spawns.push((
                 name.clone(),
                 class,
@@ -2053,17 +2055,18 @@ pub(super) fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedC
                 actor,
                 monster,
                 switch.map(|model| Switch::new(model, home)),
-                (mover, block, weapon),
+                (mover, block, weapon, fire),
                 (slot, record.flags, manner),
             ));
         }
     }
 
-    for (name, class, position, rotation, offset, actor, monster, switch, (mover, block, weapon), (slot, flags, manner)) in spawns {
+    for (name, class, position, rotation, offset, actor, monster, switch, (mover, block, weapon, fire), (slot, flags, manner)) in spawns {
         frame.queue_spawn_monster(name, Some(class), position, offset, actor, monster);
         frame.furnish_spawn(rotation, switch, mover);
         frame.furnish_block(block);
         frame.furnish_weapon(weapon);
+        frame.furnish_fire(fire);
         frame.cast_spawn(slot, flags, manner);
     }
     if let (Some(player), Some(profile)) = (player, player_profile) {
