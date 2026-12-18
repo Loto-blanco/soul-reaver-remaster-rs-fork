@@ -855,7 +855,11 @@ impl FrameState {
             feet,
             facing: self.player_facing.unwrap_or(1024),
             in_the_air: !self.player_grounded,
-            slow: self.player_crouching,
+            slow: self.player_crouching || self.player_swim.is_some(),
+            swimming: self.player_swim.as_ref().and_then(|swim| {
+                let at_surface = swim.phase == crate::engine::swim::Phase::Surface;
+                Some(crate::engine::follow_camera::Swimming { pelvis: swim.pelvis(), pitch: swim.pitch, at_surface, water: self.world.level.water? })
+            }),
         };
         match &mut self.camera {
             Some(camera) => camera.keep(who),

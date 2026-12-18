@@ -141,7 +141,30 @@ him along bone 1's z axis. Here the whole body turns about bone 1:
 
 He moves along that axis.
 
-## 5. In the engine
+## 5. The camera
+
+The swim states switch the follow camera into the water. In the binary it
+is a camera flag (`0x10000`).
+
+- Going in (`CAMERA_ChangeToUnderWater`):
+  - its distance becomes 1600;
+  - it looks at his bone 1;
+  - it follows him up and down as it does across;
+  - it no longer goes round behind him on its own when he stands still.
+- Under water and at the surface it turns behind him at `0x40` a frame.
+- Its tilt follows his (`CAMERA_FollowPlayerTilt`; KAIN2 has it only as a
+  stub, the binary has its body):
+  - under water it goes to `his tilt - 0x380`;
+  - at the surface it goes to `0xAB` (looking down);
+  - it moves a sixteenth of what is left a frame, at most `0x20`;
+  - under water the eye is not let higher than `0xA0` under the surface.
+- Coming out (`CAMERA_ChangeToOutOfWater`): its distance and tilt go back.
+- How the tilt's sign and zero match the engine's camera is INFERRED: level
+  swimming looks down `0x80`, a dive looks down along him, rising looks up.
+- Tests: `in_the_water_it_comes_nearer_and_tilts_with_him`,
+  `under_water_the_eye_stays_under_the_surface`.
+
+## 6. In the engine
 
 - `PlayerMoves.swims` holds the tuning and the seven clips.
 - `swim::Swim` is the state; `Swim::tick` runs one tick and says whether he
@@ -176,8 +199,8 @@ He moves along that axis.
   - throwing, glyphs and soul eating in water.
 - The headless `--input-script` presses one button at a time, so the dive
   (jump and forward together) is checked by the tests only.
-- Not shown: the underwater camera, the bubbles, the splashes and the
-  bobbing.
+- Not shown: the bubbles, the splashes, the bobbing and any underwater
+  colour.
 - Under water a face across bone 1's step stops him. The original's body
   collision is not reproduced.
 - The kick's alarm is counted from the clip's start, after its blend.

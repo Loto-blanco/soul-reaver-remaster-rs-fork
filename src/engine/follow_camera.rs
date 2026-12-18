@@ -30,6 +30,28 @@ const WALL_GAP: i32 = 120;
 const NEAREST: i32 = 400;
 /// Farther than this from him it starts again behind him.
 const LOST: i32 = 8000;
+/// In the water (`CAMERA_ChangeToUnderWater`): its distance, and how fast
+/// it turns behind him (`0x40` a frame).
+const WATER_DISTANCE: i32 = 1600;
+const WATER_TURN: i64 = 0x40;
+/// Under water it tilts to `his tilt - 0x380`, by a sixteenth of what is
+/// left a frame, at most `0x20`; at the surface it looks down `0xAB`.
+const WATER_TILT: i64 = 0x380;
+const SURFACE_TILT: i32 = 0xAB;
+/// Under water the eye stays this far under the surface.
+const UNDER_THE_SURFACE: i32 = 0xA0;
+
+/// Raziel in the water, for the camera.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Swimming {
+    /// His bone 1, which it looks at instead of his feet.
+    pub pelvis: [i32; 3],
+    /// His tilt (`0` upright, `0x400` level).
+    pub pitch: i64,
+    pub at_surface: bool,
+    /// The water's height.
+    pub water: i32,
+}
 
 /// What it follows, once a tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +62,7 @@ pub struct Followed {
     pub in_the_air: bool,
     /// He sneaks, swims or stands: the camera does not look ahead.
     pub slow: bool,
+    pub swimming: Option<Swimming>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -62,6 +85,8 @@ pub struct FollowCamera {
     stood: i32,
     ahead: i64,
     ran: i64,
+    /// Its distance and tilt before he went into the water.
+    dry: Option<[i32; 2]>,
 }
 
 impl FollowCamera {
@@ -83,6 +108,7 @@ impl FollowCamera {
             stood: focus[2],
             ahead: 0,
             ran: 0,
+            dry: None,
         }
     }
 
@@ -154,6 +180,7 @@ impl FollowCamera {
     }
 
     pub fn tick(&mut self, who: Followed, walls: &CollisionMesh) {
+        self.water(who.swimming);
         let target = focus_of(who);
         let was = self.before;
         let speed = flat_length([who.feet[0] - was.feet[0], who.feet[1] - was.feet[1]]);
@@ -176,13 +203,27 @@ impl FollowCamera {
         } else {
             self.still += TIME_MULT_PER_TICK;
         }
-        if self.still > 0 {
+        if self.still > 0 && who.swimming.is_none() {
             self.wanted = approach(self.wanted, who.facing, 0x20 * TIME_MULT_PER_TICK >> 12);
+        }
+        if let Some(swimming) = who.swimming {
+            // It turns behind him, and tilts with him (`CAMERA_FollowPlayerTilt`).
+            self.wanted = approach(self.yaw, who.facing, WATER_TURN * TIME_MULT_PER_TICK >> 12);
+            self.wanted_tilt = self.water_tilt(swimming);
         }
 
         self.reach_out(walls);
         let left = i64::from(self.wanted_tilt - self.tilt);
-        self.tilt = if left >> 2 == 0 { self.wanted_tilt } else { self.tilt + limited(left >> 2, 0x20) as i32 };
+        self.tilt = match who.swimming {
+            // A sixteenth a frame, at most 0x20, split over its two ticks.
+            // Like the original it stops short when less than 16 is left.
+            Some(_) => {
+                let frame = (left / 16).clamp(-0x20, 0x20);
+                self.tilt + if frame.abs() == 1 { frame } else { frame / 2 } as i32
+            }
+            None if left >> 2 == 0 => self.wanted_tilt,
+            None => self.tilt + limited(left >> 2, 0x20) as i32,
+        };
         let left = angle_diff(self.yaw, self.wanted);
         let (near, most) = if self.still > 0 { (left >> 2, 0x20) } else { (left >> 1, 0xa0) };
         self.yaw = (self.yaw + if near == 0 { left } else { limited(near, most) }) & 0xfff;
@@ -195,6 +236,15 @@ impl FollowCamera {
             self.focus[axis] = if step == [0, 0] { target[axis] } else { self.focus[axis] + part };
         }
         // It goes up slowly, and does not follow a jump down before its end.
+        // In the water it follows him up and down as it does across.
+        if who.swimming.is_some() {
+            let step = gap[2] >> 2;
+            let part = if long > self.pace { step * self.pace / long * TIME_MULT_PER_TICK as i32 >> 12 } else { step };
+            self.focus[2] = if step == 0 { target[2] } else { self.focus[2] + part };
+            self.look_ahead(who, speed);
+            self.before = who;
+            return;
+        }
         let drop = gap[2] < 0;
         let most = if drop && (!who.in_the_air || target[2] < self.stood) { gap[2].abs() * 2 } else { gap[2].abs() / 6 };
         let step = limited(i64::from(gap[2] >> 2), i64::from(most)) as i32;
@@ -202,6 +252,37 @@ impl FollowCamera {
 
         self.look_ahead(who, speed);
         self.before = who;
+    }
+
+    /// Into the water it comes nearer; out of it, it goes back to where it
+    /// was (`CAMERA_ChangeToUnderWater`, `CAMERA_ChangeToOutOfWater`).
+    fn water(&mut self, swimming: Option<Swimming>) {
+        match (self.dry, swimming) {
+            (None, Some(_)) => {
+                self.dry = Some([self.reach, self.wanted_tilt]);
+                self.reach = WATER_DISTANCE;
+            }
+            (Some([reach, tilt]), None) => {
+                self.dry = None;
+                (self.reach, self.wanted_tilt) = (reach, tilt);
+            }
+            _ => {}
+        }
+    }
+
+    /// The tilt it goes to in the water.
+    fn water_tilt(&self, swimming: Swimming) -> i32 {
+        if swimming.at_surface {
+            return SURFACE_TILT;
+        }
+        let tilt = (swimming.pitch - WATER_TILT).clamp(-0x400, 0x400) as i32;
+        // Not so high that the eye would come out of the water.
+        let room = swimming.water - UNDER_THE_SURFACE - self.focus[2];
+        if room.abs() < self.distance {
+            let most = angle_of(((self.distance * self.distance - room * room) as f32).sqrt(), room as f32);
+            return tilt.min(angle_diff(0, most) as i32);
+        }
+        tilt
     }
 
     /// The eye goes in front of a wall at once, and back out slowly.
@@ -266,7 +347,10 @@ impl FollowCamera {
 }
 
 fn focus_of(who: Followed) -> [i32; 3] {
-    [who.feet[0], who.feet[1], who.feet[2] + FOCUS_HEIGHT]
+    match who.swimming {
+        Some(swimming) => swimming.pelvis,
+        None => [who.feet[0], who.feet[1], who.feet[2] + FOCUS_HEIGHT],
+    }
 }
 
 fn radians(angle: i64) -> f64 {
@@ -298,7 +382,7 @@ fn flat_length(way: [i32; 2]) -> i32 {
 mod tests {
     use super::*;
 
-    const START: Followed = Followed { feet: [0; 3], facing: 1024, in_the_air: false, slow: false };
+    const START: Followed = Followed { feet: [0; 3], facing: 1024, in_the_air: false, slow: false, swimming: None };
 
     fn open() -> CollisionMesh {
         CollisionMesh::from_room_triangles(&[], &[])
@@ -377,5 +461,52 @@ mod tests {
             camera.tick(START, &walls);
         }
         assert!((-1000..-700).contains(&camera.eye()[1]), "{:?}", camera.eye());
+    }
+
+    fn swimming(pitch: i64, at_surface: bool) -> Followed {
+        let swimming = Swimming { pelvis: [0, 0, -3000], pitch, at_surface, water: 0 };
+        Followed { feet: [0, 0, -3317], swimming: Some(swimming), slow: true, ..START }
+    }
+
+    #[test]
+    fn in_the_water_it_comes_nearer_and_tilts_with_him() {
+        let mut camera = FollowCamera::behind(START, DISTANCE, TILT);
+        let walls = open();
+        // Level, it looks down a little at him.
+        for _ in 0..600 {
+            camera.tick(swimming(0x400, false), &walls);
+        }
+        assert_eq!(camera.distance, WATER_DISTANCE);
+        assert_eq!(camera.focus, [0, 0, -3000], "it looks at his pelvis");
+        assert!((0x70..=0x80).contains(&camera.tilt), "{}", camera.tilt);
+        // Diving, it looks down along him.
+        for _ in 0..600 {
+            camera.tick(swimming(0x600, false), &walls);
+        }
+        assert!((0x270..=0x280).contains(&camera.tilt), "{}", camera.tilt);
+        // Out of the water it goes back.
+        for _ in 0..600 {
+            camera.tick(START, &walls);
+        }
+        assert_eq!((camera.distance, camera.tilt), (DISTANCE, TILT));
+    }
+
+    #[test]
+    fn under_water_the_eye_stays_under_the_surface() {
+        let mut camera = FollowCamera::behind(START, DISTANCE, TILT);
+        let walls = open();
+        let near = |pitch| {
+            let mut who = swimming(pitch, false);
+            who.swimming.as_mut().unwrap().pelvis[2] = -500;
+            who
+        };
+        for _ in 0..600 {
+            camera.tick(near(0x7FF), &walls);
+        }
+        assert!(camera.eye()[2] <= -UNDER_THE_SURFACE + 1, "{:?}", camera.eye());
+        for _ in 0..600 {
+            camera.tick(swimming(0x400, true), &walls);
+        }
+        assert!((SURFACE_TILT - 15..=SURFACE_TILT).contains(&camera.tilt), "at the surface it looks down: {}", camera.tilt);
     }
 }

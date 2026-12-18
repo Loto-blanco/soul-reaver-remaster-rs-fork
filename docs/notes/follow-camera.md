@@ -70,3 +70,4 @@ the tilt. The same lens serves the scenes.
   turning to both sides.
 - There is no button to put it behind him, and no closer or farther presets.
 - The other modes that scripts ask for are only recorded.
+- In the water it changes as the original's does (`swimming.md` §5).
