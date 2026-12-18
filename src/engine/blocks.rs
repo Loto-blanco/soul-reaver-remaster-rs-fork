@@ -212,8 +212,7 @@ impl Block {
     /// Where its model is drawn and how it is turned. A rolled block turns
     /// about its middle, so its model's origin leaves the base.
     pub fn drawn(&self) -> ([i32; 3], [i16; 3]) {
-        let [a, b, c] = self.turned.map(f32::from);
-        let mut turn = pose::rotation_from_binary_angles(a, b, c);
+        let mut turn = pose::placed_turn(self.turned);
         let base = self.base();
         let mut middle = [base[0] as f32, base[1] as f32, base[2] as f32 + MIDDLE];
         if let Some(slide) = self.slide.as_ref().filter(|slide| slide.rolls()) {
@@ -228,7 +227,7 @@ impl Block {
             middle[2] += (slide.height - slide.from[2]) as f32;
         }
         let origin: [i32; 3] = std::array::from_fn(|row| (middle[row] - turn[row][2] * MIDDLE).round() as i32);
-        (origin, pose::binary_angles_of(turn))
+        (origin, pose::placed_angles(turn))
     }
 
     /// How it is turned: its placed rotation and every roll since.
@@ -276,9 +275,7 @@ impl Block {
         let (at, over) = (slide.at(), slide.over());
         if over {
             if slide.rolls() {
-                let [a, b, c] = self.turned.map(f32::from);
-                let turn = pose::rotation_from_binary_angles(a, b, c);
-                self.turned = pose::binary_angles_of(pose::mat3_mul(slide.roll(1.0), turn));
+                self.turned = pose::placed_angles(pose::mat3_mul(slide.roll(1.0), pose::placed_turn(self.turned)));
             }
             (self.base, self.slide) = (at, None);
         }

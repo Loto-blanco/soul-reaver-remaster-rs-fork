@@ -15,6 +15,10 @@ wrong. The evidence below replaces it.
 
 Units: 4096 per turn, as in `rotation-model.md`.
 
+**Order (2026-12-18): z first, then y, then x**, so the matrix is
+`Rx(x) · Ry(y) · Rz(z)`. The bones of a clip turn the other way round
+(`rotation-model.md`). It only matters for objects turned about two axes or more.
+
 ## Evidence
 
 1. **Runtime.** When an instance is created from a placed record, the eight
@@ -59,6 +63,25 @@ free angles leave no doubt: `sudoor` of `huba3` (1669) and of `train12` (-745),
 `dblgate` of `cathy5` (-318) and `sudoor` of `cathy49` (113 and -108) are aligned
 with every wall near them, and with none when they are not turned.
 
+## The torches prove the order
+
+A torch leans out of its wall. 27 of the 54 placed ones (`hndtrch`) are turned
+about two axes or more. `tools/py/torches_in_walls.py` counts how many lean
+through a wall in each order:
+
+| First to last | Through a wall |
+|---|---:|
+| **z, y, x** | **0** |
+| z, x, y | 0 |
+| y, z, x | 3 |
+| x, z, y | 12 |
+| x, y, z | 15 |
+| y, x, z | 15 |
+
+The routine of the PC game that turns an object turns it about z, then y, then x,
+which settles the tie. Until 2026-12-18 the engine used x, y, z here: 15 torches
+stood inside their wall.
+
 ## In the engine
 
 Every placed model is drawn turned, in the levels, in the units around, in the
@@ -74,6 +97,6 @@ the record says.
 
 ## Related notes
 
-- `docs/notes/rotation-model.md`: the runtime `Rz(c)·Ry(b)·Rx(a)` model.
+- `docs/notes/rotation-model.md`: the `Rz(c)·Ry(b)·Rx(a)` model of the bones.
 - `docs/notes/level-geometry.md`: the record layout.
 - `docs/notes/monster-params.md`: the monsters that will read their facing.

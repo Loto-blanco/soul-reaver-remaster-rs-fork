@@ -493,6 +493,7 @@ realm and the deformation, with a table of which clip every character plays.
 - `tools/py/object_paths.py`: the paths along which lifts, bridges and other objects move. Run it inside `tools/py` without `-I`.
 - `tools/py/physical_objects.py`: the records that make an object a door, a switch or a block. Run it inside `tools/py` without `-I`.
 - `tools/py/doors_in_walls.py`: whether doors, turned as their records say, fit their walls. Run it inside `tools/py` without `-I`.
+- `tools/py/torches_in_walls.py`: in which order a placed object's three angles turn it, proved by the torches and their walls. Run it inside `tools/py` without `-I`.
 - `tools/py/terrain_groups.py`: the groups of faces that scripts hide and open, per level, and which one closes each door. Run it inside `tools/py` without `-I`.
 - `tools/py/event_attributes.py`: what the event scripts of every level read and do, or one level's scripts as text. Run it inside `tools/py` without `-I`.
 - `tools/py/block_census.py`: the blocks Raziel pushes: their record, their clips (all from `PATHS.SRA`) and the levels that place them (`docs/notes/push-blocks.md`). Run it inside `tools/py` without `-I`.

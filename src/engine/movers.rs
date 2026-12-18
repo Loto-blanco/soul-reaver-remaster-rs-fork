@@ -86,8 +86,7 @@ impl Mover {
     /// Where the path has it, and how it is turned there.
     pub fn place(&self) -> ([i32; 3], [i16; 3]) {
         let turned = self.path.rotation(self.time).map_or(self.rotation, |turn| {
-            let [a, b, c] = self.rotation.map(f32::from);
-            pose::binary_angles_of(pose::mat3_mul(pose::rotation_from_binary_angles(a, b, c), turn))
+            pose::placed_angles(pose::mat3_mul(pose::placed_turn(self.rotation), turn))
         });
         (self.path.position(self.time).unwrap_or(self.home), turned)
     }
