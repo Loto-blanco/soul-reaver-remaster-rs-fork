@@ -487,21 +487,16 @@ impl WgpuBackend {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let pipeline = render::build_textured_pipeline(
-            &device,
-            config.format,
-            &uniform_layout,
-            &texture_layout,
-            "engine play",
-        );
-        let black_pipeline = black_pipeline(&device, shown_format(&config));
-        let layouts = [&uniform_layout, &texture_layout];
-        let holes_pipeline = render::build_face_pipeline(&device, config.format, layouts, Faces::Holes, "engine holes");
+        // All is drawn in the values that are shown, as the original does.
         let shown = shown_format(&config);
+        let layouts = [&uniform_layout, &texture_layout];
+        let faces = |faces, label| render::build_face_pipeline(&device, shown, layouts, faces, shown != config.format, label);
+        let pipeline = faces(Faces::Solid, "engine play");
+        let holes_pipeline = faces(Faces::Holes, "engine holes");
+        let black_pipeline = black_pipeline(&device, shown);
         let mixed_pipelines = [Paint::Half, Paint::Added, Paint::HalfAdded].map(|paint| {
             let (light, cover) = mixing(paint);
-            let srgb = config.format.is_srgb() && !shown.is_srgb();
-            render::build_face_pipeline(&device, shown, layouts, Faces::Mixed { light, cover, srgb }, "engine mixed faces")
+            faces(Faces::Mixed { light, cover }, "engine mixed faces")
         });
         let sprite_pipeline = sprite_pipeline(&device, shown, layouts);
         let depth_view =
@@ -705,11 +700,12 @@ impl WgpuBackend {
             self.ensure_texture(*page)?;
         }
 
+        let format = shown_format(&self.config);
         let mut uniform = [0u8; UNIFORM_BYTES as usize];
         uniform[..64].copy_from_slice(&render::mat_bytes(&scene.camera.mvp));
         let [r, g, b] = scene
             .background
-            .map(|byte| linear_channel(byte, self.config.format) as f32);
+            .map(|byte| linear_channel(byte, format) as f32);
         for (slot, value) in [r, g, b, 1.0].iter().enumerate() {
             uniform[64 + slot * 4..][..4].copy_from_slice(&value.to_le_bytes());
         }
@@ -755,6 +751,7 @@ impl WgpuBackend {
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
+        let shown = frame.texture.create_view(&wgpu::TextureViewDescriptor { format: Some(format), ..Default::default() });
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -764,11 +761,11 @@ impl WgpuBackend {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("engine play"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
+                    view: &shown,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(clear_color(scene.background, self.config.format)),
+                        load: wgpu::LoadOp::Clear(clear_color(scene.background, format)),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -805,13 +802,10 @@ impl WgpuBackend {
         }
         let mixed = mixed_ranges(scene, &merged);
         if !mixed.is_empty() || !merged.sprites.is_empty() {
-            // Colours mix in the values that are shown, as the original has it.
-            let format = shown_format(&self.config);
-            let view = frame.texture.create_view(&wgpu::TextureViewDescriptor { format: Some(format), ..Default::default() });
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("engine mixed"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
+                    view: &shown,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
@@ -849,12 +843,10 @@ impl WgpuBackend {
             }
         }
         if self.black > 0.0 {
-            let format = shown_format(&self.config);
-            let view = frame.texture.create_view(&wgpu::TextureViewDescriptor { format: Some(format), ..Default::default() });
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("engine fade"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
+                    view: &shown,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },

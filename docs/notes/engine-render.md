@@ -39,6 +39,14 @@ fills it with opaque white so its output is unchanged. The vertex shader passes
 it through as a varying and the fragment shader multiplies it into the final
 colour: `lit * color.rgb`.
 
+**Brightness (2026-12-18).** What carries the level's light (`MeshData::lit`,
+alpha 0 in the vertex) is drawn as `texture * color * 255 / 128`: 128 is the
+texture as it is. That is the original's `texture * color * 2`, for rooms and
+for objects. All of it is mixed and stored in the values that are shown; the
+original asks for no sRGB surface and no sRGB texture. Before, a light of the
+viewer's shader darkened the rooms and the surface's sRGB encoding lightened
+everything. Only a mesh without colours (the editor's) keeps that older look.
+
 The fog uniform travels with the MVP in the same buffer and in the same WGSL
 `Uniforms` block: `fog_color` (`vec4<f32>`) followed by `fog_params`
 (`near`, `far`, `enabled`, unused). The buffer is 96 bytes (64 + 16 + 16), which
@@ -49,8 +57,7 @@ satisfies the 16-byte alignment rule. The fragment shader carries the clip-space
 projection and is a distance in **render** units, so the level-unit `near`/`far`
 are multiplied by `SceneTransform.scale` when the uniform is written; the fog
 factor is therefore independent of the scene transform. The fog colour is the
-realm-blended back colour (INFERRED), decoded to linear for an sRGB surface with
-the same helper as the clear value. A unit with no fog range sets `enabled` to
+realm-blended back colour (INFERRED), in the values that are shown. A unit with no fog range sets `enabled` to
 `0`, which keeps the factor at `1.0`.
 
 Handles are stable: the room is handle 0, live-object names get `1..` in
