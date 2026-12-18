@@ -288,6 +288,9 @@ pub fn parse_object(bytes: &[u8]) -> Result<ObjectModel, ObjectError> {
     })
 }
 
+/// The id of a sphere that strikes.
+pub const STRIKES: u8 = 9;
+
 /// A collision sphere of a bone, in the bone's frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sphere {

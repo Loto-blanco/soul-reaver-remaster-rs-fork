@@ -1,9 +1,8 @@
 # Weapons Raziel picks up
 
 Staffs, spears, torches and heavy urns or boulders lie in the world. Raziel
-picks one up with the action button, carries it, and puts it down by
-crouching. This note covers that much; fighting, throwing, impaling and
-burning with a weapon come later.
+picks one up with the action button, carries it, fights with it, and puts it
+down by crouching. Throwing, impaling and burning come later.
 
 ## 1. The record
 
@@ -59,6 +58,12 @@ weapon (type bit `1`) is engaged when:
 
 There is no angle check. With several in reach we take the nearest.
 
+Eight weapons are placed on a monster whose initial behaviour is 13, placed
+dead: a corpse run through by it (`skinnr4`, `skinnr7`, `oracle5`, `oracle8`,
+`oracle14`, `nighta2`, `nightb9`, `tompil3`). We take such a weapon as held by
+the corpse, so he cannot pick it up. INFERRED: the original lets go of a
+holder that answers a certain query, and what a corpse answers was not read.
+
 ## 3. Picking up
 
 The action button picks up the engaged weapon if:
@@ -89,22 +94,51 @@ The original enters the put-down state from the crouch: crouching while
 holding a weapon plays the class's put-down clip on the torso. When that clip
 ends the weapon leaves his hand and falls.
 
-## 5. In the engine
+## 5. Fighting with it
+
+- **Combo.** The bare-hand combo (`player-combat.md` §1: `0` standing, `10` on
+  the run) plus 1, 2 or 4 for class 1, 2 or 3.
+- **What strikes.** The weapon's spheres (id `9`) instead of his hands. The
+  clip's hand events turn on a segment of the weapon model: bit `1` the
+  right-hand one (`+0x17`), bit `2` the left-hand one (`+0x16`), bit `4` the
+  throw one (`+0x15`). Every sphere of that segment strikes.
+- **Damage.** The weapon's damage times the attack record's, `0x1000` = 1. A
+  weapon with type bit `0x20` strikes with its other damage while it does not
+  burn.
+- **Push.** The attack record's, not the weapon's.
+
+A staff (`0x2000`) deals `0x7D0`, `0x1388` and `0x2000` in its standing combo
+(clips 48, 136, 49).
+
+The heavy class names segment 2, which an urn's model gives no sphere, so its
+swing touches nothing.
+
+## 6. In the engine
 
 - `src/engine/weapons.rs`:
   - `Weapon` and `weapon_of` read the record;
   - `Lift` is a pick-up or put-down clip;
-  - `in_hand` places a held weapon.
+  - `in_hand` places a held weapon;
+  - `Weapon::with_edges`, `combo` and `damage` are what it does in a fight.
 - `PlayerMoves.lifts`, `.drops` and `.hand` hold the clips and bone 49's rest
   position.
-- `Frame::tick_lift` runs after switches and blocks and before attacks:
+- `FrameState::tick_lift` runs after switches and blocks and before attacks:
   - an action press picks up the nearest liftable weapon;
   - a crouch press puts the held one down;
   - each tick the held weapon follows his hand.
+- `AttackClip.held` is bone 49 at every key of an attack clip, and
+  `Swing::edges` puts the weapon's spheres on it.
+- `FrameState::pinned` is the corpse rule.
 
 ## Check
 
-`skinnr4` with the script `devour:10,action:2,forward:60,crouch:2,forward:60`:
+`add7` from `-2324,-5400,930`, beside an `stdtomb` and 600 units from a
+`ronin`: he picks the spear up, its combo plays clips 48, 136 and 49, and on
+three of nine scripted walks a swing hits a monster.
+
+Before the corpse rule, picking up was checked in `skinnr4` with the script
+`devour:10,action:2,forward:60,crouch:2,forward:60`. That staff is in a corpse
+and now stays there:
 
 - Raziel starts 414 units from an `stdskin`.
 - At tick 10 he picks it up and clip 11 plays on his torso.
@@ -114,12 +148,12 @@ ends the weapon leaves his hand and falls.
 
 ## Limits
 
-- The weapon follows his hand's rest position turned with him, not the
-  animated bone, so it does not swing with his arm.
+- The weapon is drawn at his hand's rest position turned with him, not at the
+  animated bone, so it does not swing with his arm. Its spheres do follow the
+  animated bone.
 - The original puts the weapon down when the crouch is released during the
   crouch-down clip. We drop it on the press and he does not crouch.
 - Not done yet:
-  - fighting with a weapon (its damage, the weapon attack clips);
   - throwing it;
   - impaling a vampire with a spear;
   - burning one with a torch, and lighting it;

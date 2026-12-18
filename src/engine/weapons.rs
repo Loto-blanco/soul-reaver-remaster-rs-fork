@@ -17,9 +17,30 @@ pub const LIFTABLE: u16 = 1;
 pub const REACH: i64 = 0x200;
 pub const BELOW: i32 = -0xFF;
 pub const ABOVE: i32 = 0x280;
+/// A monster placed dead (initial behaviour 13) with a weapon this near on
+/// every axis is a corpse run through by it: the weapon is its own.
+pub const PLACED_DEAD: u8 = 13;
+pub const PINNED: i32 = 120;
+
+/// A type bit: it can burn; unlit it strikes with its other damage.
+pub const BURNS: u16 = 0x20;
+/// The bits of an attack's hand mask, and what each turns on of a held
+/// weapon: its right-hand, left-hand and throw segment.
+pub const RIGHT: u16 = 1;
+pub const LEFT: u16 = 2;
+pub const THROWN: u16 = 4;
+
+/// A sphere that strikes, in the weapon's model frame, and the hand bit that
+/// turns its segment on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Edge {
+    pub hands: u16,
+    pub centre: [i32; 3],
+    pub radius: i32,
+}
 
 /// A weapon's record (`PhysObWeaponProperties`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Weapon {
     /// The type bits (`+0x06`).
     pub kind: u16,
@@ -31,11 +52,53 @@ pub struct Weapon {
     pub class: u8,
     /// It carries a light (`+0x18`): a torch.
     pub lit: bool,
+    /// The segments of its throw, left-hand and right-hand spheres
+    /// (`+0x15`..`+0x17`).
+    pub segments: [i8; 3],
+    /// Its striking spheres, once its model is read.
+    pub edges: Vec<Edge>,
 }
 
 impl Weapon {
     pub fn liftable(&self) -> bool {
         self.kind & LIFTABLE != 0
+    }
+
+    /// Fill in the striking spheres from the model: each sphere of a segment
+    /// the record names, moved to the segment's place at rest.
+    pub fn with_edges(mut self, model: &object::ObjectModel, spheres: &[object::Sphere]) -> Self {
+        let [thrown, left, right] = self.segments;
+        for sphere in spheres.iter().filter(|sphere| sphere.id == object::STRIKES) {
+            let hands = [(right, RIGHT), (left, LEFT), (thrown, THROWN)]
+                .iter()
+                .filter(|&&(segment, _)| usize::try_from(segment).is_ok_and(|segment| segment == sphere.bone))
+                .fold(0, |hands, &(_, bit)| hands | bit);
+            if hands == 0 {
+                continue;
+            }
+            let rest = object::bone_rest_position(model, sphere.bone).unwrap_or_default();
+            let centre = [0, 1, 2].map(|axis| rest[axis] + sphere.centre[axis]);
+            self.edges.push(Edge { hands, centre, radius: sphere.radius });
+        }
+        self
+    }
+
+    /// The attack combo with it in hand: the bare-hand one plus 1, 2 or 4 for
+    /// class 1, 2 or 3.
+    pub fn combo(&self, bare: usize) -> usize {
+        bare + match self.class {
+            1 => 1,
+            2 => 2,
+            3 => 4,
+            _ => 0,
+        }
+    }
+
+    /// The damage of a blow with it: its damage (the other one while a
+    /// burning weapon is unlit) scaled by the attack's (`0x1000` = 1).
+    pub fn damage(&self, attack: i64) -> i64 {
+        let own = if self.kind & BURNS != 0 { self.alt_damage } else { self.damage };
+        own * attack >> 12
     }
 }
 
@@ -57,6 +120,8 @@ fn weapon_in(data: &[u8]) -> Option<Weapon> {
         alt_damage: i64::from(word(at + 0xC)? as i32),
         class: *data.get(at + 0x14)?,
         lit: word(at + 0x18).is_some_and(|light| light != 0),
+        segments: [0x15, 0x16, 0x17].map(|field| data.get(at + field).map_or(-1, |&byte| byte as i8)),
+        edges: Vec::new(),
     })
 }
 
@@ -108,6 +173,17 @@ mod tests {
         assert!(weapon.liftable());
         data[0x32] = 3;
         assert_eq!(weapon_in(&data), None, "family 3 is an interactive object");
+    }
+
+    #[test]
+    fn a_weapon_picks_its_combo_and_damage() {
+        let staff = Weapon { kind: 0x201, damage: 0x2000, alt_damage: 0x1000, class: 1, lit: false, segments: [0, 0, 2], edges: Vec::new() };
+        assert_eq!((staff.combo(0), staff.combo(10)), (1, 11));
+        assert_eq!(staff.damage(0x9C4), 0x1388);
+        let torch = Weapon { kind: 0x21, class: 2, ..staff.clone() };
+        assert_eq!((torch.combo(0), torch.damage(0x1000)), (2, 0x1000), "an unlit torch strikes with its other damage");
+        let urn = Weapon { class: 3, ..staff };
+        assert_eq!(urn.combo(10), 14);
     }
 
     #[test]
