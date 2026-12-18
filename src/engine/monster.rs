@@ -319,7 +319,7 @@ impl MonsterBrain {
         match self.state {
             6 => self.start_attack(),
             25 => self.play_alert(),
-            8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 => {}
+            8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 => {}
             23 => self.fall_dead(),
             _ => self.stand(),
         }
@@ -405,7 +405,7 @@ impl MonsterBrain {
         self.clock += 1;
         let target = prey.position;
         let mut act = MonsterAct { step: self.advance_clip(prey), damage: None };
-        if matches!(self.state, 8 | 9 | 10 | 11 | 12 | 14 | 15 | 16 | 23) {
+        if matches!(self.state, 8..=12 | 14..=17 | 23) {
             if std::mem::take(&mut self.entry_pending) {
                 self.enter_hurt(position);
             }

@@ -193,6 +193,7 @@ use crate::engine::interaction::{
 };
 use crate::engine::follow_camera::{FollowCamera, Followed};
 use crate::engine::grip::{Flight, Grip};
+use crate::engine::monster_hurt::Exposure;
 use crate::engine::soul::{Devour, Soul};
 use crate::engine::live::{LiveArena, LiveId, LiveObject};
 use crate::engine::monster::{Duty, GROUND_PROBE_DEPTH, MonsterBrain, MonsterSetup};
@@ -468,6 +469,8 @@ const MONSTER_BODY_GAP: i64 = 150;
 const MONSTER_BODY_HEIGHT: i32 = 400;
 /// The height change a monster's step follows.
 const MONSTER_STEP_HEIGHT: i32 = 128;
+/// A model flag of monsters the water check skips.
+const AQUATIC: u32 = 4;
 
 /// Move a monster by its clip's step: stopped by walls, by the player's body
 /// and at the edge of the floor.
@@ -1866,6 +1869,8 @@ impl FrameState {
         let zone = self.world.level.unit_id;
         let mut births = Vec::new();
         let mut drops = Vec::new();
+        // The water reaches material monsters while the world is not morphing.
+        let water = self.world.level.water.filter(|_| !spectral && self.realm.morph_time() == crate::engine::realm::MORPH_DONE);
         let awake: Vec<LiveId> = self
             .monsters
             .iter()
@@ -1894,6 +1899,14 @@ impl FrameState {
                 let spheres = brain.setup.moves.as_ref().map(|moves| Body::of(&moves.body));
                 let body = spheres.flatten().unwrap_or_default();
                 object.position = monster_step(&self.world.collision, object.position, act.step, prey.position, body);
+            }
+            // `MON_CheckEnvironment`: its bone 1 at or under the surface is in
+            // the water (`vampire-deaths.md`).
+            if let Some(water) = water {
+                let pelvis = brain.setup.moves.as_ref().map_or(0, |moves| moves.pelvis);
+                if brain.setup.model_flags & AQUATIC == 0 && object.position[UP] + pelvis <= water {
+                    brain.exposed(Exposure::Water);
+                }
             }
             if let Some(damage) = act.damage {
                 if self.player.is_some() {

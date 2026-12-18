@@ -38,6 +38,21 @@ const LAND: usize = 18;
 const LAND_THROWN: usize = 21;
 /// What a wall does to it, and a hard landing by its fall speed.
 const WALL_DAMAGE: i64 = 0x3000;
+/// `MONSTER_ANIM_AGONY`: it writhes while the world kills it.
+const AGONY: usize = 0x1B;
+/// The state of a monster the world only hurts (empty in the original).
+pub const HARMED: i32 = 17;
+
+/// What of the world reaches a monster (`0x100000C`'s data).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exposure {
+    Water = 0x10,
+    // Posted by the fire and sunlight checks, which are not reproduced yet.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Fire = 0x20,
+    #[cfg_attr(not(test), allow(dead_code))]
+    Sun = 0x40,
+}
 
 /// One hit on a monster.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +81,9 @@ pub struct Hurt {
     souled: bool,
     /// It breaks free of his grip when its clock passes this.
     free_at: u64,
+    /// What of the world is killing it, and when it falls over.
+    cause: Option<Exposure>,
+    falls_at: u64,
 }
 
 fn ticks(ms: i16) -> u64 {
@@ -92,14 +110,43 @@ impl MonsterBrain {
     }
 
     /// Once, when it lies dead: what its soul gives (`MON_DeadEntry`, which
-    /// calls `MON_BirthSoul`). Only humans die; a vampire's soul comes out
-    /// when something finishes it, which is not reproduced yet.
+    /// calls `MON_BirthSoul`). Humans die of blows, vampires of the world
+    /// (`exposed`); both give the default `0x1000`.
     pub fn soul(&mut self) -> Option<i16> {
         if self.state() != DEAD || self.hurt.souled {
             return None;
         }
         self.hurt.souled = true;
         Some(crate::engine::soul::HUMAN_JUICE)
+    }
+
+    /// `0x100000C`: the world reaches it. Its byte for that says whether it is
+    /// hurt (state 17) or dies (state 16). Returns whether it dies.
+    pub fn exposed(&mut self, exposure: Exposure) -> bool {
+        // In flight the world does not reach it (INFERRED: the original skips
+        // a thrown monster that carries a flag).
+        if self.defeated() || matches!(self.state(), THROWN | HARMED) {
+            return false;
+        }
+        let Some(vulns) = self.setup.moves.as_ref().and_then(|moves| moves.variants.get(self.setup.variant_index)).map(|variant| variant.vulns) else {
+            return false;
+        };
+        let vuln = match exposure {
+            Exposure::Water => vulns.water,
+            Exposure::Fire => vulns.fire,
+            Exposure::Sun => vulns.sun,
+        };
+        match vuln {
+            1 => self.switch(HARMED),
+            2 | 3 => {
+                self.hurt.lost = self.combat().map_or(0, |combat| combat.health) << 12;
+                self.hurt.cause = Some(exposure);
+                self.switch(DYING);
+                return true;
+            }
+            _ => {}
+        }
+        false
     }
 
     /// Stunned, it can be taken: not a monster that never breaks free.
@@ -264,7 +311,23 @@ impl MonsterBrain {
                 (self.hurt.stunned_until, self.hurt.weak_until) = (self.clock() + stun, self.clock() + weak);
                 self.react(position, true);
             }
+            DYING if self.hurt.cause.is_some() => self.enter_agony(),
             _ => self.react(position, false),
+        }
+    }
+
+    /// `MON_GeneralDeathEntry` for the world's causes: in water it writhes
+    /// 3000 ms; burning, 2000 ms, and a human falls over at once.
+    fn enter_agony(&mut self) {
+        self.fight.play = None;
+        let (ms, agony) = match self.hurt.cause {
+            Some(Exposure::Water) => (3000, true),
+            _ => (2000, !self.mortal()),
+        };
+        self.hurt.falls_at = self.clock() + ticks(ms);
+        let played = if agony { self.play_action(AGONY, true) } else { self.play_action(FALL, false) };
+        if !played && !self.play_action(FALL, false) {
+            self.stand();
         }
     }
 
@@ -296,6 +359,16 @@ impl MonsterBrain {
                 }
             }
             GRABBED | THROWN | IMPACT | BREAK_HOLD | LANDING => self.tick_grip(),
+            // The world kills it: it writhes, falls over when its time has
+            // passed, and lies dead when that clip ends.
+            DYING if self.hurt.cause.is_some() => {
+                let falling = shown.is_some() && shown == self.action(FALL);
+                if falling && !playing {
+                    self.switch(DEAD);
+                } else if !falling && self.clock() > self.hurt.falls_at && !self.play_action(FALL, false) {
+                    self.switch(DEAD);
+                }
+            }
             DYING if !playing => {
                 let fallen = shown.is_some() && shown == self.action(FALL);
                 if fallen || !self.play_action(FALL, false) {
@@ -433,5 +506,56 @@ pub(crate) mod tests {
         brain.land(-120);
         let states = run(&mut brain, &mut position, 20);
         assert!(states.starts_with(&[LANDING, STUNNED]), "stunned again: {states:?}");
+    }
+
+    /// [`unhealing`] that the water kills (its byte 3) and the sun hurts.
+    fn drownable(model_flags: u32) -> MonsterBrain {
+        let mut brain = unhealing();
+        brain.setup.model_flags = model_flags;
+        let moves = std::sync::Arc::make_mut(brain.setup.moves.as_mut().expect("moves"));
+        moves.variants[0].vulns = crate::monster_moves::Vulns { sun: 1, fire: 2, water: 3, impale: 0 };
+        brain
+    }
+
+    #[test]
+    fn the_water_kills_a_vampire_that_writhes_falls_and_gives_its_soul() {
+        let (mut brain, mut position) = (drownable(0x42), [0; 3]);
+        run(&mut brain, &mut position, 1);
+        assert!(brain.exposed(Exposure::Water));
+        assert_eq!((brain.state(), brain.health()), (DYING, 0));
+        assert!(!brain.exposed(Exposure::Water), "once");
+        assert_eq!(run(&mut brain, &mut position, 180), [DYING], "3000 ms of agony");
+        assert_eq!(brain.soul(), None);
+        assert_eq!(run(&mut brain, &mut position, 30), [DYING, DEAD], "then it falls over");
+        assert_eq!(brain.soul(), Some(crate::engine::soul::HUMAN_JUICE));
+    }
+
+    #[test]
+    fn a_burning_human_falls_over_at_once_and_a_harmless_world_does_nothing() {
+        let (mut brain, mut position) = (drownable(0x8008), [0; 3]);
+        run(&mut brain, &mut position, 1);
+        assert!(brain.exposed(Exposure::Fire));
+        assert_eq!(run(&mut brain, &mut position, 30), [DYING, DEAD], "no agony for a human");
+        let (mut brain, mut position) = (drownable(0x42), [0; 3]);
+        run(&mut brain, &mut position, 1);
+        assert!(!brain.exposed(Exposure::Sun));
+        assert_eq!(brain.state(), HARMED, "a 1 only hurts");
+        let mut brain = unhealing();
+        assert!(!brain.exposed(Exposure::Water), "a 0 is safe");
+    }
+
+    #[test]
+    fn in_flight_the_water_does_not_reach_it() {
+        let (mut brain, mut position) = (drownable(0x42), [0; 3]);
+        brain.take_blow(position, blow(-300, 0x3000));
+        run(&mut brain, &mut position, 1);
+        brain.grab(0);
+        run(&mut brain, &mut position, 2);
+        brain.throw();
+        run(&mut brain, &mut position, 1);
+        assert!(!brain.exposed(Exposure::Water));
+        brain.land(-20);
+        run(&mut brain, &mut position, 1);
+        assert!(brain.exposed(Exposure::Water), "it dies once it lands");
     }
 }
