@@ -11,6 +11,8 @@ pub const REELING: i32 = 8;
 pub const STUNNED: i32 = 9;
 pub const DYING: i32 = 16;
 pub const DEAD: i32 = 23;
+/// Run through by a weapon in his hands (`docs/notes/weapons.md` §6).
+pub const SKEWERED: i32 = 7;
 /// Impaled on a marker (`MONSTER_STATE_TERRAINIMPALEDEATH`).
 pub const IMPALED: i32 = 29;
 /// In his grip, thrown, hitting a wall, breaking free, landing
@@ -42,6 +44,15 @@ const LAND_THROWN: usize = 21;
 const WALL_DAMAGE: i64 = 0x3000;
 /// `MONSTER_ANIM_AGONY`: it writhes while the world kills it.
 const AGONY: usize = 0x1B;
+/// Its clips while a weapon goes in, once it is in, and when it rises
+/// because the weapon was pulled out.
+const RUN_THROUGH: usize = 0x0D;
+const PIERCED: usize = 0x16;
+const RISE: usize = 0x17;
+/// A weapon that never goes in lets it go this long after its clip (1000 ms).
+const LET_GO: u64 = 60;
+/// The model flag of vampires.
+const VAMPIRE: u32 = 2;
 /// Its clips on a marker: a level one (a spike out of a wall), or a steep one.
 const ON_LEVEL_SPIKE: usize = 0x20;
 const ON_STEEP_SPIKE: usize = 0x1F;
@@ -92,6 +103,14 @@ pub struct Hurt {
     /// On a marker: its clip, and whether it has ended (it is dead then).
     spike_clip: usize,
     pinned: bool,
+    /// A weapon is in it.
+    pierced: bool,
+    /// Its body stays: it has a soul to come back, or was placed dead.
+    kept: bool,
+    /// It was placed dead and has not risen since.
+    placed: bool,
+    /// Dead, it is getting up again.
+    rising: bool,
 }
 
 fn ticks(ms: i16) -> u64 {
@@ -114,12 +133,66 @@ impl MonsterBrain {
 
     /// It lies or is falling dead: it no longer blocks or gets hit.
     pub fn defeated(&self) -> bool {
-        matches!(self.state(), DYING | DEAD | IMPALED)
+        matches!(self.state(), DYING | DEAD | IMPALED | SKEWERED)
+    }
+
+    /// A vampire that can be run through: stunned, or not aware of him.
+    pub fn open_to_a_stab(&self) -> bool {
+        let busy = self.defeated() || matches!(self.state(), GRABBED | THROWN | IMPACT | BREAK_HOLD | LANDING);
+        let unaware = self.sensed().is_none() || self.state() == 24;
+        self.setup.model_flags & (VAMPIRE | HUMAN) == VAMPIRE && !busy && !self.entry_pending() && (self.state() == STUNNED || unaware)
+    }
+
+    /// `0x100000A`: he runs it through, `facing` him.
+    pub fn skewer(&mut self, facing: i64) {
+        self.hurt.lost = self.combat().map_or(0, |combat| combat.health) << 12;
+        (self.hurt.pierced, self.hurt.push) = (false, (0, 0, 0));
+        self.face(facing);
+        self.switch(SKEWERED);
+    }
+
+    /// The same message again: the weapon is in it.
+    pub fn pierce(&mut self) -> bool {
+        if self.state() != SKEWERED {
+            return false;
+        }
+        (self.hurt.pierced, self.hurt.kept) = (true, true);
+        if !self.play_action(PIERCED, false) {
+            self.stand();
+        }
+        true
+    }
+
+    /// Placed dead: its body stays, and its soul may be placed elsewhere.
+    pub(super) fn lie(&mut self) {
+        (self.hurt.souled, self.hurt.kept, self.hurt.placed) = (self.setup.placed_soul, true, true);
+    }
+
+    /// Placed dead, and still so.
+    pub fn corpse(&self) -> bool {
+        self.hurt.placed
+    }
+
+    /// `0x100001B`: the weapon is pulled out of the dead body, which gets up.
+    pub fn pull_out(&mut self) {
+        if self.state() == DEAD && self.hurt.kept && !self.hurt.rising {
+            self.hurt = Hurt { rising: true, ..Hurt::default() };
+            if !self.play_action(RISE, false) {
+                self.stand();
+            }
+        }
+    }
+
+    /// Its soul was eaten: nothing comes back to the body, and it fades.
+    pub fn soulless(&mut self) {
+        if std::mem::take(&mut self.hurt.kept) {
+            self.fall_dead();
+        }
     }
 
     /// It lies dead, or hangs dead on a marker.
     fn lifeless(&self) -> bool {
-        self.state() == DEAD || self.state() == IMPALED && self.hurt.pinned
+        self.state() == DEAD && !self.hurt.rising || self.state() == IMPALED && self.hurt.pinned
     }
 
     /// `0x100001C`: a marker takes it. `level` when the marker's tilt is
@@ -252,7 +325,7 @@ impl MonsterBrain {
 
     /// Its body has lain long enough to disappear.
     pub fn gone(&self) -> bool {
-        self.lifeless() && self.clock() > self.hurt.dead_since + BODY_TICKS
+        self.lifeless() && !self.hurt.kept && self.clock() > self.hurt.dead_since + BODY_TICKS
     }
 
     /// Take a hit: lose health and reel, be stunned without any left, or die.
@@ -333,6 +406,13 @@ impl MonsterBrain {
                 self.react(position, true);
             }
             DYING if self.hurt.cause.is_some() => self.enter_agony(),
+            SKEWERED => {
+                self.fight.play = None;
+                self.hurt.free_at = self.clock() + LET_GO;
+                if !self.play_action(RUN_THROUGH, false) {
+                    self.stand();
+                }
+            }
             IMPALED => {
                 self.fight.play = None;
                 if !self.play_action(self.hurt.spike_clip, false) {
@@ -386,6 +466,14 @@ impl MonsterBrain {
                 }
             }
             GRABBED | THROWN | IMPACT | BREAK_HOLD | LANDING => self.tick_grip(),
+            // Its clip ends: dead with the weapon in it, or let go.
+            SKEWERED if playing => self.hurt.free_at = self.clock() + LET_GO,
+            SKEWERED if self.hurt.pierced => self.switch(DEAD),
+            SKEWERED if self.clock() > self.hurt.free_at => self.switch(13),
+            DEAD if self.hurt.rising && !playing => {
+                self.hurt.rising = false;
+                self.switch(2);
+            }
             // Its clip on the marker ends: it is dead, and its soul comes out.
             IMPALED if !playing && !self.hurt.pinned => {
                 self.hurt.pinned = true;
@@ -589,6 +677,59 @@ pub(crate) mod tests {
         brain.land(-20);
         run(&mut brain, &mut position, 1);
         assert!(brain.exposed(Exposure::Water), "it dies once it lands");
+    }
+
+    #[test]
+    fn run_through_it_dies_and_gets_up_when_the_weapon_is_pulled_out() {
+        let (mut brain, mut position) = (drownable(0x42), [0; 3]);
+        brain.take_blow(position, blow(-300, 0x3000));
+        run(&mut brain, &mut position, 1);
+        assert!(brain.open_to_a_stab());
+        brain.skewer(0x400);
+        let at = position;
+        assert!(brain.defeated() && !brain.open_to_a_stab());
+        run(&mut brain, &mut position, 1);
+        assert!(brain.pierce());
+        assert_eq!(run(&mut brain, &mut position, 40).last(), Some(&DEAD));
+        assert_eq!((position, brain.soul()), (at, Some(crate::engine::soul::HUMAN_JUICE)));
+        run(&mut brain, &mut position, 300);
+        assert!(!brain.gone(), "the body waits for its soul");
+        let mut eaten = brain.clone();
+        brain.pull_out();
+        assert_eq!(brain.soul(), None, "it is not dead any more");
+        let states = run(&mut brain, &mut position, 40);
+        assert!(states.contains(&2), "up again: {states:?}");
+        assert!(brain.health() > 0);
+        eaten.soulless();
+        run(&mut eaten, &mut position, 250);
+        assert!(eaten.gone());
+        eaten.pull_out();
+        assert_eq!(eaten.state(), DEAD, "without a soul it stays dead");
+    }
+
+    #[test]
+    fn a_corpse_stays_and_has_a_soul_unless_one_is_placed_for_it() {
+        for placed_soul in [false, true] {
+            let (mut brain, mut position) = (drownable(0x42), [0; 3]);
+            (brain.setup.behaviour, brain.setup.initial_behaviour, brain.setup.placed_soul) = (13, 13, placed_soul);
+            brain.create(true);
+            assert_eq!((brain.state(), brain.soul().is_none()), (DEAD, placed_soul));
+            run(&mut brain, &mut position, 400);
+            assert!(!brain.gone());
+            brain.pull_out();
+            assert!(run(&mut brain, &mut position, 40).contains(&2), "it wakes");
+        }
+    }
+
+    #[test]
+    fn a_weapon_that_never_goes_in_lets_it_go() {
+        let (mut brain, mut position) = (drownable(0x42), [0; 3]);
+        run(&mut brain, &mut position, 1);
+        brain.skewer(0);
+        assert_eq!(run(&mut brain, &mut position, 100).first(), Some(&SKEWERED));
+        assert!(brain.state() != SKEWERED && brain.state() != DEAD);
+        brain.setup.model_flags = 0x8008;
+        assert!(!brain.open_to_a_stab(), "not a human");
     }
 
     #[test]

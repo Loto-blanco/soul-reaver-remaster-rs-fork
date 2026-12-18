@@ -1,6 +1,7 @@
 //! Weapons lying in the world that Raziel picks up and carries
 //! (`docs/notes/weapons.md`).
 
+use crate::engine::live::LiveId;
 use crate::engine::monster_fight::Play;
 use crate::object;
 use crate::pose::{self, PoseMatrix};
@@ -18,10 +19,24 @@ pub const LIFTABLE: u16 = 1;
 pub const REACH: i64 = 0x200;
 pub const BELOW: i32 = -0xFF;
 pub const ABOVE: i32 = 0x280;
-/// A monster placed dead (initial behaviour 13) with a weapon this near on
-/// every axis is a corpse run through by it: the weapon is its own.
+/// A monster placed dead (initial behaviour 13) by a weapon has the nearest one
+/// within this distance in it.
 pub const PLACED_DEAD: u8 = 13;
-pub const PINNED: i32 = 120;
+pub const CORPSE_REACH: i64 = 1000;
+/// The class too heavy to run a vampire through, and the bone a weapon that
+/// does hangs from.
+const HEAVY: u8 = 3;
+pub const SKEWER_BONE: usize = 3;
+/// He runs through a vampire nearer than this, in front of him and from this
+/// far below his feet to this far above. They end this far apart.
+pub const STAB_REACH: i64 = 960;
+pub const STAB_BELOW: i32 = -0xFF;
+pub const STAB_ABOVE: i32 = 0x100;
+pub const STAB_APART: i64 = 520;
+/// The ticks his clip blends in, after which the vampire is taken, and the
+/// clip time the staff leaves his hand for the body.
+const STAB_BLEND: u32 = 6;
+const STAB_IN: i64 = 4500;
 
 /// A type bit: it can burn; unlit it strikes with its other damage.
 pub const BURNS: u16 = 0x20;
@@ -61,6 +76,11 @@ pub struct Weapon {
 }
 
 impl Weapon {
+    /// It can run a vampire through: neither heavy nor a thing that burns.
+    pub fn pierces(&self) -> bool {
+        self.class != HEAVY && self.kind & BURNS == 0
+    }
+
     pub fn liftable(&self) -> bool {
         self.kind & LIFTABLE != 0
     }
@@ -147,6 +167,46 @@ impl Lift {
     pub fn tick(&mut self) -> bool {
         self.play.advance(&self.gait.motion);
         self.play.ended
+    }
+}
+
+/// Raziel running a vampire through.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stab {
+    pub play: Play,
+    pub monster: LiveId,
+    /// Where he starts and where he ends up while his clip blends in.
+    pub path: [[i32; 3]; 2],
+    ticks: u32,
+}
+
+/// What happens in one tick of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StabTick {
+    pub at: [i32; 3],
+    /// The vampire is taken; the staff goes in; his clip is over.
+    pub takes: bool,
+    pub goes_in: bool,
+    pub over: bool,
+}
+
+impl Stab {
+    pub fn start(gait: &Gait, monster: LiveId, path: [[i32; 3]; 2], serial: u64) -> Self {
+        Self { play: Play::new(gait.clips[0], &gait.motion, false, serial), monster, path, ticks: 0 }
+    }
+
+    pub fn tick(&mut self, gait: &Gait) -> StabTick {
+        let before = self.play.time();
+        self.play.advance(&gait.motion);
+        self.ticks += 1;
+        let [from, to] = self.path;
+        let part = self.ticks.min(STAB_BLEND) as i32;
+        StabTick {
+            at: [0, 1, 2].map(|axis| from[axis] + (to[axis] - from[axis]) * part / STAB_BLEND as i32),
+            takes: self.ticks == STAB_BLEND,
+            goes_in: before < STAB_IN && self.play.time() >= STAB_IN,
+            over: self.play.ended,
+        }
     }
 }
 

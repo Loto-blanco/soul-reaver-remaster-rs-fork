@@ -175,8 +175,8 @@ within three radii of its widest body sphere of a free marker:
 
 ## Limits
 
-- The sun and fire are not reproduced (§5), nor is impaling with a held
-  weapon (state 7).
+- The sun and fire are not reproduced (§5). Impaling with a held weapon
+  (state 7) is in `weapons.md` §6.
 - Not reproduced:
   - throws aimed at sun, fire or water objects;
   - a soul that is never born, which fades the body;

@@ -162,6 +162,8 @@ pub struct PlayerMoves {
     /// (`docs/notes/weapons.md` §3); `None` where the class has none.
     pub lifts: Vec<Option<Gait>>,
     pub drops: Vec<Option<Gait>>,
+    /// Running a vampire through with a staff (`docs/notes/weapons.md` §6).
+    pub stab: Option<Gait>,
     /// His bone 49 at rest: the node a weapon in his hand hangs from.
     pub hand: [i32; 3],
     /// How high his bone 1 (the pelvis) is above his root at rest; the
@@ -318,6 +320,8 @@ fn devours(model: &ObjectModel, animation: &SraAnimation) -> Option<Devours> {
 const LIFTS: [usize; 5] = [0, 11, 11, 97, 16];
 const DROPS: [usize; 4] = [0, 0x53, 0x69, 99];
 const LIFT_BLEND: u8 = 3;
+/// The clip that runs a vampire through, from the code.
+const STAB: usize = 59;
 pub const HAND: usize = 49;
 /// The throw records (`+0x14`); the seventh is the one of a held monster
 /// (`docs/notes/vampire-grab.md` §2).
@@ -473,8 +477,9 @@ impl PlayerMoves {
         let grips = grips(data, block, animation);
         let torso = |clips: &[usize]| clips.iter().map(|&clip| (clip != 0).then(|| Gait::of([clip; 3], LIFT_BLEND, animation)).flatten()).collect();
         let (lifts, drops) = (torso(&LIFTS), torso(&DROPS));
+        let stab = Gait::of([STAB; 3], LIFT_BLEND, animation).map(|gait| Gait { clips: [STAB, STAB, 0], ..gait });
         let hand = crate::object::bone_rest_position(model, HAND).unwrap_or_default();
-        Some(Self { combos, clips, hand_radius, fidget_ticks, grab_ticks, flip_ticks, gaits, climbs, ledges, swims, devours, grips, lifts, drops, hand, pelvis })
+        Some(Self { combos, clips, hand_radius, fidget_ticks, grab_ticks, flip_ticks, gaits, climbs, ledges, swims, devours, grips, lifts, drops, stab, hand, pelvis })
     }
 
     /// Read the player's `.SRA` from the `OBJECT` folder beside the archive.

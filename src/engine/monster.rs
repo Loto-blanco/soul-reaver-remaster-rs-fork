@@ -41,6 +41,10 @@ pub struct MonsterSetup {
     pub zones: Vec<i16>,
     /// Command 9: drops a soul on death; the value feeds the soul's timer.
     pub soul: Option<i16>,
+    /// Command 15: the body's soul is an object placed on its own.
+    pub placed_soul: bool,
+    /// Command 16: how a monster placed dead died; `0` is run through.
+    pub death: u8,
     /// The realm flag: the variant's spectral byte, toggled by command 3.
     pub spectral: bool,
     /// Model flag `0x10000`.
@@ -73,6 +77,7 @@ impl MonsterSetup {
         let mut cone = [DEFAULT_CONE_HORIZONTAL, DEFAULT_CONE_VERTICAL];
         let mut zones = Vec::new();
         let mut soul = None;
+        let (mut placed_soul, mut death) = (false, 0);
         let mut toggle_realm = false;
         let (mut initial, mut triggered) = (None, None);
         let (mut distance_a, mut distance_b, mut sense) = (0, 0, 0);
@@ -85,6 +90,8 @@ impl MonsterSetup {
                 5 => distance_b = first(param),
                 6 => selector = first(param) as u8,
                 9 => soul = Some(if param.args.is_empty() { 0 } else { first(param) as i16 }),
+                15 => placed_soul = param.args.first().is_some_and(|&id| id != 0),
+                16 => death = first(param) as u8,
                 14 => zones = param.args.iter().map(|&arg| arg as i16).collect(),
                 22 => sense = first(param),
                 23 => cone[0] = degrees_to_angle(first(param)),
@@ -112,6 +119,8 @@ impl MonsterSetup {
             cone,
             zones,
             soul,
+            placed_soul,
+            death,
             spectral: variant.spectral,
             boss: attributes.flags & 0x10000 != 0,
             model_flags: attributes.flags,
@@ -266,9 +275,9 @@ impl MonsterBrain {
         self.clock
     }
 
-    /// Whether its state moves it on its own.
+    /// Whether its state moves it on its own, or holds it where it is.
     pub fn engaged(&self) -> bool {
-        self.duty.is_some() || matches!(self.state, 1 | 6 | 8 | 9 | 13 | 16 | 23 | 24 | 25 | 29)
+        self.duty.is_some() || matches!(self.state, 1 | 6..=17 | 23..=25 | 29)
     }
 
     /// The creation step: the ground probe sets the "on ground" flag, the
@@ -282,6 +291,9 @@ impl MonsterBrain {
             self.switch(2);
         }
         self.run_pending_entry();
+        if self.setup.initial_behaviour == crate::engine::weapons::PLACED_DEAD {
+            self.lie();
+        }
     }
 
     pub fn state(&self) -> i32 {
@@ -319,7 +331,7 @@ impl MonsterBrain {
         match self.state {
             6 => self.start_attack(),
             25 => self.play_alert(),
-            8..=17 | 29 => {}
+            7..=17 | 29 => {}
             23 => self.fall_dead(),
             _ => self.stand(),
         }
@@ -405,14 +417,14 @@ impl MonsterBrain {
         self.clock += 1;
         let target = prey.position;
         let mut act = MonsterAct { step: self.advance_clip(prey), damage: None };
-        if matches!(self.state, 8..=12 | 14..=17 | 23 | 29) {
+        if matches!(self.state, 7..=12 | 14..=17 | 23 | 29) {
             if std::mem::take(&mut self.entry_pending) {
                 self.enter_hurt(position);
             }
             let push = self.pushed();
             act.step = [0, 1].map(|axis| act.step[axis] + push[axis]);
             // Held or flying, his hand and the throw move it, not its clip.
-            if matches!(self.state, 10 | 11 | 12 | 29) {
+            if matches!(self.state, 7 | 10 | 11 | 12 | 29) {
                 act.step = [0; 2];
             }
             self.tick_hurt();

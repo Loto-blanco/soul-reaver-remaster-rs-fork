@@ -99,15 +99,16 @@ of a bar.
 ## Limits
 
 - A vampire's soul comes out when the water or a spike kills it
-  (`vampire-deaths.md`). Sun, fire, a held weapon and the Soul Reaver do not
-  finish them yet.
+  (`vampire-deaths.md`) or a weapon runs it through (`weapons.md` §6). Sun,
+  fire and the Soul Reaver do not finish them yet.
 - The soul is born at the body's feet, not at its bone 1. It is his rest
   bone 15 it flies to, not the animated one.
 - It reaches him within 150 of that point (INFERRED). The original waits for
   its sphere to touch his.
 - Not reproduced:
   - wandering (state 5) and fleeing (state 19);
-  - a soul going back to its body;
+  - a soul flying back to its body (pulling the weapon out returns it at
+    once);
   - the fade's transparency;
   - the effects and the controller rumble;
   - the soul count the scripts read;
