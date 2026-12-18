@@ -53,6 +53,8 @@ pub struct MonsterCombat {
     pub weak_ms: i16,
     /// `+0x04`: the health it gets back per 1/30 s.
     pub regain: i16,
+    /// `+0x08`, ms: how long it hangs in his grip before it breaks free.
+    pub hold_ms: i16,
     /// `+0x10` and `+0x12`: how near Raziel's attack has to be to worry it,
     /// when he stands and when he runs.
     pub threat: [i16; 2],
@@ -246,7 +248,7 @@ impl MonsterMoves {
             };
             let combat = variant.combat.as_ref().map_or_else(
                 || "-".to_string(),
-                |combat| format!("reach={} crowded={} attacks={:?}", combat.reach, combat.crowded, combat.attacks),
+                |combat| format!("reach={} crowded={} hold={} attacks={:?}", combat.reach, combat.crowded, combat.hold_ms, combat.attacks),
             );
             lines.push(format!(
                 "  variant {index} walk={}/{} run={}/{} {combat}",
@@ -285,6 +287,7 @@ fn parse_combat(data: &[u8], at: usize) -> Option<MonsterCombat> {
         stun_ms: i16_at(data, at)?,
         weak_ms: i16_at(data, at + 2)?,
         regain: i16_at(data, at + 4)?,
+        hold_ms: i16_at(data, at + 8)?,
         threat: [i16_at(data, at + 0x10)?, i16_at(data, at + 0x12)?],
         reach: i16_at(data, at + 0x0A)?,
         crowded: i16_at(data, at + 0x14)?,

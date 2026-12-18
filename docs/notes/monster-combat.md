@@ -241,7 +241,8 @@ second one.
   clip the monster plays.
 - A push has no effect on Raziel yet: he only loses health.
 - Bodies do not burn or break. A dead human's soul comes out (`souls.md`).
-- Projectiles (state 28), grabs (27) and fleeing (19) are not modelled.
+- Projectiles (state 28), grabs of Raziel (27) and fleeing (19) are not modelled.
+  Raziel taking and throwing a stunned monster is (`vampire-grab.md`).
 - The way back into an allowed unit is not modelled: it waits.
 - It does not call its allies.
 - The soul lists no clip for its actions, so its state 25 still does not end.
