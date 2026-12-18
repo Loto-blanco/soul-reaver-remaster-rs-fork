@@ -4749,6 +4749,12 @@ impl ApplicationHandler for PlayApp {
                 let poses = self.actor_poses();
                 self.assets.apply_realm(self.frame.world(), self.frame.realm());
                 self.assets.set_shine(self.frame.live().iter().map(|(id, _)| (id, self.frame.shine(id))).collect());
+                let glow = self.frame.shining().and_then(|(torch, light, strength)| {
+                    let pose = poses.iter().find(|pose| pose.actor == torch);
+                    let bones = self.assets.bones_in_world(self.frame.live().get(torch).ok()?, pose)?;
+                    Some(light.glow(torch, *bones.get(light.bone)?, self.frame.ticks(), strength))
+                });
+                self.assets.set_glow(glow);
                 self.rooms.apply_realm(&self.region);
                 let seen: Vec<_> = next_rooms::seen(self.region.places(), &camera.mvp, &self.assets.transform(), self.sight)
                     .into_iter()

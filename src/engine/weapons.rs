@@ -1,6 +1,7 @@
 //! Weapons lying in the world that Raziel picks up and carries
 //! (`docs/notes/weapons.md`).
 
+use crate::engine::torchlight::{self, Light};
 use crate::engine::live::LiveId;
 use crate::engine::monster_fight::Play;
 use crate::object;
@@ -79,6 +80,10 @@ pub struct Weapon {
     pub push: [i64; 2],
     /// It burns. One that carries a light (`+0x18`) starts so: a torch.
     pub lit: bool,
+    /// The light it can throw, and how much of it, of 4096. It throws none until
+    /// Raziel takes it.
+    pub light: Option<Light>,
+    pub glow: i32,
     /// The segments of its throw, left-hand and right-hand spheres
     /// (`+0x15`..`+0x17`).
     pub segments: [i8; 3],
@@ -95,6 +100,16 @@ impl Weapon {
     /// A torch that burns sets fire to a vampire.
     pub fn sets_fire(&self) -> bool {
         self.class != HEAVY && self.kind & BURNS != 0 && self.lit
+    }
+
+    /// One tick of its light: it grows while the torch burns and shrinks when it
+    /// goes out.
+    pub fn smoulder(&mut self) {
+        self.glow = match self.lit {
+            true if self.glow > 0 => (self.glow + torchlight::FADE).min(0x1000),
+            true => 0,
+            false => (self.glow - torchlight::FADE).max(0),
+        };
     }
 
     /// A torch that went out.
@@ -173,6 +188,8 @@ fn weapon_in(data: &[u8]) -> Option<Weapon> {
         class: *data.get(at + 0x14)?,
         push: [i64::from(half(at + 0x10)? as i16), i64::from(*data.get(at + 0x12)?)],
         lit: word(at + 0x18).is_some_and(|light| light != 0),
+        light: word(at + 0x18).filter(|&light| light != 0).and_then(|light| Light::read(data, light as usize)),
+        glow: 0,
         segments: [0x15, 0x16, 0x17].map(|field| data.get(at + field).map_or(-1, |&byte| byte as i8)),
         edges: Vec::new(),
     })
@@ -423,7 +440,7 @@ mod tests {
 
     #[test]
     fn a_weapon_picks_its_combo_and_damage() {
-        let staff = Weapon { kind: 0x201, damage: 0x2000, alt_damage: 0x1000, class: 1, push: [200, 4], lit: false, segments: [0, 0, 2], edges: Vec::new() };
+        let staff = Weapon { kind: 0x201, damage: 0x2000, alt_damage: 0x1000, class: 1, push: [200, 4], lit: false, light: None, glow: 0, segments: [0, 0, 2], edges: Vec::new() };
         assert_eq!((staff.combo(0), staff.combo(10)), (1, 11));
         assert_eq!(staff.damage(0x9C4), 0x1388);
         let torch = Weapon { kind: 0x21, class: 2, ..staff.clone() };

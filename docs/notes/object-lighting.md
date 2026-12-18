@@ -69,6 +69,7 @@ objects keep a black one.
 - The back colour moves a quarter of the way to that grey each frame.
 - Without a floor, or after `67 = 0`, it moves a sixteenth of the way to `0x30`
   each frame.
+- The light of a torch nearby is added to what it moves to (`torch-light.md`).
 
 ## 4. The light of a vertex
 
@@ -98,8 +99,7 @@ mesh, joining the faces at each place.
 - The models' own normals (a number per vertex into a table of the program) are
   not used.
 - The light scale of time of day, and an object flag that halves the light, are
-  not applied. Neither is the colour a nearby glowing object adds to the back
-  colour.
+  not applied.
 - A realm shift mixes the light directions in a straight line. The original turns
   them when they are far apart.
 - The back colour moves each drawn frame, not each game frame.

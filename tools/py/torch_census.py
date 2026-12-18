@@ -17,6 +17,14 @@ PHYSICAL = 0xB00B
 STARTS_UNLIT = 0x15
 
 
+def light_of(data, at):
+    """The keys of a light: red, green, blue, radius (torch-light.md)."""
+    if not at:
+        return 'no'
+    count, bone, speed, keys = struct.unpack_from('<2BhI', data, at)
+    return f'bone {bone} speed {speed} keys {[struct.unpack_from("<4h", data, keys + 8 * key) for key in range(count)]}'
+
+
 def main(path):
     burning, fires = {}, {}
     for _, data in containers(path):
@@ -29,7 +37,7 @@ def main(path):
             continue
         if family == 0 and kind & 0x20 and tuning + 0x1C <= len(data):
             light = struct.unpack_from('<I', data, tuning + 0x18)[0]
-            burning[name] = f'type={kind:#x} class={data[tuning + 0x14]} light={"yes" if light else "no"}'
+            burning[name] = f'type={kind:#x} class={data[tuning + 0x14]} light={light_of(data, light)}'
         elif family == 3 and tuning + 0x26 <= len(data):
             mask, _, use = struct.unpack_from('<3H', data, tuning + 0x0A)
             if mask & 0x400 and use == 2:

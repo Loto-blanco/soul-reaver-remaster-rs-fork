@@ -273,7 +273,7 @@ pub(crate) mod tests {
         let moves = moves();
         let edge = |hands, z| Edge { hands, centre: [0, 0, z], radius: 110 };
         let staff = Weapon {
-            kind: 0x201, damage: 0x2000, alt_damage: 0x1000, class: 1, push: [200, 4], lit: false,
+            kind: 0x201, damage: 0x2000, alt_damage: 0x1000, class: 1, push: [200, 4], lit: false, light: None, glow: 0,
             segments: [0, 0, 2], edges: vec![edge(RIGHT, 400), edge(LEFT, 100)],
         };
         let mut swing = Swing::start(&moves, STANDING, 1).expect("swing");

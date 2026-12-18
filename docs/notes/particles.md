@@ -98,7 +98,6 @@ Rendered without a window: the fires of `stone10` and `tomb1`, the campfire of
 
 ## Limits
 
-- The light that fires and torches throw on rooms and bodies is missing.
 - Streaks (`+0x03` = 3), effects that a script or a blow starts and the other
   types are missing.
 - The original's fog on particles was not read. Here they fade with it.

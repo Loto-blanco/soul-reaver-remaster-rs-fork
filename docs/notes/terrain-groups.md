@@ -30,7 +30,7 @@ in no group: they are drawn and they block.
 |---|---|---|
 | `1` | not drawn | CONFIRMED |
 | `2` | open: nothing collides with it | CONFIRMED |
-| `0x40` | some bodies treat it in another way | partly read, not used |
+| `0x40` | the light of a torch does not reach it (`torch-light.md`); some bodies treat it in another way (partly read, not used) | CONFIRMED |
 | others | | UNKNOWN |
 
 All four combinations occur when a level starts: 1 alone is an invisible wall, 2

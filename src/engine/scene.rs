@@ -23,6 +23,7 @@ use crate::engine::lighting::{self, Floors, Lights, Shine};
 use crate::engine::live::{LiveArena, LiveId, LiveObject};
 use crate::engine::next_rooms::{Look, NextRooms, ScreenPart};
 use crate::engine::realm::{self, Realm};
+use crate::engine::torchlight::{self, Glow};
 use crate::engine::weapons::turned_point;
 use crate::engine::world::World;
 use crate::level::{self, LevelError, TerrainGroup};
@@ -420,6 +421,7 @@ pub struct SceneAssets {
     weight: i32,
     floors: Floors,
     shine: HashMap<LiveId, Shine>,
+    glow: Option<Glow>,
 }
 
 impl SceneAssets {
@@ -467,6 +469,7 @@ impl SceneAssets {
                 weight: 0,
                 floors: Floors::default(),
                 shine: HashMap::new(),
+                glow: None,
             },
             bank,
         ))
@@ -530,10 +533,15 @@ impl SceneAssets {
         self.shine = shine;
     }
 
+    /// The light of a torch in the unit, for the next scenes.
+    pub fn set_glow(&mut self, glow: Option<Glow>) {
+        self.glow = glow;
+    }
+
     /// The colours of a level's light on an object, posed and placed as `mesh`
     /// and standing at `at`: in this unit, or in one beside it.
-    fn light(&mut self, id: LiveId, class: RenderClass, at: [i32; 3], mesh: &mut MeshData, beside: Option<&Look>) {
-        let (lights, room) = beside.map_or((&self.lights, &self.level), |look| (&look.lights, &look.mesh));
+    fn light(&mut self, id: LiveId, class: RenderClass, at: [i32; 3], mesh: &mut MeshData, beside: Option<(&Look, [i32; 3])>) {
+        let (lights, room) = beside.map_or((&self.lights, &self.level), |(look, _)| (&look.lights, &look.mesh));
         let Some(lights) = lights else { return };
         let shine = self.shine.get(&id).copied().filter(|_| beside.is_none()).unwrap_or_default();
         let group = lights.group(shine.groups, class == RenderClass::Raziel, self.weight);
@@ -541,7 +549,12 @@ impl SceneAssets {
             let floor = lighting::floor_under(&room.positions, &room.indices, at).filter(|_| shine.floor);
             let colour = |index: usize| room.colors.get(index).copied().unwrap_or([255; 3]);
             let floor = floor.map(|(corners, weights)| (corners.map(colour), weights));
-            if beside.is_some() { Floors::settled(floor) } else { self.floors.follow(id, floor) }
+            let shed = match beside {
+                Some((_, shift)) => self.glow.map(|glow| glow.beside(shift).shed(at)),
+                None => self.glow.filter(|glow| glow.owner != id).map(|glow| glow.shed(at)),
+            }
+            .unwrap_or_default();
+            if beside.is_some() { Floors::settled(floor, shed) } else { self.floors.follow(id, floor, shed) }
         } else {
             [0; 3]
         };
@@ -728,6 +741,9 @@ impl SceneAssets {
             &mut material_pages,
             &mut page_indices,
         )];
+        if let Some(glow) = &self.glow {
+            lighten(&mut meshes[0], &self.room_shown, glow);
+        }
         let mut items = vec![DrawItem {
             mesh: MeshHandle::LEVEL,
             world: [0, 0, 0],
@@ -738,7 +754,11 @@ impl SceneAssets {
         for unit in beside {
             let Some(look) = rooms.get(unit.name) else { continue };
             let mesh = MeshHandle(meshes.len() as u32);
-            meshes.push(remap_mesh(&look.mesh, &mut material_pages, &mut page_indices));
+            let mut room = remap_mesh(&look.mesh, &mut material_pages, &mut page_indices);
+            if let Some(glow) = self.glow {
+                lighten(&mut room, &look.shown, &glow.beside(unit.shift));
+            }
+            meshes.push(room);
             let class = RenderClass::Unclassified.code();
             items.push(DrawItem { mesh, world: unit.shift, visible: true, class, part: Some(unit.part) });
         }
@@ -783,7 +803,7 @@ impl SceneAssets {
                         }
                     };
                     let mut data = data;
-                    let look = unit.and_then(|name| rooms.get(name));
+                    let look = unit.and_then(|name| rooms.get(name)).map(|look| (look, shift));
                     if unit.is_none() || look.is_some() {
                         self.light(id, object.class, placed, &mut data, look);
                     }
@@ -879,6 +899,7 @@ impl SceneAssets {
             weight: 0,
             floors: Floors::default(),
             shine: HashMap::new(),
+            glow: None,
         }
     }
 }
@@ -903,6 +924,17 @@ pub(crate) fn load_room(path: &Path, unit: &LevelData) -> Result<level::RoomMesh
 pub(crate) struct RoomShown {
     weight: Option<i32>,
     groups: Vec<TerrainGroup>,
+    /// The vertices of the groups no torch lights; empty when there are none.
+    unlit: Vec<bool>,
+}
+
+/// Add the light of a torch to the colours of a room.
+fn lighten(mesh: &mut MeshData, shown: &RoomShown, glow: &Glow) {
+    for (index, (colour, point)) in mesh.colors.iter_mut().zip(&mesh.positions).enumerate() {
+        if !shown.unlit.get(index).copied().unwrap_or(false) {
+            *colour = torchlight::under(*colour, glow.shed(point.map(|axis| axis as i32)));
+        }
+    }
 }
 
 /// Move a room mesh to the realm's morph weight and recolor its vertices; see
@@ -930,6 +962,13 @@ pub(crate) fn morph_room(mesh: &mut SourceMesh, shown: &mut RoomShown, world: &W
             .flat_map(|(face, corners)| if flat { corners } else { [0, 1, 2].map(|corner| 3 * face as u32 + corner) })
             .collect();
         shown.groups.clone_from(&room.groups);
+        shown.unlit.clear();
+        if !flat && room.groups.iter().any(|group| group.flags & TerrainGroup::UNLIT != 0) {
+            shown.unlit.resize(mesh.positions.len(), true);
+            for (face, _) in room.faces_without(TerrainGroup::UNLIT) {
+                shown.unlit[3 * face..][..3].fill(false);
+            }
+        }
     }
     if shown.weight.replace(weight) == Some(weight) {
         return;

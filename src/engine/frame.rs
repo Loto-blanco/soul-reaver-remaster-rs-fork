@@ -652,6 +652,8 @@ pub struct FrameState {
     player_grip: Option<Grip>,
     /// The weapon in his hand, and his pick-up clip while it plays.
     player_held: Option<LiveId>,
+    /// The torch whose light shines: the last he took or lit.
+    shining: Option<LiveId>,
     player_lift: Option<crate::engine::weapons::Lift>,
     /// He is running a vampire through, and the staffs in bodies.
     player_stab: Option<crate::engine::weapons::Stab>,
@@ -783,6 +785,7 @@ impl FrameState {
             player_devour: None,
             player_grip: None,
             player_held: None,
+            shining: None,
             player_lift: None,
             player_stab: None,
             skewers: BTreeMap::new(),
@@ -1037,7 +1040,7 @@ impl FrameState {
         std::mem::swap(&mut self.impaled, &mut next.impaled);
         std::mem::swap(&mut self.solids, &mut next.solids);
         std::mem::swap(&mut self.blocks, &mut next.blocks);
-        (self.player_rides, self.player_hold) = (None, None);
+        (self.player_rides, self.player_hold, self.shining) = (None, None, None);
         std::mem::swap(&mut self.event_runtime, &mut next.event_runtime);
         std::mem::swap(&mut self.sound_orders, &mut next.sound_orders);
         std::mem::swap(&mut self.music_orders, &mut next.music_orders);
@@ -2032,6 +2035,7 @@ impl FrameState {
         self.tick_flights();
         self.tick_missiles();
         self.douse_torches();
+        self.tick_torches();
         self.tick_souls();
     }
 
@@ -2776,7 +2780,7 @@ impl FrameState {
 
     /// Whether this is a torch that went out.
     pub fn is_spent(&self, id: LiveId) -> bool {
-        self.weapons.get(&id).is_some_and(crate::engine::weapons::Weapon::spent)
+        self.weapons.get(&id).is_some_and(|torch| torch.spent() && torch.glow == 0)
     }
 
     /// The record of the weapon in his hand.
@@ -3384,9 +3388,27 @@ impl FrameState {
         let Some(water) = self.world.level.water else { return };
         for (&id, torch) in self.weapons.iter_mut().filter(|(_, weapon)| weapon.sets_fire()) {
             if self.live.get(id).is_ok_and(|object| object.position[UP] < water) {
-                torch.lit = false;
+                (torch.lit, torch.glow) = (false, 0);
             }
         }
+    }
+
+    /// The torch in his hand takes the light, and it keeps it when he lets go.
+    fn tick_torches(&mut self) {
+        if let Some(held) = self.player_held
+            && let Some(torch) = self.weapons.get_mut(&held).filter(|torch| torch.lit && torch.light.is_some())
+        {
+            torch.glow = torch.glow.max(1);
+            self.shining = Some(held);
+        }
+        self.weapons.values_mut().for_each(crate::engine::weapons::Weapon::smoulder);
+        self.shining = self.shining.filter(|id| self.live.get(*id).is_ok() && self.weapons.get(id).is_some_and(|torch| torch.glow > 0));
+    }
+
+    /// The torch that lights what is around it, its light and how much of it.
+    pub fn shining(&self) -> Option<(LiveId, &crate::engine::torchlight::Light, i32)> {
+        let torch = self.weapons.get(&self.shining?)?;
+        Some((self.shining?, torch.light.as_ref()?, torch.glow))
     }
 
     fn tick_use(&mut self, player: LiveId) -> Option<[i32; 2]> {
@@ -6430,7 +6452,29 @@ mod tests {
     }
 
     fn torch_weapon(lit: bool) -> crate::engine::weapons::Weapon {
-        crate::engine::weapons::Weapon { kind: 0x21, damage: 0x2000, alt_damage: 0x1000, class: 2, push: [200, 4], lit, segments: [0; 3], edges: Vec::new() }
+        crate::engine::weapons::Weapon { kind: 0x21, damage: 0x2000, alt_damage: 0x1000, class: 2, push: [200, 4], lit, light: None, glow: 0, segments: [0; 3], edges: Vec::new() }
+    }
+
+    #[test]
+    fn a_torch_lights_from_his_hand_and_until_it_is_out() {
+        let (mut frame, torch, _) = with_torch(true, 9000);
+        let glow = |frame: &FrameState| frame.weapons[&torch].glow;
+        let keys = [1u8, 0, 0, 4, 8, 0, 0, 0, 80, 0, 40, 0, 0, 0, 0xE8, 3];
+        frame.weapons.get_mut(&torch).expect("torch").light = crate::engine::torchlight::Light::read(&keys, 0);
+        frame.player_held = None;
+        frame.tick_torches();
+        assert!(frame.shining().is_none() && glow(&frame) == 0, "in its holder it lights nothing");
+        frame.player_held = Some(torch);
+        (0..30).for_each(|_| frame.tick_torches());
+        assert_eq!(frame.shining().map(|(id, _, glow)| (id, glow)), Some((torch, 1 + 30 * 0x44)));
+        frame.player_held = None;
+        (0..60).for_each(|_| frame.tick_torches());
+        assert_eq!(frame.shining().map(|(_, _, glow)| glow), Some(0x1000), "let go, it still shines");
+        frame.weapons.get_mut(&torch).expect("torch").lit = false;
+        (0..60).for_each(|_| frame.tick_torches());
+        assert!(frame.shining().is_some() && !frame.is_spent(torch), "it dies down");
+        frame.tick_torches();
+        assert!(frame.shining().is_none() && frame.is_spent(torch));
     }
 
     /// Raziel at the origin looking along +y with a torch in his hand, and
@@ -6518,7 +6562,7 @@ mod tests {
         let mut object = frame.live.get(frame.player.expect("player")).expect("live").clone();
         (object.name, object.position) = ("stdskin".to_string(), [0, 0, 0]);
         let staff = frame.live.spawn(object.clone());
-        frame.weapons.insert(staff, Weapon { kind: 1, damage: 0x2000, alt_damage: 0, class: 1, push: [200, 4], lit: false, segments: [0; 3], edges: Vec::new() });
+        frame.weapons.insert(staff, Weapon { kind: 1, damage: 0x2000, alt_damage: 0, class: 1, push: [200, 4], lit: false, light: None, glow: 0, segments: [0; 3], edges: Vec::new() });
         frame.player_held = Some(staff);
         (object.name, object.position, object.class) = ("skinner".to_string(), [0, 800, 0], crate::engine::class::RenderClass::Monster);
         let vampire = frame.live.spawn(object);
@@ -6581,7 +6625,7 @@ mod tests {
         object.name = "stdskin".to_string();
         let staff = frame.live.spawn(object.clone());
         let edges = vec![Edge { hands: THROWN, centre: [0, 0, 100], radius: 110 }];
-        frame.weapons.insert(staff, Weapon { kind: 0x201, damage: 0x2000, alt_damage: 0, class: 1, push: [200, 4], lit: false, segments: [0; 3], edges });
+        frame.weapons.insert(staff, Weapon { kind: 0x201, damage: 0x2000, alt_damage: 0, class: 1, push: [200, 4], lit: false, light: None, glow: 0, segments: [0; 3], edges });
         frame.player_held = Some(staff);
         (object.name, object.position, object.class) = ("skinner".to_string(), [0, 2000, 0], crate::engine::class::RenderClass::Monster);
         let vampire = frame.live.spawn(object);
