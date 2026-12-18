@@ -186,6 +186,7 @@ use crate::engine::cast::{Cast, CastOrder, Manner};
 use crate::engine::gaze::Gaze;
 use crate::engine::lighting::Shine;
 use crate::engine::soundscape::{Cue, SoundOrder};
+use crate::engine::shatter::Wreck;
 use crate::sfx::Happening;
 use crate::engine::scenes::{PlayerOrder, Puppet, SceneCue, SceneView};
 use crate::engine::switches::{Switch, Use};
@@ -543,6 +544,8 @@ pub struct FrameState {
     sound_orders: Vec<SoundOrder>,
     music_orders: Vec<(usize, bool)>,
     sound_cues: Vec<Cue>,
+    /// What broke and still has pieces in the air.
+    wrecks: Vec<Wreck>,
     /// What happened to the weapons that may sound.
     happenings: Vec<(LiveId, Happening)>,
     /// A script stopped the monsters.
@@ -735,6 +738,7 @@ impl FrameState {
             music_orders: Vec::new(),
             sound_cues: Vec::new(),
             happenings: Vec::new(),
+            wrecks: Vec::new(),
             frozen: false,
             player: None,
             player_vertical_velocity: 0,
@@ -1050,6 +1054,7 @@ impl FrameState {
         std::mem::swap(&mut self.music_orders, &mut next.music_orders);
         std::mem::swap(&mut self.sound_cues, &mut next.sound_cues);
         std::mem::swap(&mut self.happenings, &mut next.happenings);
+        std::mem::swap(&mut self.wrecks, &mut next.wrecks);
         // The scripts of the unit he left cannot give him back.
         self.let_go();
         if let Some(events) = &mut self.event_runtime {
@@ -1182,6 +1187,7 @@ impl FrameState {
         self.impaled.clear();
         self.skewers.clear();
         self.missiles.clear();
+        self.wrecks.clear();
         self.fixtures.clear();
         self.sense_turns = SenseTurns::default();
         self.sense_turn = None;
@@ -1518,6 +1524,27 @@ impl FrameState {
     /// What happened to the weapons since the last call.
     pub fn take_happenings(&mut self) -> Vec<(LiveId, Happening)> {
         std::mem::take(&mut self.happenings)
+    }
+
+    /// What broke, while its pieces fly.
+    pub fn wrecks(&self) -> &[Wreck] {
+        &self.wrecks
+    }
+
+    /// A thrown weapon that breaks is gone; its pieces stay a while.
+    fn shatter(&mut self, id: LiveId) {
+        let now = self.ticks();
+        let splinters = self.weapons.get(&id).and_then(|weapon| weapon.splinters);
+        let (Some(splinters), Ok(object)) = (splinters, self.live.get_mut(id)) else { return };
+        self.wrecks.push(Wreck { id, object: object.clone(), splinters, tick: now });
+        object.visible = false;
+        self.missiles.remove(&id);
+        self.despawn_queue.push(id);
+    }
+
+    /// Whether it breaks on what it meets: not in the spectral realm.
+    fn brittle(&self, id: LiveId) -> bool {
+        self.realm.player_plane() == crate::engine::realm::Plane::Material && self.weapons.get(&id).is_some_and(|weapon| weapon.splinters.is_some())
     }
 
     fn happens(&mut self, id: LiveId, what: Happening) {
@@ -2504,12 +2531,18 @@ impl FrameState {
         if free {
             self.happens(held, Happening::Thrown);
         }
+        if !free && self.brittle(held) {
+            self.shatter(held);
+            return;
+        }
         self.missiles.insert(held, if free { Missile::thrown(at, facing, target, moves.speed) } else { Missile::dropped() });
     }
 
     /// The weapons in the air: one that meets a monster or a wall stays in
     /// it or falls.
     fn tick_missiles(&mut self) {
+        let now = self.ticks();
+        self.wrecks.retain(|wreck| wreck.lasts(now));
         if self.frozen {
             return;
         }
@@ -2558,6 +2591,7 @@ impl FrameState {
         let length = travel.iter().map(|&part| f64::from(part).powi(2)).sum::<f64>().sqrt().max(1.0);
         let reach = travel.map(|part| (f64::from(part) / length * f64::from(radius)) as i32);
         let mut at = start;
+        let mut met = false;
         for part in 1..=PARTS {
             let next = [0, 1, 2].map(|axis| start[axis] + travel[axis] * part / PARTS);
             let (here, there) = (turned_point(at, rotation, centre), turned_point(next, rotation, centre));
@@ -2570,18 +2604,23 @@ impl FrameState {
                 } else {
                     self.missiles.insert(id, Missile::dropped());
                 }
-                self.happens(id, Happening::Hit);
+                met = true;
                 break;
             }
             at = next;
             if let Some((monster, _)) = self.touched(&[(there, radius)]) {
                 self.missile_hits(id, &weapon, monster, start);
-                self.happens(id, Happening::Hit);
+                met = true;
                 break;
             }
         }
         if let Ok(object) = self.live.get_mut(id) {
             object.position = at;
+        }
+        if met && self.brittle(id) {
+            self.shatter(id);
+        } else if met {
+            self.happens(id, Happening::Hit);
         }
     }
 
@@ -6511,7 +6550,7 @@ mod tests {
     }
 
     fn torch_weapon(lit: bool) -> crate::engine::weapons::Weapon {
-        crate::engine::weapons::Weapon { kind: 0x21, damage: 0x2000, alt_damage: 0x1000, class: 2, push: [200, 4], lit, light: None, glow: 0, segments: [0; 3], edges: Vec::new() }
+        crate::engine::weapons::Weapon { kind: 0x21, damage: 0x2000, alt_damage: 0x1000, class: 2, push: [200, 4], lit, light: None, glow: 0, segments: [0; 3], splinters: None, edges: Vec::new() }
     }
 
     #[test]
@@ -6652,7 +6691,7 @@ mod tests {
         let mut object = frame.live.get(frame.player.expect("player")).expect("live").clone();
         (object.name, object.position) = ("stdskin".to_string(), [0, 0, 0]);
         let staff = frame.live.spawn(object.clone());
-        frame.weapons.insert(staff, Weapon { kind: 1, damage: 0x2000, alt_damage: 0, class: 1, push: [200, 4], lit: false, light: None, glow: 0, segments: [0; 3], edges: Vec::new() });
+        frame.weapons.insert(staff, Weapon { kind: 1, damage: 0x2000, alt_damage: 0, class: 1, push: [200, 4], lit: false, light: None, glow: 0, segments: [0; 3], splinters: None, edges: Vec::new() });
         frame.player_held = Some(staff);
         (object.name, object.position, object.class) = ("skinner".to_string(), [0, 800, 0], crate::engine::class::RenderClass::Monster);
         let vampire = frame.live.spawn(object);
@@ -6715,7 +6754,7 @@ mod tests {
         object.name = "stdskin".to_string();
         let staff = frame.live.spawn(object.clone());
         let edges = vec![Edge { hands: THROWN, centre: [0, 0, 100], radius: 110 }];
-        frame.weapons.insert(staff, Weapon { kind: 0x201, damage: 0x2000, alt_damage: 0, class: 1, push: [200, 4], lit: false, light: None, glow: 0, segments: [0; 3], edges });
+        frame.weapons.insert(staff, Weapon { kind: 0x201, damage: 0x2000, alt_damage: 0, class: 1, push: [200, 4], lit: false, light: None, glow: 0, segments: [0; 3], splinters: None, edges });
         frame.player_held = Some(staff);
         (object.name, object.position, object.class) = ("skinner".to_string(), [0, 2000, 0], crate::engine::class::RenderClass::Monster);
         let vampire = frame.live.spawn(object);
@@ -6779,6 +6818,27 @@ mod tests {
         use crate::sfx::Happening;
         assert_eq!(frame.take_happenings(), [(staff, Happening::Thrown), (staff, Happening::Hit), (staff, Happening::Hit)], "the vampire, then the floor");
         assert_eq!(frame.live.get(staff).unwrap().position[2], 0, "it lies on the floor");
+    }
+
+    #[test]
+    fn a_thrown_urn_breaks_on_what_it_hits() {
+        let (mut frame, urn, vampire) = throw_at(&[(0, -5000, 5000, -5000, 5000)], |brain| {
+            std::sync::Arc::make_mut(brain.setup.moves.as_mut().expect("moves")).variants[0].combat.as_mut().expect("combat").health = 0x7000;
+        });
+        let weapon = frame.weapons.get_mut(&urn).expect("urn");
+        (weapon.class, weapon.splinters) = (3, Some(crate::engine::shatter::tests::URN));
+        let mut index = 31;
+        while frame.wrecks().is_empty() && index < 200 {
+            tick(&mut frame, index);
+            index += 1;
+        }
+        assert!(frame.monsters[&vampire].health() < 0x7000, "it still hurts");
+        assert_eq!(frame.wrecks().iter().map(|wreck| wreck.id).collect::<Vec<_>>(), [urn]);
+        assert!(frame.live.get(urn).is_err() && frame.missiles.is_empty(), "nothing is left to pick up");
+        for index in index..index + 80 {
+            tick(&mut frame, index);
+        }
+        assert!(frame.wrecks().is_empty(), "its pieces last 40 frames");
     }
 
     #[test]

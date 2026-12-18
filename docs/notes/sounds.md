@@ -147,8 +147,8 @@ the player. It only listens: the simulation and its digest do not know of it, an
 
 ## Limits
 
-- Kind 2 (destroyed) only plays when a script asks. Kinds 3 and 4 also play for
-  weapons, but not for other objects.
+- Kinds 2, 3 and 4 play for weapons or when a script asks, but not when something
+  happens to other objects.
 - The hours of the day stay at day. Monsters and other objects on fire do not
   count as burning.
 - Of the sounds that code plays, only those of §5 are in. Reverb and music are

@@ -215,6 +215,15 @@ impl<K: Copy + Eq + std::hash::Hash> Noises<K> {
         }
     }
 
+    /// It broke: what it has for a hit and for its end sounds once, where it was.
+    pub fn breaks(&mut self, source: &Source, listener: &Listener, ears: &mut impl Ears) {
+        for noise in source.noises.iter().filter(|noise| allowed(noise, source, listener)) {
+            if matches!(noise.manner, Manner::Once { upon: Happening::Hit | Happening::Destroyed, .. }) {
+                State::default().start(noise, source, listener, &mut self.chance, ears);
+            }
+        }
+    }
+
     /// One frame of the sounds of `who`.
     pub fn tick(&mut self, who: K, source: &Source, listener: &Listener, ears: &mut impl Ears) {
         self.seen.insert(who);
@@ -477,5 +486,8 @@ mod tests {
         };
         assert_eq!((played(Happening::Hit, false), played(Happening::Destroyed, false)), (1, 0));
         assert_eq!((played(Happening::Thrown, true), played(Happening::Thrown, false)), (1, 0));
+        let mut ears = Deaf::default();
+        Noises::<i32>::default().breaks(&source(&[once(Happening::Destroyed), once(Happening::Thrown)]), &NORTH, &mut ears);
+        assert_eq!(ears.played.len(), 1, "an urn that breaks");
     }
 }

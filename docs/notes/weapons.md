@@ -26,7 +26,8 @@ leads to the physical-object record:
 | `+0x16` | i8 | left-hand sphere |
 | `+0x17` | i8 | right-hand sphere |
 | `+0x18` | ptr | light (a torch has one, `torch-light.md`) |
-| `+0x1C` | ptr | splinter data |
+| `+0x1C` | u32 | 1 in what breaks; its use was not followed |
+| `+0x20` | ptr | how it breaks (§10) |
 
 An interactive object (family `3`) keeps a weapon record pointer at `+0x28`:
 the staffs and pipes in walls (`lstaff`, `cstaff`, `catpipe`, `pipestk`) and
@@ -177,6 +178,7 @@ it flies level, the way he faces. After 150 frames it is gone.
 | a monster that is stunned or has noticed no enemy, by a class 1 weapon | state 3: the weapon hangs from its bone 3, it plays action `0x19` and is dead |
 | any other monster | a blow with the weapon's damage, pushing `+0x10` in `+0x12` frames; the weapon falls |
 | a wall (normal under `0xB50` high), by a weapon with type bit `0x200` | it stays in the wall, and can be taken again |
+| anything, by a weapon with type bit `0x1000` | it breaks (§10); a monster takes the blow first |
 | anything else | it stops and falls, 10 per frame |
 
 The sphere that counts is the one of the throw segment (`+0x15`). On a staff it
@@ -250,7 +252,35 @@ What a weapon sounds like when it falls or flies is in `sounds.md` §3.
 
 `tools/py/wall_weapon_census.py` lists them and their levels.
 
-## 10. In the engine
+## 10. Weapons that break (CONFIRMED)
+
+The urns `urnx`, `urny` and `urnz` and the boulders `boldasc` to `boldasf` have type
+bit `0x1000`. Thrown, they break on the first thing they meet: wall, floor or
+monster. They also break at once when his hand is beyond a wall as he throws. Put
+down, they do not break. The weapon is gone and its faces fly apart. Nothing
+breaks in the spectral realm.
+
+The record at `+0x20` says how. Speeds are per frame of 1/30 s:
+
+| Offset | Meaning | Urns | Boulders |
+|---|---|---|---|
+| `+0x00` u16 | bit `0x20`: four groups of faces, otherwise one for each bone; bit `0x10`: the floor does not stop them | `0x30` | same |
+| `+0x02` i16 | a sound, 0 for none | 0 | same |
+| `+0x04`, `+0x06` i16 | speed of a group away from the middle, and up | 30, 0 | same |
+| `+0x08` i16 | chance added to a group: from −n to n − 1 | 4 | same |
+| `+0x0A` i16 | the same for each face | 10 | 0 |
+| `+0x0C` i16 | frames they last | 40 | same |
+| `+0x0E` i16 | most faces used | 1000 | same |
+| `+0x10` i16 | the most a face turns, 4096 a turn | 4 | same |
+| `+0x12` i16 | added to the speed up | −8 | same |
+
+The groups go along +x, −x, +y and −y. A face belongs to the side of the middle of
+the model's box it is on. It keeps its texture and the light it had.
+
+`urnx` and the boulders sound as a hit, `urny` and `urnz` as destroyed
+(`sounds.md` §3).
+
+## 11. In the engine
 
 - `src/engine/weapons.rs`:
   - `Weapon` and `weapon_of` read the record;
@@ -276,6 +306,8 @@ What a weapon sounds like when it falls or flies is in `sounds.md` §3.
 - `MonsterBrain::spear` is state 3.
 - `Weapon::lit` says whether a torch burns. `Stab::torch` is §8's finisher, and
   `switch_data::Fixture` a fire that lights one; `Use::work` plays his clip.
+- `Weapon::splinters` is §10. `FrameState::shatter` leaves a `Wreck`, and
+  `engine::shatter` makes its pieces from its age alone.
 - A `Fixture` with a `weapon` is §9. `tick_use` moves that weapon to his hand.
 - `FrameState::walk_into_unit` takes the weapon in his hand to the next unit.
 - `hang_weapons` draws a weapon at the animated bone it hangs from, 49 or 3,
@@ -333,6 +365,9 @@ Picking up was checked in `skinnr4` with the script
 
 ## Limits
 
+- Bosses, doors and other things that break are not done, only weapons. A record
+  without bit `0x20` would also fly in four groups.
+- A broken urn is back when its level is loaded again (INFERRED).
 - The game state keeps a held weapon at his hand's rest position turned with
   him; that is where it falls from. Only its drawing and its spheres follow the
   animated bone, and without `OBJECT/RAZIEL.SRA` the drawing does not either.

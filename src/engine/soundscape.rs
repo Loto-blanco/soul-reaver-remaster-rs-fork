@@ -3,7 +3,7 @@
 //! the steps and blows of the clips (`docs/notes/sounds.md`); and the music of
 //! the level (`docs/notes/music.md`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -110,6 +110,8 @@ pub struct Soundscape {
     objects: Option<ModelResolver>,
     voices: HashMap<String, Arc<Voice>>,
     units: HashMap<String, Unit>,
+    /// What broke and was heard, by the number of its unit.
+    broken: HashSet<(usize, LiveId)>,
     listener: Listener,
     frames: u64,
     score: Score,
@@ -136,6 +138,7 @@ impl Soundscape {
             objects: ModelResolver::load(bigfile).ok(),
             voices: HashMap::new(),
             units: HashMap::new(),
+            broken: HashSet::new(),
             listener: Listener::default(),
             frames: 0,
             score: Score::open(bigfile, tune),
@@ -207,7 +210,15 @@ impl Soundscape {
         self.learn(name, frame);
         let raziel = self.voice("raziel");
         let brought = frame.brought_weapons().into_iter().map(|(id, name)| (id, self.voice(&name))).collect::<Vec<_>>();
+        let wrecks = frame.wrecks().iter().map(|wreck| (wreck.id, wreck.object.position, self.voice(&wreck.object.name))).collect::<Vec<_>>();
         let Some(unit) = self.units.get(name) else { return };
+        for (id, at, voice) in wrecks {
+            if self.broken.insert((unit.number, id)) {
+                let at = std::array::from_fn(|axis| at[axis] + shift[axis]);
+                let source = Source { noises: &voice.noises, at, realm: None, drawn: true, burns: false };
+                self.noises.breaks(&source, &self.listener, &mut self.speakers);
+            }
+        }
         for cue in frame.take_sound_cues() {
             let at = std::array::from_fn(|axis| cue.at[axis] + shift[axis]);
             if let Some(heard) = self.listener.hears(at, cue.reach, cue.volume, cue.pitch) {
