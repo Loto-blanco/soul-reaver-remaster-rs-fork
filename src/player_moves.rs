@@ -318,7 +318,7 @@ fn devours(model: &ObjectModel, animation: &SraAnimation) -> Option<Devours> {
 const LIFTS: [usize; 5] = [0, 11, 11, 97, 16];
 const DROPS: [usize; 4] = [0, 0x53, 0x69, 99];
 const LIFT_BLEND: u8 = 3;
-const HAND: usize = 49;
+pub const HAND: usize = 49;
 /// The throw records (`+0x14`); the seventh is the one of a held monster
 /// (`docs/notes/vampire-grab.md` §2).
 const THROWS: usize = 0x14;

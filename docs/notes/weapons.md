@@ -86,7 +86,9 @@ come from a table in the game code:
 | 3 | 97 | 99 |
 | 4 | 16 | |
 
-A held weapon hangs from bone 49 of his model.
+A held weapon hangs from bone 49 of his model. The original starts a linked
+object's transform from the matrix of its holder's bone, so the weapon takes
+the bone's place and turn. Its own angles do not count while it is held.
 
 ## 4. Putting it down
 
@@ -129,6 +131,8 @@ swing touches nothing.
 - `AttackClip.held` is bone 49 at every key of an attack clip, and
   `Swing::edges` puts the weapon's spheres on it.
 - `FrameState::pinned` is the corpse rule.
+- `PlayApp::hold_weapon` draws the weapon at the animated bone 49 through
+  `weapons::grasped`, after his clip and his head are posed.
 
 ## Check
 
@@ -148,9 +152,9 @@ and now stays there:
 
 ## Limits
 
-- The weapon is drawn at his hand's rest position turned with him, not at the
-  animated bone, so it does not swing with his arm. Its spheres do follow the
-  animated bone.
+- The game state keeps a held weapon at his hand's rest position turned with
+  him; that is where it falls from. Only its drawing and its spheres follow the
+  animated bone, and without `OBJECT/RAZIEL.SRA` the drawing does not either.
 - The original puts the weapon down when the crouch is released during the
   crouch-down clip. We drop it on the press and he does not crouch.
 - Not done yet:

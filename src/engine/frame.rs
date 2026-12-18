@@ -2384,6 +2384,11 @@ impl FrameState {
         hands.into_iter().map(|(at, radius)| (perception::body_point(position, at, facing), radius)).collect()
     }
 
+    /// The weapon in his hand.
+    pub fn weapon_in_hand(&self) -> Option<LiveId> {
+        self.player_held
+    }
+
     /// The record of the weapon in his hand.
     fn held_weapon(&self) -> Option<&crate::engine::weapons::Weapon> {
         self.weapons.get(&self.player_held?)

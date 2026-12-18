@@ -61,6 +61,7 @@ use crate::engine::scenes::SceneCue;
 use crate::engine::scene::{ActorPose, Beside, CameraView, PlayerFacing, SceneAssets};
 use crate::engine::spawn::{Admission, EngineNameTable};
 use crate::engine::world::{World, WorldError};
+use crate::engine::weapons;
 use crate::engine::warp::{self, ScheduledWarp, WarpAt, WarpOutcome, WarpReason};
 use crate::object_texture::PageBank;
 use crate::render::{self, FlyCamera, OrbitCamera};
@@ -3647,7 +3648,7 @@ fn turn_monsters(poses: &mut Vec<ActorPose>, unit: &FrameState) {
     for (&id, brain) in unit.monsters() {
         if !poses.iter().any(|pose| pose.actor == id) {
             let yaw_binary = brain.facing() as f32;
-            poses.push(ActorPose { actor: id, yaw_binary, animation: None, events: Vec::new(), position: None });
+            poses.push(ActorPose { actor: id, yaw_binary, animation: None, events: Vec::new(), position: None, rotation: None });
         }
     }
 }
@@ -4236,10 +4237,32 @@ impl PlayApp {
                 animation: facing.animation,
                 events: Vec::new(),
                 position: None,
+                rotation: None,
             });
         }
         self.turn_head(&mut poses);
+        self.hold_weapon(&mut poses);
         poses
+    }
+
+    /// The weapon in Raziel's hand moves with the hand.
+    fn hold_weapon(&mut self, poses: &mut Vec<ActorPose>) {
+        let Some((held, player)) = self.frame.weapon_in_hand().zip(self.frame.player()) else { return };
+        let Ok(body) = self.frame.live().get(player) else { return };
+        let Some(pose) = poses.iter().find(|pose| pose.actor == player) else { return };
+        let Some(slots) = &pose.animation else { return };
+        let Some((bones, _)) = self.assets.bones_of(&body.name, slots, crate::player_moves::HAND) else { return };
+        let Some(hand) = bones.get(crate::player_moves::HAND) else { return };
+        let (position, rotation) = weapons::grasped(pose.position.unwrap_or(body.position), pose.yaw_binary, hand);
+        poses.retain(|pose| pose.actor != held);
+        poses.push(ActorPose {
+            actor: held,
+            yaw_binary: 0.0,
+            animation: None,
+            events: Vec::new(),
+            position: Some(position),
+            rotation: Some(rotation),
+        });
     }
 
     /// Raziel looks where a scene tells him.

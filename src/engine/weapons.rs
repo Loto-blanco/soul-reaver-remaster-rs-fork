@@ -3,6 +3,7 @@
 
 use crate::engine::monster_fight::Play;
 use crate::object;
+use crate::pose::{self, PoseMatrix};
 use crate::player_moves::{Gait, PlayerMoves};
 
 /// The physical-object record: its pointer in the object data, the marker of
@@ -158,6 +159,18 @@ pub fn in_hand(feet: [i32; 3], facing: i64, hand: [i32; 3]) -> [i32; 3] {
     [feet[0] + (x * cos - y * sin).round() as i32, feet[1] + (x * sin + y * cos).round() as i32, feet[2] + z as i32]
 }
 
+/// Where a weapon hanging from a bone is drawn, and its angles: the bone's
+/// own place and turn, with the body at `at` turned by `yaw`.
+pub fn grasped(at: [i32; 3], yaw: f32, bone: &PoseMatrix) -> ([i32; 3], [i16; 3]) {
+    let stand = PoseMatrix {
+        rotation: pose::rotation_from_binary_angles(0.0, 0.0, yaw),
+        translation: at.map(|axis| axis as f32),
+        ..PoseMatrix::identity()
+    };
+    let there = stand.then(bone);
+    (there.translation.map(|axis| axis.round() as i32), pose::binary_angles_of(there.rotation))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,6 +197,14 @@ mod tests {
         assert_eq!((torch.combo(0), torch.damage(0x1000)), (2, 0x1000), "an unlit torch strikes with its other damage");
         let urn = Weapon { class: 3, ..staff };
         assert_eq!(urn.combo(10), 14);
+    }
+
+    #[test]
+    fn a_held_weapon_takes_the_place_and_turn_of_the_hand() {
+        let tilt = pose::rotation_from_binary_angles(0x200 as f32, 0.0, 0.0);
+        let hand = PoseMatrix { rotation: tilt, translation: [0.0, -50.0, 30.0], ..PoseMatrix::identity() };
+        let (at, turn) = grasped([100, 0, 0], 1024.0, &hand);
+        assert_eq!((at, turn), ([150, 0, 30], [0x200, 0, 0x400]));
     }
 
     #[test]

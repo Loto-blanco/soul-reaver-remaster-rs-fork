@@ -367,6 +367,8 @@ pub struct ActorPose {
     /// Presentation-only world position override (cutscene placement); `None`
     /// draws the actor at its live object's position.
     pub position: Option<[i32; 3]>,
+    /// The same for the angles it is placed with (a weapon in a hand).
+    pub rotation: Option<[i16; 3]>,
 }
 
 /// A unit seen through a doorway: where it lies, the part of the screen it
@@ -668,6 +670,7 @@ impl SceneAssets {
                 animation: facing.animation,
                 events: Vec::new(),
                 position: None,
+                rotation: None,
             })
             .into_iter()
             .collect();
@@ -739,11 +742,12 @@ impl SceneAssets {
                     self.posed_mesh(&object.name, pose.yaw_binary, pose.animation.as_deref())
                 });
                 let placed = posed_by_id.get(&id).and_then(|pose| pose.position).unwrap_or(object.position);
+                let rotation = posed_by_id.get(&id).and_then(|pose| pose.rotation).unwrap_or(object.rotation);
                 if let Some(mesh) = posed.as_mut().filter(|_| !turns) {
-                    crate::pose::turn_placed(mesh.positions.iter_mut(), object.rotation);
+                    crate::pose::turn_placed(mesh.positions.iter_mut(), rotation);
                 }
                 let shine = self.shine.get(&id).copied().unwrap_or_default();
-                let key = (object.name.clone(), object.rotation, shine.groups);
+                let key = (object.name.clone(), rotation, shine.groups);
                 let known = if posed.is_none() { handles.get(&key).copied() } else { None };
                 let handle = known.unwrap_or_else(|| {
                     let handle = MeshHandle(meshes.len() as u32);
@@ -753,7 +757,7 @@ impl SceneAssets {
                             handles.insert(key, handle);
                             self.object_mesh(&object.name)
                                 .map(|mut mesh| {
-                                    crate::pose::turn_placed(mesh.positions.iter_mut(), object.rotation);
+                                    crate::pose::turn_placed(mesh.positions.iter_mut(), rotation);
                                     mesh
                                 })
                                 .map(|mesh| remap_mesh(&mesh, &mut material_pages, &mut page_indices))
@@ -1326,9 +1330,24 @@ mod tests {
                 animation: None,
                 events: Vec::new(),
                 position: None,
+                rotation: None,
             }],
         );
         assert_eq!(posed, rest, "no resolver means the rest mesh");
+    }
+
+    #[test]
+    fn a_pose_can_place_and_turn_an_object() {
+        let mut live = arena();
+        let (id, object) = live.iter().find(|(_, object)| object.name == "raziel__player").expect("the fixture places the player");
+        let (place, turn) = ([7, 8, 9], [0x200, 0, 0x400]);
+        assert_ne!((object.position, object.rotation), (place, turn));
+        let pose = ActorPose { actor: id, yaw_binary: 0.0, animation: None, events: Vec::new(), position: Some(place), rotation: Some(turn) };
+        let mut assets = assets();
+        let posed = assets.build_with_poses(&live, CameraView::identity(), &[pose]);
+        let object = live.get_mut(id).expect("live");
+        (object.position, object.rotation) = (place, turn);
+        assert_eq!(posed, assets.build(&live, CameraView::identity()), "as if it lay there");
     }
 
     #[test]
