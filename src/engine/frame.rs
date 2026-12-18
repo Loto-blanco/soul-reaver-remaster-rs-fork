@@ -654,6 +654,9 @@ pub struct FrameState {
     /// He is running a vampire through, and the staffs in bodies.
     player_stab: Option<crate::engine::weapons::Stab>,
     skewers: BTreeMap<LiveId, LiveId>,
+    /// He aims or throws his weapon, and the weapons in the air.
+    player_toss: Option<crate::engine::weapons::Toss>,
+    missiles: BTreeMap<LiveId, crate::engine::weapons::Missile>,
     /// The action press of this tick went to a pick-up.
     action_taken: bool,
     climb_plays: u64,
@@ -779,6 +782,8 @@ impl FrameState {
             player_lift: None,
             player_stab: None,
             skewers: BTreeMap::new(),
+            player_toss: None,
+            missiles: BTreeMap::new(),
             action_taken: false,
             climb_plays: 0,
             let_go_of_wall: false,
@@ -980,6 +985,7 @@ impl FrameState {
         self.player_devour = None;
         self.player_grip = None;
         (self.player_held, self.player_lift, self.player_stab) = (None, None, None);
+        self.player_toss = None;
         // The abilities are the game's; a loose unit plays with the fixed set.
         if self.world.level.source.file.is_some() {
             self.player_abilities |= climb::LOOSE_ABILITIES;
@@ -1139,6 +1145,7 @@ impl FrameState {
         self.flights.clear();
         self.impaled.clear();
         self.skewers.clear();
+        self.missiles.clear();
         self.sense_turns = SenseTurns::default();
         self.sense_turn = None;
         self.interaction.enter_unit();
@@ -1310,7 +1317,7 @@ impl FrameState {
             // The dying state: clip 214 with 3 interpolation frames, once.
             return Some(PlayerClip::once(214, 3));
         }
-        if let Some(clip) = self.climb_clip().or_else(|| self.swim_clip()).or_else(|| self.devour_clip()).or_else(|| self.stab_clip()).or_else(|| self.grip_clip()) {
+        if let Some(clip) = self.climb_clip().or_else(|| self.swim_clip()).or_else(|| self.devour_clip()).or_else(|| self.stab_clip()).or_else(|| self.toss_clip()).or_else(|| self.grip_clip()) {
             return Some(clip);
         }
         if let (Some(ledges), Some(hang)) = (self.player_moves.ledges.as_ref(), self.player_ledge.as_ref()) {
@@ -1985,6 +1992,7 @@ impl FrameState {
             self.throw_monster(id, facing, crate::engine::grip::DROP_POWER);
         }
         self.tick_flights();
+        self.tick_missiles();
         self.tick_souls();
     }
 
@@ -2139,7 +2147,7 @@ impl FrameState {
             let distance = crate::engine::player_health::approx_distance(gap[0], gap[1]);
             let toward = crate::engine::perception::facing_toward(feet, at) - 0x400;
             let off = crate::engine::player_physics::angle_diff(facing, toward).abs();
-            (distance < REACH && i64::from(at[UP] - feet[UP]).abs() < HEIGHT && off <= ARC / 2).then_some(*id)
+            (distance < REACH && i64::from(at[UP] - feet[UP]).abs() < HEIGHT && off < ARC).then_some(*id)
         });
         let Some(id) = near else { return false };
         if let Some(brain) = self.monsters.get_mut(&id) {
@@ -2185,7 +2193,7 @@ impl FrameState {
             let near = self
                 .weapons
                 .iter()
-                .filter(|(_, weapon)| weapon.liftable())
+                .filter(|(id, weapon)| weapon.liftable() && !self.missiles.contains_key(id))
                 .filter_map(|(&id, weapon)| {
                     let at = self.live.get(id).ok()?.position;
                     if self.skewers.get(&id).is_some_and(|body| !self.lies_dead(*body)) {
@@ -2213,9 +2221,10 @@ impl FrameState {
     fn carry_weapon(&mut self) {
         let Some((held, feet)) = self.player_held.zip(self.player_position()) else { return };
         let facing = self.player_facing.unwrap_or(1024);
+        let lies = self.weapons.get(&held).is_some_and(crate::engine::weapons::Weapon::lies);
         if let Ok(object) = self.live.get_mut(held) {
             object.position = crate::engine::weapons::in_hand(feet, facing, self.player_moves.hand);
-            object.rotation[2] = ((facing + 0x400) & 0xfff) as i16;
+            object.rotation = if lies { crate::engine::weapons::lying(facing) } else { [0, 0, ((facing + 0x400) & 0xfff) as i16] };
         }
     }
 
@@ -2284,7 +2293,8 @@ impl FrameState {
             && self.player_lift.is_none()
             && self.player_devour.is_none()
             && self.held_weapon().is_some_and(crate::engine::weapons::Weapon::pierces);
-        if !ready || !self.current_input.is_pressed(InputButton::Action) {
+        let pressed = [InputButton::Action, InputButton::Throw].iter().any(|&button| self.current_input.is_pressed(button));
+        if !ready || !pressed {
             return false;
         }
         let facing = self.player_facing.unwrap_or(1024);
@@ -2298,7 +2308,7 @@ impl FrameState {
                 let toward = perception::facing_toward(feet, at) - 0x400;
                 let off = crate::engine::player_physics::angle_diff(facing, toward).abs();
                 let level = (STAB_BELOW..STAB_ABOVE).contains(&(at[UP] - feet[UP]));
-                (distance < STAB_REACH && level && off <= crate::engine::grip::ARC / 2).then_some((distance, id, at, toward))
+                (distance < STAB_REACH && level && off < crate::engine::grip::ARC).then_some((distance, id, at, toward))
             })
             .min();
         let Some((_, id, at, toward)) = near else { return false };
@@ -2317,6 +2327,189 @@ impl FrameState {
         let (gait, stab) = (self.player_moves.stab.as_ref()?, self.player_stab.as_ref()?);
         let clip = PlayerClip::once(gait.clips[0], gait.blend);
         Some(PlayerClip { serial: stab.play.serial(), sections: Some(gait.clips), leave_frames: gait.blend, ..clip })
+    }
+
+    /// With a weapon in his hand the throw button aims it while it is held
+    /// and throws it when it is let go. The stick turns him; crouching gives
+    /// up. Returns whether he is doing it.
+    fn tick_toss(&mut self) -> bool {
+        use crate::engine::weapons::{Toss, TossStage};
+        if self.player_health.dying() {
+            self.player_toss = None;
+            return false;
+        }
+        if let Some(mut toss) = self.player_toss.take() {
+            if toss.stage != TossStage::Throw {
+                if self.current_input.is_pressed(InputButton::Crouch) {
+                    return true;
+                }
+                let [right, forward] = self.current_input.move_axis();
+                if (right != 0 || forward != 0)
+                    && let Some(angle) = self.aim([right, forward])
+                {
+                    self.player_facing = Some(angle);
+                }
+            }
+            let (leaves, over) = toss.tick(self.current_input.is_held(InputButton::Throw));
+            self.carry_weapon();
+            if leaves {
+                self.launch(&toss.moves);
+            }
+            self.player_toss = (!over).then_some(toss);
+            return true;
+        }
+        let ready = self.player_grounded
+            && self.player_jump.is_none()
+            && self.player_swing.is_none()
+            && self.player_use.is_none()
+            && self.player_hold.is_none()
+            && self.player_lift.is_none()
+            && self.player_devour.is_none();
+        if !ready || !self.current_input.is_pressed(InputButton::Throw) {
+            return false;
+        }
+        let class = self.held_weapon().map_or(0, |weapon| usize::from(weapon.class));
+        let Some(moves) = class.checked_sub(1).and_then(|class| self.player_moves.tosses.get(class)?.clone()) else { return false };
+        self.player_crouching = false;
+        self.climb_plays += 2;
+        self.player_toss = Some(Toss::start(moves, self.climb_plays));
+        true
+    }
+
+    fn toss_clip(&self) -> Option<PlayerClip> {
+        let toss = self.player_toss.as_ref()?;
+        let gait = toss.gait();
+        let clip = PlayerClip::once(gait.clips[0], gait.blend);
+        Some(PlayerClip { serial: toss.play.serial(), sections: Some(gait.clips), leave_frames: toss.moves.leave_blend, ..clip })
+    }
+
+    /// What a throw flies at: the nearest monster before him that is not too
+    /// near, at its bone 1.
+    fn throw_target(&self) -> Option<[i32; 3]> {
+        use crate::engine::weapons::{AIM_ARC, AIM_FROM};
+        let (feet, facing) = (self.player_position()?, self.player_facing.unwrap_or(1024));
+        let seen = self.monsters.iter().filter(|(id, brain)| self.awake(brain) && !brain.defeated() && !self.cast.away(**id));
+        seen.filter_map(|(&id, brain)| {
+            let at = self.live.get(id).ok()?.position;
+            let gap = [0, 1, 2].map(|axis| i64::from(at[axis] - feet[axis]));
+            let squared: i64 = gap.iter().map(|part| part * part).sum();
+            let off = crate::engine::player_physics::angle_diff(facing, perception::facing_toward(feet, at) - 0x400).abs();
+            let level = crate::engine::player_health::approx_distance(gap[0], gap[1]);
+            let tilt = ((gap[2].abs() as f64).atan2(level as f64) / std::f64::consts::TAU * 4096.0) as i64;
+            let pelvis = brain.setup.moves.as_ref().map_or(0, |moves| moves.pelvis);
+            (squared > AIM_FROM * AIM_FROM && off < AIM_ARC && tilt < AIM_ARC).then_some((squared, [at[0], at[1], at[2] + pelvis]))
+        })
+        .min()
+        .map(|(_, at)| at)
+    }
+
+    /// The weapon leaves his hand and flies.
+    fn launch(&mut self, moves: &crate::player_moves::TossMoves) {
+        use crate::engine::weapons::{grasped, hand_matrix, Missile};
+        let Some(feet) = self.player_position() else { return };
+        let Some(held) = self.player_held.take() else { return };
+        let facing = self.player_facing.unwrap_or(1024);
+        let target = self.throw_target();
+        let (at, rotation) = grasped(feet, ((facing + 0x400) & 0xfff) as f32, &hand_matrix(&moves.hand));
+        // His hand may be beyond a wall he stands at: then it just drops.
+        let free = self.world.collision.line_clear([feet[0], feet[1], at[UP]], at);
+        if let Ok(object) = self.live.get_mut(held) {
+            (object.position, object.rotation) = if free { (at, rotation) } else { ([feet[0], feet[1], at[UP]], object.rotation) };
+        }
+        self.missiles.insert(held, if free { Missile::thrown(at, facing, target, moves.speed) } else { Missile::dropped() });
+    }
+
+    /// The weapons in the air: one that meets a monster or a wall stays in
+    /// it or falls.
+    fn tick_missiles(&mut self) {
+        if self.frozen {
+            return;
+        }
+        for id in self.missiles.keys().copied().collect::<Vec<_>>() {
+            let Some(travel) = self.missiles.get_mut(&id).and_then(|missile| missile.step()) else {
+                self.missiles.remove(&id);
+                self.despawn_queue.push(id);
+                continue;
+            };
+            if self.missiles[&id].falls {
+                self.drop_missile(id, travel);
+            } else {
+                self.fly_missile(id, travel);
+            }
+        }
+    }
+
+    fn drop_missile(&mut self, id: LiveId, travel: [i32; 3]) {
+        let Ok(object) = self.live.get_mut(id) else { return };
+        let at = object.position;
+        let to = at[UP] + travel[UP];
+        match self.world.collision.ground_height(at[0], at[1], at[UP]).filter(|&floor| floor >= to) {
+            Some(floor) => {
+                object.position[UP] = floor;
+                // It comes to lie the way it pointed.
+                let tip = crate::engine::weapons::turned_point([0; 3], object.rotation, [0, 0, 1000]);
+                let facing = perception::facing_toward([0; 3], tip) - 0x400;
+                if self.weapons.get(&id).is_some_and(crate::engine::weapons::Weapon::lies) {
+                    object.rotation = crate::engine::weapons::lying(facing);
+                }
+                self.missiles.remove(&id);
+            }
+            None => object.position[UP] = to,
+        }
+    }
+
+    fn fly_missile(&mut self, id: LiveId, travel: [i32; 3]) {
+        use crate::engine::weapons::{turned_point, Missile, STEEP, THROWN};
+        /// Its sphere is checked this often in a tick, so it passes nothing.
+        const PARTS: i32 = 4;
+        let (Some(weapon), Ok(object)) = (self.weapons.get(&id).cloned(), self.live.get(id)) else { return };
+        let (start, rotation) = (object.position, object.rotation);
+        let edge = weapon.edges.iter().find(|edge| edge.hands & THROWN != 0);
+        let (centre, radius) = edge.map_or(([0; 3], 0), |edge| (edge.centre, edge.radius));
+        let length = travel.iter().map(|&part| f64::from(part).powi(2)).sum::<f64>().sqrt().max(1.0);
+        let reach = travel.map(|part| (f64::from(part) / length * f64::from(radius)) as i32);
+        let mut at = start;
+        for part in 1..=PARTS {
+            let next = [0, 1, 2].map(|axis| start[axis] + travel[axis] * part / PARTS);
+            let (here, there) = (turned_point(at, rotation, centre), turned_point(next, rotation, centre));
+            let edge = [0, 1, 2].map(|axis| there[axis] + reach[axis]);
+            if let Some((_, normal)) = self.world.collision.line_face(here, edge) {
+                let size = normal.iter().map(|&axis| (axis as f64).powi(2)).sum::<f64>().sqrt();
+                let wall = (normal[UP] as f64).abs() * 4096.0 < size * STEEP as f64;
+                if weapon.sticks() && wall {
+                    self.missiles.remove(&id);
+                } else {
+                    self.missiles.insert(id, Missile::dropped());
+                }
+                break;
+            }
+            at = next;
+            if let Some((monster, _)) = self.touched(&[(there, radius)]) {
+                self.missile_hits(id, &weapon, monster, start);
+                break;
+            }
+        }
+        if let Ok(object) = self.live.get_mut(id) {
+            object.position = at;
+        }
+    }
+
+    /// A staff stays in a monster that is stunned or not aware of him; any
+    /// other throw is a blow, and the weapon falls.
+    fn missile_hits(&mut self, id: LiveId, weapon: &crate::engine::weapons::Weapon, monster: LiveId, from: [i32; 3]) {
+        let (Some(brain), Ok(object)) = (self.monsters.get_mut(&monster), self.live.get(monster)) else { return };
+        let at = object.position;
+        if weapon.class == 1 && brain.defenceless() {
+            brain.spear();
+            self.missiles.remove(&id);
+            self.skewers.insert(id, monster);
+            self.player_hits += 1;
+        } else {
+            let [push_distance, push_frames] = weapon.push;
+            self.player_hits += u64::from(brain.take_blow(at, Blow { from, damage: weapon.damage, push_distance, push_frames }));
+            self.missiles.insert(id, crate::engine::weapons::Missile::dropped());
+        }
+        self.cue([Cue::hit(at)]);
     }
 
     /// The weapons in monsters placed dead by one: the nearest to each of `placed`.
@@ -3465,7 +3658,7 @@ impl FrameState {
         if self.tick_swim(player, plane) {
             return;
         }
-        if self.tick_stab() || self.tick_devour() || self.tick_grip() {
+        if self.tick_stab() || self.tick_toss() || self.tick_devour() || self.tick_grip() {
             self.player_moving = false;
             return;
         }
@@ -4190,6 +4383,7 @@ impl FrameState {
                 self.impaled.remove(&id);
                 self.weapons.remove(&id);
                 self.skewers.remove(&id);
+                self.missiles.remove(&id);
                 let freed: Vec<LiveId> = self.skewers.iter().filter(|(_, body)| **body == id).map(|(&staff, _)| staff).collect();
                 for staff in freed {
                     self.skewers.remove(&staff);
@@ -6138,7 +6332,7 @@ mod tests {
         let mut object = frame.live.get(frame.player.expect("player")).expect("live").clone();
         (object.name, object.position) = ("stdskin".to_string(), [0, 0, 0]);
         let staff = frame.live.spawn(object.clone());
-        frame.weapons.insert(staff, Weapon { kind: 1, damage: 0x2000, alt_damage: 0, class: 1, lit: false, segments: [0; 3], edges: Vec::new() });
+        frame.weapons.insert(staff, Weapon { kind: 1, damage: 0x2000, alt_damage: 0, class: 1, push: [200, 4], lit: false, segments: [0; 3], edges: Vec::new() });
         frame.player_held = Some(staff);
         (object.name, object.position, object.class) = ("skinner".to_string(), [0, 800, 0], crate::engine::class::RenderClass::Monster);
         let vampire = frame.live.spawn(object);
@@ -6181,6 +6375,99 @@ mod tests {
             tick(&mut frame, index);
         }
         assert!(frame.monsters[&vampire].state() != DEAD, "it got up");
+    }
+
+    /// Raziel at the origin looking along +y throws a staff at a monster
+    /// 2000 ahead, changed by `set`. Returns the staff and the monster too.
+    fn throw_at(quads: &[(i32, i32, i32, i32, i32)], set: impl FnOnce(&mut crate::engine::monster::MonsterBrain)) -> (FrameState, LiveId, LiveId) {
+        use crate::engine::weapons::{Edge, Weapon, THROWN};
+        let mut world = world_with_floor(0, 0);
+        world.collision = floor_mesh(quads);
+        let mut frame = FrameState::new(world);
+        let mut moves = crate::engine::player_attack::tests::moves();
+        let motion = crate::monster_moves::MonsterClip { speed: 0x1000, blend: 0, start: 0, key_time: 100, tail: 100, root: vec![[0; 3]; 11] };
+        let gait = |clip: usize, blend: u8| crate::player_moves::Gait { clips: [clip; 3], blend, looping: false, motion: motion.clone() };
+        let hand = [[0x1000, 0, 0, 0], [0, 0, -0x1000, -200], [0, 0x1000, 0, 300]];
+        moves.tosses = vec![Some(crate::player_moves::TossMoves { lift: None, aim: gait(10, 20), throw: gait(9, 2), release: 400, leave_blend: 10, speed: 344, hand })];
+        frame.set_player_moves(moves);
+        tick(&mut frame, 0);
+        let mut object = frame.live.get(frame.player.expect("player")).expect("live").clone();
+        object.name = "stdskin".to_string();
+        let staff = frame.live.spawn(object.clone());
+        let edges = vec![Edge { hands: THROWN, centre: [0, 0, 100], radius: 110 }];
+        frame.weapons.insert(staff, Weapon { kind: 0x201, damage: 0x2000, alt_damage: 0, class: 1, push: [200, 4], lit: false, segments: [0; 3], edges });
+        frame.player_held = Some(staff);
+        (object.name, object.position, object.class) = ("skinner".to_string(), [0, 2000, 0], crate::engine::class::RenderClass::Monster);
+        let vampire = frame.live.spawn(object);
+        let mut brain = crate::engine::monster_hurt::tests::wounded(0x42);
+        std::sync::Arc::make_mut(brain.setup.moves.as_mut().expect("moves")).pelvis = 300;
+        set(&mut brain);
+        frame.monsters.insert(vampire, brain);
+        frame.queue_input(InputEvent::press(InputButton::Throw));
+        for index in 1..30 {
+            tick(&mut frame, index);
+        }
+        assert_eq!((clip_of(&frame), frame.player_held), (Some(10), Some(staff)), "he aims while it is held");
+        frame.queue_input(InputEvent::release(InputButton::Throw));
+        tick(&mut frame, 30);
+        assert_eq!(clip_of(&frame), Some(9));
+        (frame, staff, vampire)
+    }
+
+    #[test]
+    fn a_thrown_staff_stays_in_a_stunned_monster() {
+        use crate::engine::monster_hurt::{DEAD, STUNNED};
+        let (mut frame, staff, vampire) = throw_at(&[(0, -5000, 5000, -5000, 5000)], |brain| {
+            let combat = std::sync::Arc::make_mut(brain.setup.moves.as_mut().expect("moves")).variants[0].combat.as_mut().expect("combat");
+            combat.stun_ms = 9000;
+            brain.switch(STUNNED);
+        });
+        let mut index = 31;
+        while frame.skewers.is_empty() && index < 100 {
+            tick(&mut frame, index);
+            index += 1;
+        }
+        let at = frame.live.get(vampire).unwrap().position;
+        for index in index..index + 60 {
+            tick(&mut frame, index);
+        }
+        assert!(frame.missiles.is_empty() && frame.player_held.is_none());
+        assert_eq!(frame.hanging_weapons(), [(staff, vampire, 3)]);
+        assert_eq!((frame.monsters[&vampire].state(), frame.souls.len()), (DEAD, 1));
+        assert_eq!(frame.live.get(vampire).unwrap().position, at, "it is not pushed");
+        assert_eq!(clip_of(&frame), None, "he is free again");
+    }
+
+    #[test]
+    fn a_thrown_staff_only_hurts_a_monster_that_fights() {
+        let (mut frame, staff, vampire) = throw_at(&[(0, -5000, 5000, -5000, 5000)], |brain| {
+            let combat = std::sync::Arc::make_mut(brain.setup.moves.as_mut().expect("moves")).variants[0].combat.as_mut().expect("combat");
+            combat.health = 0x7000;
+            brain.take_blow([0, 2000, 0], crate::engine::monster_hurt::Blow { from: [0; 3], damage: 0x100, push_distance: 0, push_frames: 0 });
+        });
+        for index in 31..200 {
+            tick(&mut frame, index);
+            if frame.player_hits > 0 {
+                break;
+            }
+        }
+        assert!(frame.monsters[&vampire].health() <= 0x5000, "{:x}", frame.monsters[&vampire].health());
+        for index in 200..300 {
+            tick(&mut frame, index);
+        }
+        assert!(frame.missiles.is_empty() && frame.hanging_weapons().is_empty());
+        assert_eq!(frame.live.get(staff).unwrap().position[2], 0, "it lies on the floor");
+    }
+
+    #[test]
+    fn a_throw_that_meets_nothing_is_gone() {
+        // The monster is behind him: he throws level, and nothing is there.
+        let (mut frame, staff, _) = throw_at(&[(0, -5000, 5000, -5000, 5000)], |brain| brain.setup.spectral = true);
+        for index in 31..400 {
+            tick(&mut frame, index);
+        }
+        assert!(frame.missiles.is_empty());
+        assert!(frame.live.get(staff).is_err(), "five seconds in the air and it is gone");
     }
 
     #[test]

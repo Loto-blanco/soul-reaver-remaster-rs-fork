@@ -277,7 +277,7 @@ impl MonsterBrain {
 
     /// Whether its state moves it on its own, or holds it where it is.
     pub fn engaged(&self) -> bool {
-        self.duty.is_some() || matches!(self.state, 1 | 6..=17 | 23..=25 | 29)
+        self.duty.is_some() || matches!(self.state, 1 | 3 | 6..=17 | 23..=25 | 29)
     }
 
     /// The creation step: the ground probe sets the "on ground" flag, the
@@ -331,7 +331,7 @@ impl MonsterBrain {
         match self.state {
             6 => self.start_attack(),
             25 => self.play_alert(),
-            7..=17 | 29 => {}
+            3 | 7..=17 | 29 => {}
             23 => self.fall_dead(),
             _ => self.stand(),
         }
@@ -417,14 +417,14 @@ impl MonsterBrain {
         self.clock += 1;
         let target = prey.position;
         let mut act = MonsterAct { step: self.advance_clip(prey), damage: None };
-        if matches!(self.state, 7..=12 | 14..=17 | 23 | 29) {
+        if matches!(self.state, 3 | 7..=12 | 14..=17 | 23 | 29) {
             if std::mem::take(&mut self.entry_pending) {
                 self.enter_hurt(position);
             }
             let push = self.pushed();
             act.step = [0, 1].map(|axis| act.step[axis] + push[axis]);
             // Held or flying, his hand and the throw move it, not its clip.
-            if matches!(self.state, 7 | 10 | 11 | 12 | 29) {
+            if matches!(self.state, 3 | 7 | 10 | 11 | 12 | 29) {
                 act.step = [0; 2];
             }
             self.tick_hurt();

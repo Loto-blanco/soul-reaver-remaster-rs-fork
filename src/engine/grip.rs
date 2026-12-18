@@ -7,7 +7,7 @@ use crate::engine::player_physics::TIME_MULT_PER_TICK as T;
 use crate::player_moves::Grips;
 
 /// He takes a stunned monster this near, within this height and in front of
-/// him (his senses' grab check: 640, 256 and a third of a turn).
+/// him (his senses' grab check: 640, 256 and up to this much to each side).
 pub const REACH: i64 = 640;
 pub const HEIGHT: i64 = 256;
 pub const ARC: i64 = 0x555;

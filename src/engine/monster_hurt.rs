@@ -11,6 +11,8 @@ pub const REELING: i32 = 8;
 pub const STUNNED: i32 = 9;
 pub const DYING: i32 = 16;
 pub const DEAD: i32 = 23;
+/// A thrown staff is in it (`docs/notes/weapons.md` §7).
+pub const SPEARED: i32 = 3;
 /// Run through by a weapon in his hands (`docs/notes/weapons.md` §6).
 pub const SKEWERED: i32 = 7;
 /// Impaled on a marker (`MONSTER_STATE_TERRAINIMPALEDEATH`).
@@ -48,6 +50,7 @@ const AGONY: usize = 0x1B;
 /// because the weapon was pulled out.
 const RUN_THROUGH: usize = 0x0D;
 const PIERCED: usize = 0x16;
+const SPEAR: usize = 0x19;
 const RISE: usize = 0x17;
 /// A weapon that never goes in lets it go this long after its clip (1000 ms).
 const LET_GO: u64 = 60;
@@ -133,14 +136,19 @@ impl MonsterBrain {
 
     /// It lies or is falling dead: it no longer blocks or gets hit.
     pub fn defeated(&self) -> bool {
-        matches!(self.state(), DYING | DEAD | IMPALED | SKEWERED)
+        matches!(self.state(), DYING | DEAD | IMPALED | SKEWERED | SPEARED)
     }
 
-    /// A vampire that can be run through: stunned, or not aware of him.
+    /// A vampire that can be run through.
     pub fn open_to_a_stab(&self) -> bool {
+        self.setup.model_flags & (VAMPIRE | HUMAN) == VAMPIRE && self.defenceless()
+    }
+
+    /// Stunned, or not aware of him: a staff finishes it.
+    pub fn defenceless(&self) -> bool {
         let busy = self.defeated() || matches!(self.state(), GRABBED | THROWN | IMPACT | BREAK_HOLD | LANDING);
         let unaware = self.sensed().is_none() || self.state() == 24;
-        self.setup.model_flags & (VAMPIRE | HUMAN) == VAMPIRE && !busy && !self.entry_pending() && (self.state() == STUNNED || unaware)
+        !self.setup.boss && !busy && !self.entry_pending() && (self.state() == STUNNED || unaware)
     }
 
     /// `0x100000A`: he runs it through, `facing` him.
@@ -161,6 +169,14 @@ impl MonsterBrain {
             self.stand();
         }
         true
+    }
+
+    /// `0x1000019`: a thrown staff goes in and stays.
+    pub fn spear(&mut self) {
+        self.hurt.lost = self.combat().map_or(0, |combat| combat.health) << 12;
+        (self.hurt.pierced, self.hurt.push) = (true, (0, 0, 0));
+        self.hurt.kept = self.setup.model_flags & (VAMPIRE | HUMAN) == VAMPIRE;
+        self.switch(SPEARED);
     }
 
     /// Placed dead: its body stays, and its soul may be placed elsewhere.
@@ -413,6 +429,12 @@ impl MonsterBrain {
                     self.stand();
                 }
             }
+            SPEARED => {
+                self.fight.play = None;
+                if !self.play_action(SPEAR, false) {
+                    self.stand();
+                }
+            }
             IMPALED => {
                 self.fight.play = None;
                 if !self.play_action(self.hurt.spike_clip, false) {
@@ -468,6 +490,7 @@ impl MonsterBrain {
             GRABBED | THROWN | IMPACT | BREAK_HOLD | LANDING => self.tick_grip(),
             // Its clip ends: dead with the weapon in it, or let go.
             SKEWERED if playing => self.hurt.free_at = self.clock() + LET_GO,
+            SPEARED if !playing => self.switch(DEAD),
             SKEWERED if self.hurt.pierced => self.switch(DEAD),
             SKEWERED if self.clock() > self.hurt.free_at => self.switch(13),
             DEAD if self.hurt.rising && !playing => {
@@ -517,7 +540,7 @@ pub(crate) mod tests {
         combat.hold_ms = 1000;
         moves.variants[0].enums[FALL] = 1;
         moves.body = vec![([0, 0, 300], 100)];
-        brain.setup.model_flags = model_flags;
+        (brain.setup.model_flags, brain.setup.boss) = (model_flags, false);
         brain
     }
 

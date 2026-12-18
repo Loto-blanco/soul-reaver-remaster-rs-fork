@@ -5,7 +5,8 @@ use crate::engine::live::LiveId;
 use crate::engine::monster_fight::Play;
 use crate::object;
 use crate::pose::{self, PoseMatrix};
-use crate::player_moves::{Gait, PlayerMoves};
+use crate::engine::player_physics::TIME_MULT_PER_TICK as T;
+use crate::player_moves::{Gait, PlayerMoves, TossMoves};
 
 /// The physical-object record: its pointer in the object data, the marker of
 /// a physical object and the weapon family.
@@ -14,6 +15,8 @@ const PHYSICAL: u16 = 0xB00B;
 const WEAPON_FAMILY: u16 = 0;
 /// A type bit: Raziel can pick it up.
 pub const LIFTABLE: u16 = 1;
+/// A type bit: thrown, it sticks in walls.
+const STICKS: u16 = 0x200;
 /// His senses engage a liftable weapon nearer than this, from this far below
 /// his feet to this far above them.
 pub const REACH: i64 = 0x200;
@@ -66,6 +69,9 @@ pub struct Weapon {
     /// 1 a staff or spear, 2 a torch or other one-hand weapon, 3 something
     /// heavy (`+0x14`).
     pub class: u8,
+    /// How far a throw pushes what it hits, and in how many frames
+    /// (`+0x10`, `+0x12`).
+    pub push: [i64; 2],
     /// It carries a light (`+0x18`): a torch.
     pub lit: bool,
     /// The segments of its throw, left-hand and right-hand spheres
@@ -79,6 +85,16 @@ impl Weapon {
     /// It can run a vampire through: neither heavy nor a thing that burns.
     pub fn pierces(&self) -> bool {
         self.class != HEAVY && self.kind & BURNS == 0
+    }
+
+    /// A staff: thrown, it stays in a wall or in a body.
+    pub fn sticks(&self) -> bool {
+        self.kind & STICKS != 0
+    }
+
+    /// It lies on its side; the heavy ones stand.
+    pub fn lies(&self) -> bool {
+        self.class != HEAVY
     }
 
     pub fn liftable(&self) -> bool {
@@ -140,6 +156,7 @@ fn weapon_in(data: &[u8]) -> Option<Weapon> {
         damage: i64::from(word(at + 8)? as i32),
         alt_damage: i64::from(word(at + 0xC)? as i32),
         class: *data.get(at + 0x14)?,
+        push: [i64::from(half(at + 0x10)? as i16), i64::from(*data.get(at + 0x12)?)],
         lit: word(at + 0x18).is_some_and(|light| light != 0),
         segments: [0x15, 0x16, 0x17].map(|field| data.get(at + field).map_or(-1, |&byte| byte as i8)),
         edges: Vec::new(),
@@ -210,6 +227,144 @@ impl Stab {
     }
 }
 
+/// A throw finds a monster farther than this, this much at most to each side
+/// and up or down.
+pub const AIM_FROM: i64 = 640;
+pub const AIM_ARC: i64 = 0x2AA;
+/// A thrown weapon is gone after this many ticks (150 frames) in the air.
+const FLIGHT_TICKS: u32 = 300;
+/// A face is a wall for a staff while its normal's height is under this part
+/// of 4096.
+pub const STEEP: i64 = 0xB50;
+/// What a dropped weapon gains each frame.
+const FALL: i64 = -10;
+
+/// Raziel aiming a weapon, then throwing it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Toss {
+    pub play: Play,
+    pub stage: TossStage,
+    /// The moves of the weapon's class.
+    pub moves: std::sync::Arc<TossMoves>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TossStage {
+    Lift,
+    Aim,
+    Throw,
+}
+
+impl Toss {
+    pub fn start(moves: TossMoves, serial: u64) -> Self {
+        let stage = if moves.lift.is_some() { TossStage::Lift } else { TossStage::Aim };
+        let gait = moves.lift.as_ref().unwrap_or(&moves.aim);
+        Self { play: Play::new(gait.clips[0], &gait.motion, false, serial), stage, moves: std::sync::Arc::new(moves) }
+    }
+
+    pub fn gait(&self) -> &Gait {
+        match self.stage {
+            TossStage::Lift => self.moves.lift.as_ref().unwrap_or(&self.moves.aim),
+            TossStage::Aim => &self.moves.aim,
+            TossStage::Throw => &self.moves.throw,
+        }
+    }
+
+    fn enter(&mut self, stage: TossStage) {
+        self.stage = stage;
+        self.play = Play::new(self.gait().clips[0], &self.gait().motion, false, self.play.serial() + 1);
+    }
+
+    /// One tick with the button still `held` or not: whether the weapon
+    /// leaves his hand now, and whether he is done.
+    pub fn tick(&mut self, held: bool) -> (bool, bool) {
+        if self.stage == TossStage::Lift && self.play.ended {
+            self.enter(TossStage::Aim);
+        }
+        if self.stage == TossStage::Aim && !held {
+            self.enter(TossStage::Throw);
+        }
+        let before = self.play.time();
+        let moves = std::sync::Arc::clone(&self.moves);
+        self.play.advance(match self.stage {
+            TossStage::Lift => &moves.lift.as_ref().unwrap_or(&moves.aim).motion,
+            TossStage::Aim => &moves.aim.motion,
+            TossStage::Throw => &moves.throw.motion,
+        });
+        let throwing = self.stage == TossStage::Throw;
+        let leaves = throwing && before < moves.release && (self.play.time() >= moves.release || self.play.ended);
+        (leaves, throwing && self.play.ended)
+    }
+}
+
+/// A weapon in the air.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Missile {
+    /// Per 1/30 s frame, in 1/4096 units.
+    velocity: [i64; 3],
+    rest: [i64; 3],
+    /// It hit something, or was let go: it only falls.
+    pub falls: bool,
+    age: u32,
+}
+
+impl Missile {
+    /// Thrown from `from` at `speed`: at `target` if there is one, else
+    /// level along `facing`. Nothing pulls it down.
+    pub fn thrown(from: [i32; 3], facing: i64, target: Option<[i32; 3]>, speed: i64) -> Self {
+        let gap = target.map_or([0.0; 3], |target| [0, 1, 2].map(|axis| f64::from(target[axis] - from[axis])));
+        let across = gap[0].hypot(gap[1]);
+        let ahead = if across < 1.0 {
+            let radians = facing as f64 * std::f64::consts::TAU / 4096.0;
+            [radians.cos(), radians.sin(), 0.0]
+        } else {
+            gap.map(|part| part / across)
+        };
+        Self { velocity: ahead.map(|part| (part * speed as f64 * 4096.0).round() as i64), rest: [0; 3], falls: false, age: 0 }
+    }
+
+    pub fn dropped() -> Self {
+        Self { velocity: [0; 3], rest: [0; 3], falls: true, age: 0 }
+    }
+
+    /// One tick: its travel, or `None` once its time in the air is over.
+    pub fn step(&mut self) -> Option<[i32; 3]> {
+        self.age += 1;
+        if self.age > FLIGHT_TICKS {
+            return None;
+        }
+        let gained = if self.falls { FALL * T } else { 0 };
+        let travel = [0, 1, 2].map(|axis| {
+            let extra = if axis == 2 { gained * T / 8192 } else { 0 };
+            let total = self.velocity[axis] * T / 4096 + extra + self.rest[axis];
+            self.rest[axis] = total.rem_euclid(4096);
+            total.div_euclid(4096) as i32
+        });
+        self.velocity[2] += gained;
+        Some(travel)
+    }
+}
+
+/// The angles of a staff lying on the floor along `facing`.
+pub fn lying(facing: i64) -> [i16; 3] {
+    [0x400, 0, ((facing + 0x400) & 0xfff) as i16]
+}
+
+/// A point of a weapon turned by its angles.
+pub fn turned_point(at: [i32; 3], rotation: [i16; 3], point: [i32; 3]) -> [i32; 3] {
+    let turn = pose::rotation_from_binary_angles(f32::from(rotation[0]), f32::from(rotation[1]), f32::from(rotation[2]));
+    [0, 1, 2].map(|row| at[row] + (0..3).map(|axis| turn[row][axis] * point[axis] as f32).sum::<f32>().round() as i32)
+}
+
+/// Bone 49's matrix from its whole numbers (`TossMoves::hand`).
+pub fn hand_matrix(rows: &[[i32; 4]; 3]) -> PoseMatrix {
+    PoseMatrix {
+        rotation: rows.map(|row| [row[0], row[1], row[2]].map(|value| value as f32 / 4096.0)),
+        translation: rows.map(|row| row[3] as f32),
+        ..PoseMatrix::identity()
+    }
+}
+
 /// Where a weapon in his hand is: his hand node at rest, turned with his
 /// model (which looks along -y while his angle 0 is +x).
 pub fn in_hand(feet: [i32; 3], facing: i64, hand: [i32; 3]) -> [i32; 3] {
@@ -250,7 +405,7 @@ mod tests {
 
     #[test]
     fn a_weapon_picks_its_combo_and_damage() {
-        let staff = Weapon { kind: 0x201, damage: 0x2000, alt_damage: 0x1000, class: 1, lit: false, segments: [0, 0, 2], edges: Vec::new() };
+        let staff = Weapon { kind: 0x201, damage: 0x2000, alt_damage: 0x1000, class: 1, push: [200, 4], lit: false, segments: [0, 0, 2], edges: Vec::new() };
         assert_eq!((staff.combo(0), staff.combo(10)), (1, 11));
         assert_eq!(staff.damage(0x9C4), 0x1388);
         let torch = Weapon { kind: 0x21, class: 2, ..staff.clone() };
@@ -265,6 +420,23 @@ mod tests {
         let hand = PoseMatrix { rotation: tilt, translation: [0.0, -50.0, 30.0], ..PoseMatrix::identity() };
         let (at, turn) = grasped([100, 0, 0], 1024.0, &hand);
         assert_eq!((at, turn), ([150, 0, 30], [0x200, 0, 0x400]));
+    }
+
+    #[test]
+    fn a_throw_flies_straight_at_its_target_and_a_dropped_one_falls() {
+        let fly = |mut missile: Missile, ticks: u32| (0..ticks).try_fold([0i32; 3], |at, _| missile.step().map(|step| [0, 1, 2].map(|axis| at[axis] + step[axis])));
+        let level = Missile::thrown([0; 3], 0x400, None, 344);
+        assert_eq!(fly(level, 10), Some([0, 1720, 0]), "344 a frame");
+        let aimed = Missile::thrown([0; 3], 0, Some([0, -3440, 344]), 344);
+        assert!(matches!(fly(aimed, 20), Some([0, -3440..=-3438, 342..=344])));
+        assert_eq!(fly(aimed, 301), None, "gone after five seconds");
+        assert!(matches!(fly(Missile::dropped(), 60), Some([0, 0, -4600..=-4400])));
+    }
+
+    #[test]
+    fn a_staff_on_the_floor_lies_along_its_facing() {
+        assert_eq!(turned_point([0; 3], lying(0), [0, 0, 100]), [100, 0, 0]);
+        assert_eq!(turned_point([0; 3], lying(0x400), [0, 0, 100]), [0, 100, 0]);
     }
 
     #[test]

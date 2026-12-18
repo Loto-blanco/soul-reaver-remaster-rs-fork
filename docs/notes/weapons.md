@@ -2,7 +2,8 @@
 
 Staffs, spears, torches and heavy urns or boulders lie in the world. Raziel
 picks one up with the action button, carries it, fights with it, and puts it
-down by crouching. Throwing, impaling and burning come later.
+down by crouching. He runs vampires through with it and throws it. Burning
+comes later.
 
 ## 1. The record
 
@@ -116,9 +117,8 @@ swing touches nothing.
 **When.** The action button, holding a weapon that is not of class 3 and does
 not burn (type bit `0x20`). In front of him there must be a vampire:
 
-- nearer than 960, from `0xFF` below to `0x100` above, in a cone of `0x555`.
-  INFERRED: the senses keep two ranges, 640 for the grab and 960, and this
-  takes the second;
+- nearer than 960, from `0xFF` below to `0x100` above, and at most `0x555` to
+  each side. (The grab uses the same cone and 640.)
 - stunned, in state 24, or with no enemy noticed.
 
 It comes before grabbing, which needs empty hands. Humans cannot be run
@@ -148,7 +148,42 @@ plays action `0x17`, its soul goes back and it fights again.
 - Command 15 is the id of a soul placed elsewhere that belongs to it. The two
   without it (`nighta1`, `nightb9`) have their soul in the spectral realm.
 
-## 7. In the engine
+## 7. Throwing it (CONFIRMED unless marked)
+
+**Button.** While the special button is held he aims; when it is let go he
+throws. Crouching gives up. We bind it to `X`, since our `E` attacks. By a
+vampire he can run through, both buttons do §6.
+
+**The records.** His data block's `+0x14` points at a table of throw records,
+one for each class (index class − 1; index 6 is a held monster's):
+
+| Offset | Meaning | Class 1, 2 | Class 3 |
+|---|---|---|---|
+| `+0x00` | first clip (0: none), blend | | 129, 2 |
+| `+0x03` | aiming clip, blend | 10, 20 | 96, 20 |
+| `+0x06` | throwing clip, blend | 9, 2 | 95, 2 |
+| `+0x08` | frame at which it leaves his hand | 4 | 10 |
+| `+0x09` | blend back to standing | 10 | 10 |
+| `+0x18` i16 | speed per frame | 344 | 344 |
+| `+0x1A` i16 | its fall per frame | 0 | 0 |
+
+**The target.** The nearest monster farther than 640, at most `0x2AA` to each
+side and up or down. The weapon flies straight at its bone 1. Without a target
+it flies level, the way he faces. After 150 frames it is gone.
+
+**What it meets:**
+
+| What | Result |
+|---|---|
+| a monster that is stunned or has noticed no enemy, by a class 1 weapon | state 3: the weapon hangs from its bone 3, it plays action `0x19` and is dead |
+| any other monster | a blow with the weapon's damage, pushing `+0x10` in `+0x12` frames; the weapon falls |
+| a wall (normal under `0xB50` high), by a weapon with type bit `0x200` | it stays in the wall, and can be taken again |
+| anything else | it stops and falls, 10 per frame |
+
+The sphere that counts is the one of the throw segment (`+0x15`). On a staff it
+is at the end away from its striking head, which flies first.
+
+## 8. In the engine
 
 - `src/engine/weapons.rs`:
   - `Weapon` and `weapon_of` read the record;
@@ -168,6 +203,10 @@ plays action `0x17`, its soul goes back and it fights again.
   `pull_out` empties it.
 - `MonsterBrain::skewer`, `pierce` and `pull_out` are the vampire's side, and
   `soulless` lets the body go once its soul is eaten.
+- `FrameState::tick_toss` is §7: `weapons::Toss` is his part, `launch` lets the
+  weapon go and `tick_missiles` moves each `weapons::Missile`. The sphere is
+  tested four times a tick.
+- `MonsterBrain::spear` is state 3.
 - `hang_weapons` draws a weapon at the animated bone it hangs from, 49 or 3,
   through `weapons::grasped`.
 
@@ -184,6 +223,18 @@ in state 23.
 
 In `skinnr4` and `nighta2` the corpse stays in state 23 while its weapon is in
 it, and after he pulls it out it is chasing him (state 13).
+
+Throwing, on fourteen scripted walks in `add7`, `skinnr4` and `nighta2`, with a
+temporary probe that printed each event:
+
+- the staff left his hand every time, and flew level since no monster was in
+  range for aiming;
+- ten stayed in a wall, one met something else and fell, and one was still in
+  the air when the walk ended;
+- two hit the `skinner`. It was fighting, so the first only hurt it. For the
+  second the probe skipped that condition: it died with the staff in it.
+
+Aiming at a monster is covered by the unit tests only.
 
 Picking up was checked in `skinnr4` with the script
 `devour:10,action:2,forward:60,crouch:2,forward:60`:
@@ -207,8 +258,14 @@ Picking up was checked in `skinnr4` with the script
 - Pressing the button at a vampire that is neither stunned nor unaware makes
   the original play clip 72, a failed try. We attack.
 - The blood is not drawn.
+- When his hand is beyond a wall as he throws, the weapon drops at his feet
+  (INFERRED; the original pushes it back out of the wall).
+- Bosses are never finished by a staff (INFERRED).
+- The soul of a human killed by a throw comes out, and its body fades and drops
+  the weapon (INFERRED).
+- He does not look at the target while he aims, and the first-person throw is
+  missing.
 - Not done yet:
-  - throwing it;
   - burning one with a torch, and lighting it;
   - pulling a staff or stake out of a wall;
   - the drop sound.
