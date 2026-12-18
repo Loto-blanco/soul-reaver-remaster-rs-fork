@@ -220,7 +220,33 @@ torch goes out at once.
 lights it as the clip starts, 330 from it and from as far as 700. The other flames
 (`flameh`, `flameb`, `flamec`, `flamegs`) light nothing.
 
-## 9. In the engine
+## 9. Weapons stuck in a wall (CONFIRMED)
+
+Some staffs, pipes and stakes start in a wall or a floor. They are family 3, with
+the fields of §8 and these:
+
+| Offset | Meaning | `cstaff`, `lstaff`, `pipestk`, `catpipe` | `stake_f` | `stake_l`, `stake_r` |
+|---|---|---|---|---|
+| `+0x08` u16 | `0x800`: his bare hands | `0x800` | same | same |
+| `+0x0C` u16 | 1: he pulls it out | 1 | same | same |
+| `+0x10`, `+0x11` | its own clip in the wall and out of it | none | 1, 0 | same |
+| `+0x12` | his clip, from its own `.SRA` | 1 | 2 | 2 |
+| `+0x14` | clip frame at which it comes out | 24 | 21 | 47, 27 |
+| `+0x16` u16 | how far he stands | 208 | 141 | 300, 141 |
+| `+0x18` u16 | its type (§1) once it is out | `0x201` | same | same |
+| `+0x1C` u16 | 0: he turns to it where he is; 1: he stands where its front is | 0 | 1 | 1 |
+| `+0x1E` u16 | how near he must be | 320 | 600 | 450 |
+| `+0x20`, `+0x22` i16 | between which heights | ±128 | ±500 | ±128 |
+| `+0x24`, `+0x25` | cone, in degrees | 60, 60 | 180, 90 | 120, 60 |
+| `+0x28` ptr | the weapon's record from its damage (`+0x08`) on | a staff's | same | same |
+
+The button works only with nothing in his hand and in the material realm. From
+that frame on it is a staff like any other: he fights with it, drops it, throws
+it and takes it again.
+
+`tools/py/wall_weapon_census.py` lists them and their levels.
+
+## 10. In the engine
 
 - `src/engine/weapons.rs`:
   - `Weapon` and `weapon_of` read the record;
@@ -245,7 +271,8 @@ lights it as the clip starts, 330 from it and from as far as 700. The other flam
   tested four times a tick.
 - `MonsterBrain::spear` is state 3.
 - `Weapon::lit` says whether a torch burns. `Stab::torch` is §8's finisher, and
-  `switch_data::Fire` a fire that lights one; `Use::kindle` plays his clip.
+  `switch_data::Fixture` a fire that lights one; `Use::work` plays his clip.
+- A `Fixture` with a `weapon` is §9. `tick_use` moves that weapon to his hand.
 - `FrameState::walk_into_unit` takes the weapon in his hand to the next unit.
 - `hang_weapons` draws a weapon at the animated bone it hangs from, 49 or 3,
   through `weapons::grasped`.
@@ -283,6 +310,11 @@ Torches, with a temporary probe that moved him next to the target:
 - in `aluka28` he set fire to an `aluka` that had not noticed him: state 16,
   and the torch went out.
 
+Weapons in walls, with the script `left:12,action:2` from 230 units away: he ends
+with the weapon in his hand in `chapel4` (`cstaff`), `city2` (`lstaff`),
+`skinnr5` (`pipestk`), `cathy42` (`catpipe`) and `nightb3` (`stake_f`,
+`stake_l`). From most other sides, not facing it, he does not take it.
+
 `tools/py/torch_census.py` lists the weapons that burn, the fires and their
 levels.
 
@@ -318,6 +350,5 @@ Picking up was checked in `skinnr4` with the script
 - `walbose`, the egg of the boss of `cathy55`, also burns and lights in
   `walfire`. The boss that makes them is not reproduced.
 - Command `0x15` is not read.
-- Not done yet:
-  - pulling a staff or stake out of a wall;
-  - the drop sound.
+- The stakes always show their clip 0, also in the wall.
+- The drop sound is missing.

@@ -433,8 +433,8 @@ pub struct DeferredSpawn {
     pub block: Option<Block>,
     /// What makes it a weapon Raziel picks up.
     pub weapon: Option<crate::engine::weapons::Weapon>,
-    /// The fire it is, if it lights torches.
-    pub fire: Option<Arc<crate::switch_data::Fire>>,
+    /// The fire it is, or the place a weapon is stuck in.
+    pub fixture: Option<Arc<crate::switch_data::Fixture>>,
     /// The actor profile the loaded model carried, if any. It is copied from
     /// `ModelAsset::actor` and initialised here, **after** the class was
     /// captured; the class never comes from this profile.
@@ -661,8 +661,8 @@ pub struct FrameState {
     /// He aims or throws his weapon, and the weapons in the air.
     player_toss: Option<crate::engine::weapons::Toss>,
     missiles: BTreeMap<LiveId, crate::engine::weapons::Missile>,
-    /// The fires that light a torch.
-    fires: BTreeMap<LiveId, Arc<crate::switch_data::Fire>>,
+    /// The fires that light a torch and the weapons stuck in walls.
+    fixtures: BTreeMap<LiveId, Arc<crate::switch_data::Fixture>>,
     /// The action press of this tick went to a pick-up.
     action_taken: bool,
     climb_plays: u64,
@@ -791,7 +791,7 @@ impl FrameState {
             skewers: BTreeMap::new(),
             player_toss: None,
             missiles: BTreeMap::new(),
-            fires: BTreeMap::new(),
+            fixtures: BTreeMap::new(),
             action_taken: false,
             climb_plays: 0,
             let_go_of_wall: false,
@@ -1032,7 +1032,7 @@ impl FrameState {
         std::mem::swap(&mut self.switches, &mut next.switches);
         std::mem::swap(&mut self.movers, &mut next.movers);
         std::mem::swap(&mut self.weapons, &mut next.weapons);
-        std::mem::swap(&mut self.fires, &mut next.fires);
+        std::mem::swap(&mut self.fixtures, &mut next.fixtures);
         std::mem::swap(&mut self.skewers, &mut next.skewers);
         std::mem::swap(&mut self.missiles, &mut next.missiles);
         std::mem::swap(&mut self.souls, &mut next.souls);
@@ -1177,7 +1177,7 @@ impl FrameState {
         self.impaled.clear();
         self.skewers.clear();
         self.missiles.clear();
-        self.fires.clear();
+        self.fixtures.clear();
         self.sense_turns = SenseTurns::default();
         self.sense_turn = None;
         self.interaction.enter_unit();
@@ -1719,7 +1719,7 @@ impl FrameState {
             mover: None,
             block: None,
             weapon: None,
-            fire: None,
+            fixture: None,
             actor,
             anchor: None,
             monster: None,
@@ -1765,7 +1765,7 @@ impl FrameState {
             mover: None,
             block: None,
             weapon: None,
-            fire: None,
+            fixture: None,
             actor,
             anchor: RealmAnchor::new(position, spectral_offset),
             monster,
@@ -1788,10 +1788,11 @@ impl FrameState {
         }
     }
 
-    /// Make the spawn queued last a fire that lights torches.
-    pub fn furnish_fire(&mut self, fire: Option<Arc<crate::switch_data::Fire>>) {
+    /// Make the spawn queued last a fire that lights torches, or a weapon stuck
+    /// in a wall.
+    pub fn furnish_fixture(&mut self, fixture: Option<Arc<crate::switch_data::Fixture>>) {
         if let Some(spawn) = self.spawn_queue.last_mut() {
-            spawn.fire = fire;
+            spawn.fixture = fixture;
         }
     }
 
@@ -2626,7 +2627,7 @@ impl FrameState {
             mover: None,
             block: None,
             weapon: None,
-            fire: None,
+            fixture: None,
             actor: None,
             anchor: None,
             monster: None,
@@ -3371,16 +3372,22 @@ impl FrameState {
     /// Raziel's use of a door or a switch (`docs/notes/physical-objects.md`).
     /// The button uses what he has in front of him; with nothing there it is an
     /// attack. Returns the world step of the clip while it holds him.
-    fn fire_in_reach(&self, at: [i32; 3], facing: i64) -> Option<(LiveId, Arc<crate::switch_data::Fire>)> {
-        self.held_weapon().filter(|weapon| weapon.spent())?;
-        let near = self.fires.iter().filter_map(|(&id, fire)| {
+    fn fixture_in_reach(&self, at: [i32; 3], facing: i64) -> Option<(LiveId, Arc<crate::switch_data::Fixture>)> {
+        let material = self.realm.player_plane() == crate::engine::realm::Plane::Material;
+        let spent = self.held_weapon().is_some_and(crate::engine::weapons::Weapon::spent);
+        // A fire takes a torch that is out, a weapon in a wall his bare hands.
+        let takes = |fixture: &crate::switch_data::Fixture| match fixture.weapon {
+            Some(_) => self.player_held.is_none() && material,
+            None => spent,
+        };
+        let near = self.fixtures.iter().filter(|(_, fixture)| takes(fixture)).filter_map(|(&id, fire)| {
             let (distance, local) = perception::relative(at, facing, self.live.get(id).ok()?.position);
             let [around, up] = fire.cone;
             let within = distance < fire.reach && (fire.below + 1..fire.above).contains(&local[2]);
             (within && perception::in_cone(local, around, up)).then_some((distance, id))
         });
         let (_, id) = near.min()?;
-        Some((id, Arc::clone(&self.fires[&id])))
+        Some((id, Arc::clone(&self.fixtures[&id])))
     }
 
     /// Water puts a torch out.
@@ -3429,8 +3436,15 @@ impl FrameState {
             if tick.lets_go && let Some(turn) = self.switches.get_mut(&target).map(Switch::work) {
                 self.turn_object(target, turn);
             }
-            if tick.lights && let Some(torch) = self.player_held.and_then(|held| self.weapons.get_mut(&held)) {
-                torch.lit = true;
+            if tick.acts {
+                // A weapon comes out of the wall, or the torch in his hand takes fire.
+                if let Some(weapon) = self.fixtures.get(&target).and_then(|fixture| fixture.weapon.clone()) {
+                    self.fixtures.remove(&target);
+                    self.weapons.insert(target, weapon);
+                    self.player_held = Some(target);
+                } else if let Some(torch) = self.player_held.and_then(|held| self.weapons.get_mut(&held)) {
+                    torch.lit = true;
+                }
             }
             if tick.over {
                 self.player_use = None;
@@ -3444,13 +3458,16 @@ impl FrameState {
         let at = self.player_position()?;
         // The model looks along -y, Raziel's angle 0 along +x.
         let facing = (self.player_facing.unwrap_or(1024) + 0x400) & 0xfff;
-        if let Some((id, fire)) = self.fire_in_reach(at, facing) {
+        if let Some((id, fire)) = self.fixture_in_reach(at, facing) {
             let object = self.live.get(id).ok()?;
             let (name, place) = (object.name.clone(), object.position);
-            let toward = perception::facing_toward(at, place) - 0x400;
+            let toward = match fire.squared {
+                true => i64::from(object.rotation[2]) + 0x400,
+                false => perception::facing_toward(at, place) - 0x400,
+            };
             let stands = step_ahead(place, toward + 0x800, fire.stand);
             self.player_uses += 1;
-            self.player_use = Some(Use::kindle(id, &name, &fire, self.player_uses));
+            self.player_use = Some(Use::work(id, &name, &fire, self.player_uses));
             self.player_carry = [0; 2];
             self.player_facing = Some(toward & 0xfff);
             if let Ok(object) = self.live.get_mut(player) {
@@ -4518,7 +4535,7 @@ impl FrameState {
                     (self.player_held, self.player_lift) = (None, None);
                 }
                 self.switches.remove(&id);
-                self.fires.remove(&id);
+                self.fixtures.remove(&id);
                 self.movers.remove(&id);
                 self.blocks.remove(&id);
                 self.solids.remove(&id);
@@ -4557,8 +4574,8 @@ impl FrameState {
             if let Some(switch) = spawn.switch {
                 self.switches.insert(id, switch);
             }
-            if let Some(fire) = spawn.fire {
-                self.fires.insert(id, fire);
+            if let Some(fixture) = spawn.fixture {
+                self.fixtures.insert(id, fixture);
             }
             if let Some(weapon) = spawn.weapon {
                 self.weapons.insert(id, weapon);
@@ -6524,11 +6541,11 @@ mod tests {
     #[test]
     fn he_lights_a_torch_that_went_out_in_a_fire_and_water_puts_it_out() {
         let (mut frame, torch, place) = with_torch(false, 400);
-        let fire = crate::switch_data::Fire {
-            clip: 2, lights: 2000, stand: 320, reach: 500, below: -640, above: 384, cone: [1365, 1024],
+        let fire = crate::switch_data::Fixture {
+            clip: 2, acts: 2000, stand: 320, reach: 500, below: -640, above: 384, cone: [1365, 1024], squared: false, weapon: None,
             gesture: crate::switch_data::tests::clip(40, [0; 3]),
         };
-        frame.fires.insert(place, std::sync::Arc::new(fire));
+        frame.fixtures.insert(place, std::sync::Arc::new(fire));
         frame.queue_input(InputEvent::press(InputButton::Action));
         frame.queue_input(InputEvent::release(InputButton::Action));
         tick(&mut frame, 1);
@@ -6541,10 +6558,40 @@ mod tests {
         }
         assert!(frame.weapons[&torch].lit && frame.player_use.is_none());
         // Lit, the fire is of no use to him.
-        assert!(frame.fire_in_reach([0, 80, 0], 0x800).is_none());
+        assert!(frame.fixture_in_reach([0, 80, 0], 0x800).is_none());
         frame.world.level.water = Some(5000);
         tick(&mut frame, 120);
         assert!(!frame.weapons[&torch].lit);
+    }
+
+    #[test]
+    fn he_pulls_a_weapon_out_of_a_wall_with_his_bare_hands() {
+        let (mut frame, torch, place) = with_torch(true, 300);
+        let fixture = |squared| crate::switch_data::Fixture {
+            clip: 1, acts: 2400, stand: 208, reach: 320, below: -128, above: 128, cone: [682, 682], squared,
+            weapon: Some(crate::engine::weapons::Weapon { kind: 0x201, class: 1, ..torch_weapon(false) }),
+            gesture: crate::switch_data::tests::clip(40, [0; 3]),
+        };
+        frame.fixtures.insert(place, std::sync::Arc::new(fixture(false)));
+        assert!(frame.fixture_in_reach([0; 3], 0x800).is_none(), "his hand is full");
+        frame.player_held = None;
+        frame.weapons.remove(&torch);
+        assert!(frame.fixture_in_reach([0; 3], 0x800).is_some());
+        assert!(frame.fixture_in_reach([0, 0, 200], 0x800).is_none(), "too far down");
+        frame.queue_input(InputEvent::press(InputButton::Action));
+        frame.queue_input(InputEvent::release(InputButton::Action));
+        tick(&mut frame, 1);
+        assert_eq!((frame.player_borrows(), frame.player_position().map(|at| at[1])), (Some("other"), Some(92)));
+        for index in 2..40 {
+            tick(&mut frame, index);
+        }
+        assert_eq!(frame.player_held, None, "not yet");
+        for index in 40..120 {
+            tick(&mut frame, index);
+        }
+        assert_eq!(frame.player_held, Some(place));
+        assert!(frame.fixtures.is_empty() && frame.player_use.is_none());
+        assert!(frame.held_weapon().is_some_and(crate::engine::weapons::Weapon::liftable), "he can put it down and take it again");
     }
 
     #[test]
