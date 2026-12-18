@@ -195,6 +195,7 @@ fn parse_script_button(raw: &str) -> Option<InputButton> {
         "shift" => Some(InputButton::Shift),
         "crouch" => Some(InputButton::Crouch),
         "devour" => Some(InputButton::Devour),
+        "throw" => Some(InputButton::Throw),
         _ => None,
     }
 }
@@ -3068,7 +3069,8 @@ impl CameraKeys {
 ///
 /// Player mode is `WASD` for the direct translation axes, `Space` for the
 /// jump edge, `C` for crouch (held with `Space`: the high jump), `Q` for the
-/// plane shift and `V` to suck souls in. `C`, `Q` and `V` are our bindings. The rules themselves are stage 9; this
+/// plane shift, `V` to suck souls in and `X` to aim and throw. `C`, `Q`, `V`
+/// and `X` are our bindings. The rules themselves are stage 9; this
 /// binding only queues the edge. `Q` is our binding, not the remaster's.
 fn player_button(key: &Key) -> Option<InputButton> {
     match key {
@@ -3080,6 +3082,7 @@ fn player_button(key: &Key) -> Option<InputButton> {
             "q" => Some(InputButton::Shift),
             "c" => Some(InputButton::Crouch),
             "v" => Some(InputButton::Devour),
+            "x" => Some(InputButton::Throw),
             _ => None,
         },
         Key::Named(NamedKey::Space) => Some(InputButton::Jump),

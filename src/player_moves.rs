@@ -164,6 +164,8 @@ pub struct PlayerMoves {
     pub drops: Vec<Option<Gait>>,
     /// Running a vampire through with a staff (`docs/notes/weapons.md` §6).
     pub stab: Option<Gait>,
+    /// Throwing a weapon of class 1, 2 and 3.
+    pub tosses: Vec<Option<TossMoves>>,
     /// His bone 49 at rest: the node a weapon in his hand hangs from.
     pub hand: [i32; 3],
     /// How high his bone 1 (the pelvis) is above his root at rest; the
@@ -331,6 +333,55 @@ const MONSTER_THROW: usize = 6;
 const GRIP_HOLD: usize = 55;
 const GRIP_HOLD_BLEND: u8 = 3;
 
+/// A throw record: aiming a held weapon, then letting it go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TossMoves {
+    /// What he plays before aiming, for the heavy ones.
+    pub lift: Option<Gait>,
+    pub aim: Gait,
+    pub throw: Gait,
+    /// The throw clip's time when it leaves his hand.
+    pub release: i64,
+    pub leave_blend: u8,
+    /// Its speed, per 1/30 s frame.
+    pub speed: i64,
+    /// Bone 49 at that time: its rotation (`0x1000` = 1) and its place.
+    pub hand: [[i32; 4]; 3],
+}
+
+fn toss(data: &[u8], block: usize, class: usize, model: &ObjectModel, animation: &SraAnimation) -> Option<TossMoves> {
+    let table = u32_at(data, block + THROWS).filter(|&table| table != 0)?;
+    let record = u32_at(data, table + 4 * (class - 1)).filter(|&record| record != 0)?;
+    let record = data.get(record..record + 0x1A)?;
+    let gait = |clip: u8, blend: u8| Gait::of([usize::from(clip); 3], blend, animation);
+    let throw = gait(record[6], record[7])?;
+    let release = i64::from(record[8]) * 100;
+    let key = usize::try_from(release / throw.motion.key_time.max(1)).ok()?;
+    let key = key.min(animation.frame_count_of(throw.clips[0]).ok()?.checked_sub(1)?);
+    let parents = model.bones.iter().map(|bone| bone.parent as i16).collect();
+    let locals: Vec<[f32; 3]> = model.bones.iter().map(|bone| bone.local.map(f32::from)).collect();
+    let frame = animation.decode_clip_index(throw.clips[0], key).ok()?;
+    let world = pose::compose_with_locals(&BoneHierarchy::from_parents(parents), &animation.poses(&frame), &locals);
+    Some(TossMoves {
+        lift: if record[0] == 0 { None } else { gait(record[0], record[1]) },
+        aim: gait(record[3], record[4])?,
+        throw,
+        release,
+        leave_blend: record[9],
+        speed: i64::from(i16::from_le_bytes([record[0x18], record[0x19]])),
+        hand: rows(world.get(HAND)?),
+    })
+}
+
+/// A bone's matrix in whole numbers: its rotation (`0x1000` = 1) and place.
+fn rows(node: &pose::PoseMatrix) -> [[i32; 4]; 3] {
+    let scale = |value: f32| (value * node.scale * 4096.0).round() as i32;
+    [0, 1, 2].map(|row| {
+        let [a, b, c] = node.rotation[row].map(scale);
+        [a, b, c, node.translation[row] as i32]
+    })
+}
+
 /// Raziel holding a stunned monster: taking hold of it, then holding it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Grips {
@@ -478,8 +529,9 @@ impl PlayerMoves {
         let torso = |clips: &[usize]| clips.iter().map(|&clip| (clip != 0).then(|| Gait::of([clip; 3], LIFT_BLEND, animation)).flatten()).collect();
         let (lifts, drops) = (torso(&LIFTS), torso(&DROPS));
         let stab = Gait::of([STAB; 3], LIFT_BLEND, animation).map(|gait| Gait { clips: [STAB, STAB, 0], ..gait });
+        let tosses = (1..=3).map(|class| toss(data, block, class, model, animation)).collect();
         let hand = crate::object::bone_rest_position(model, HAND).unwrap_or_default();
-        Some(Self { combos, clips, hand_radius, fidget_ticks, grab_ticks, flip_ticks, gaits, climbs, ledges, swims, devours, grips, lifts, drops, stab, hand, pelvis })
+        Some(Self { combos, clips, hand_radius, fidget_ticks, grab_ticks, flip_ticks, gaits, climbs, ledges, swims, devours, grips, lifts, drops, stab, tosses, hand, pelvis })
     }
 
     /// Read the player's `.SRA` from the `OBJECT` folder beside the archive.
@@ -512,11 +564,7 @@ fn read_clip(attack: &PlayerAttack, model: &ObjectModel, animation: &SraAnimatio
             keys.push(bone.then(&at).translation.map(|axis| axis as i32));
         }
         if let Some(node) = world.get(HAND) {
-            let scale = |value: f32| (value * node.scale * 4096.0).round() as i32;
-            held.push([0, 1, 2].map(|row| {
-                let [a, b, c] = node.rotation[row].map(scale);
-                [a, b, c, node.translation[row] as i32]
-            }));
+            held.push(rows(node));
         }
     }
     let word = |data: &[u8], at: usize| data.get(at..at + 2).map(|word| u16::from_le_bytes([word[0], word[1]]));

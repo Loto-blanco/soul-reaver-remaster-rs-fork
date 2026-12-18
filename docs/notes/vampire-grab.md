@@ -19,8 +19,7 @@ the PC binary. The monster states are the KAIN2 `MonsterState` numbers.
 - The target is taken when it is:
   - within 640 across;
   - within 256 in height;
-  - in front of him. His senses test an arc of `0x555`; we read it as a third
-    of a turn centred on his facing (INFERRED).
+  - in front of him, at most `0x555` to each side (CONFIRMED).
 - `MON_DefaultMessageHandler` on `0x1000002` with data:
   - the player becomes its enemy;
   - it goes to state 10.
@@ -105,7 +104,6 @@ the PC binary. The monster states are the KAIN2 `MonsterState` numbers.
 
 - Not reproduced:
   - deaths by sun and fire (the water and spikes kill: `vampire-deaths.md`);
-  - throwing objects.
 - Before the throw, the original aims at a nearby impaling marker (reproduced,
   `vampire-deaths.md` §6) or a sun, fire or water object (not reproduced).
 - He holds it 200 in front of him (INFERRED), not from his hand. The hold
