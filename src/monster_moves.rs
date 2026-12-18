@@ -13,6 +13,8 @@ const ANIM_LIST: usize = 0x40;
 const VARIANT_LIST: usize = 0x30;
 /// In a variant: its sun, fire, water and impaling bytes.
 const VULNS: usize = 0x38;
+/// In a variant: its spike aim (six `i16`).
+const SPIKES: usize = 0x42;
 const ATTACK_STRIDE: usize = 0x20;
 const ANIM_STRIDE: usize = 0x10;
 /// Enum entries read from a variant's map; the largest one used is `0x2D`.
@@ -82,6 +84,19 @@ pub struct Vulns {
     pub impale: u8,
 }
 
+/// How a throw is aimed at an impaling marker, from `+0x42`: the nearest and
+/// farthest it reaches, the widest it turns, the slowest and fastest it flies
+/// across and the fastest up (`docs/notes/vampire-deaths.md` §6).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Spikes {
+    pub min_range: i16,
+    pub max_range: i16,
+    pub max_angle: i16,
+    pub min_speed: i16,
+    pub max_speed: i16,
+    pub max_lift: i16,
+}
+
 /// One variant: the turn rates while walking (`+0x1E`) and running (`+0x20`),
 /// the animation of every action, the combat block and what kills it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,6 +106,7 @@ pub struct VariantMoves {
     pub enums: Vec<i8>,
     pub combat: Option<MonsterCombat>,
     pub vulns: Vulns,
+    pub spikes: Spikes,
 }
 
 /// One animation record with the timing and root travel of its first clip.
@@ -177,6 +193,8 @@ pub struct MonsterMoves {
     pub body: Vec<([i32; 3], i32)>,
     /// How high its bone 1 is above its root at rest: the water check's point.
     pub pelvis: i32,
+    /// Its bone 3 at rest: the point an impaling marker holds.
+    pub impaled_at: [i32; 3],
 }
 
 fn u32_at(data: &[u8], at: usize) -> Option<usize> {
@@ -235,6 +253,14 @@ impl MonsterMoves {
                         &[sun, fire, water, impale] => Vulns { sun, fire, water, impale },
                         _ => return None,
                     },
+                    spikes: Spikes {
+                        min_range: i16_at(data, at + SPIKES)?,
+                        max_range: i16_at(data, at + SPIKES + 2)?,
+                        max_angle: i16_at(data, at + SPIKES + 4)?,
+                        min_speed: i16_at(data, at + SPIKES + 6)?,
+                        max_speed: i16_at(data, at + SPIKES + 8)?,
+                        max_lift: i16_at(data, at + SPIKES + 10)?,
+                    },
                 })
             })
             .collect::<Option<Vec<_>>>()?;
@@ -251,8 +277,10 @@ impl MonsterMoves {
         let clips = (0..usize::from(*data.get(record + 0x2C)?))
             .map(|index| parse_clip(data.get(list + index * ANIM_STRIDE..)?.get(..ANIM_STRIDE)?, clips?))
             .collect();
-        let pelvis = object::parse_object(bytes).ok().and_then(|model| object::bone_rest_position(&model, 1)).map_or(0, |bone| bone[2]);
-        Some(Self { attacks, variants, clips, body: object::body_spheres(bytes), pelvis })
+        let model = object::parse_object(bytes).ok();
+        let bone = |index: usize| model.as_ref().and_then(|model| object::bone_rest_position(model, index)).unwrap_or_default();
+        let (pelvis, impaled_at) = (bone(1)[2], bone(3));
+        Some(Self { attacks, variants, clips, body: object::body_spheres(bytes), pelvis, impaled_at })
     }
 
     pub fn clip(&self, anim: usize) -> Option<&MonsterClip> {
