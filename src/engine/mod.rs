@@ -63,6 +63,7 @@ pub mod soundscape;
 pub mod subtitles;
 /// The camera that follows Raziel.
 pub mod follow_camera;
+pub mod flames;
 #[allow(dead_code)]
 pub mod frame;
 #[allow(dead_code)]

@@ -20,9 +20,10 @@ use crate::engine::class::RenderClass;
 use crate::engine::collision::CollisionMesh;
 use crate::engine::interaction;
 use crate::engine::lighting::{self, Floors, Lights, Shine};
-use crate::engine::live::{LiveArena, LiveId};
+use crate::engine::live::{LiveArena, LiveId, LiveObject};
 use crate::engine::next_rooms::{NextRooms, ScreenPart};
 use crate::engine::realm::{self, Realm};
+use crate::engine::weapons::turned_point;
 use crate::engine::world::World;
 use crate::level::{self, LevelError, TerrainGroup};
 use crate::engine::world::LevelData;
@@ -131,6 +132,22 @@ pub struct DrawItem {
     pub visible: bool,
     pub class: u8,
     /// Draw only inside this part of the screen; `None` is all of it.
+    pub part: Option<ScreenPart>,
+}
+
+/// One particle: a square of a texture page that faces the camera.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sprite {
+    /// Its middle in level units, and half of its side.
+    pub at: [f32; 3],
+    pub half: f32,
+    pub page: u16,
+    /// The square of the page: left, top, right, bottom.
+    pub uv: [u8; 4],
+    /// 128 leaves the texture as it is.
+    pub colour: [u8; 3],
+    /// It takes its light from what is behind instead of adding it.
+    pub dark: bool,
     pub part: Option<ScreenPart>,
 }
 
@@ -249,6 +266,8 @@ pub struct RenderScene {
     /// Linear distance fog blended by the realm, in level units; `None` when the
     /// unit authors no usable fog range.
     pub fog: Option<Fog>,
+    /// The particles, drawn over everything else.
+    pub sprites: Vec<Sprite>,
 }
 
 impl RenderScene {
@@ -789,6 +808,7 @@ impl SceneAssets {
             material_pages,
             background: self.background,
             fog: self.fog,
+            sprites: Vec::new(),
         }
     }
 
@@ -807,6 +827,23 @@ impl SceneAssets {
     /// See [`ModelResolver::bones_of`].
     pub fn bones_of(&mut self, name: &str, poses: &[crate::pose::SlotPose], bone: usize) -> Option<(Vec<crate::pose::PoseMatrix>, usize)> {
         self.resolver.as_mut()?.bones_of(name, poses, bone)
+    }
+
+    /// The archived bytes of an object.
+    pub fn object_bytes(&self, name: &str) -> Option<Vec<u8>> {
+        self.resolver.as_ref()?.read_bytes(name)
+    }
+
+    /// Where the bones of an object are in its level, in this pose.
+    pub fn bones_in_world(&mut self, object: &LiveObject, pose: Option<&ActorPose>) -> Option<Vec<[i32; 3]>> {
+        let slots = pose.and_then(|pose| pose.animation.as_deref()).unwrap_or_default();
+        let (bones, _) = self.bones_of(&object.name, slots, 0)?;
+        let at = pose.and_then(|pose| pose.position).unwrap_or(object.position);
+        let turn = match pose {
+            Some(pose) if matches!(object.class, RenderClass::Raziel | RenderClass::Monster) => [0, 0, pose.yaw_binary as i16],
+            pose => pose.and_then(|pose| pose.rotation).unwrap_or(object.rotation),
+        };
+        Some(bones.iter().map(|bone| turned_point(at, turn, bone.translation.map(|side| side.round() as i32))).collect())
     }
 
     fn object_mesh(&mut self, name: &str) -> Option<SourceMesh> {
