@@ -37,6 +37,7 @@ pub mod blocks;
 pub mod climb;
 pub mod grip;
 pub mod soul;
+pub mod weapons;
 pub mod swim;
 pub mod movers;
 pub mod switches;

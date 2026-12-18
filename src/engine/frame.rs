@@ -431,6 +431,8 @@ pub struct DeferredSpawn {
     pub mover: Option<Mover>,
     /// What makes it a block Raziel pushes.
     pub block: Option<Block>,
+    /// What makes it a weapon Raziel picks up.
+    pub weapon: Option<crate::engine::weapons::Weapon>,
     /// The actor profile the loaded model carried, if any. It is copied from
     /// `ModelAsset::actor` and initialised here, **after** the class was
     /// captured; the class never comes from this profile.
@@ -602,6 +604,8 @@ pub struct FrameState {
     souls: BTreeMap<LiveId, Soul>,
     /// Monsters flying from his throw (`grip.rs`).
     flights: BTreeMap<LiveId, Flight>,
+    /// The weapons in the world (`weapons.rs`).
+    weapons: BTreeMap<LiveId, crate::engine::weapons::Weapon>,
     /// Monsters on an impaling marker, and the marker's slot: a used marker
     /// takes no other body until this one is gone.
     impaled: BTreeMap<LiveId, usize>,
@@ -644,6 +648,11 @@ pub struct FrameState {
     player_devour: Option<Devour>,
     /// Raziel holding a stunned monster (`grip.rs`).
     player_grip: Option<Grip>,
+    /// The weapon in his hand, and his pick-up clip while it plays.
+    player_held: Option<LiveId>,
+    player_lift: Option<crate::engine::weapons::Lift>,
+    /// The action press of this tick went to a pick-up.
+    action_taken: bool,
     climb_plays: u64,
     let_go_of_wall: bool,
     /// His ability bits; the Lost Levels and the demo give him a fixed set.
@@ -742,6 +751,7 @@ impl FrameState {
             souls: BTreeMap::new(),
             flights: BTreeMap::new(),
             impaled: BTreeMap::new(),
+            weapons: BTreeMap::new(),
             sense_turns: SenseTurns::default(),
             sense_turn: None,
             player_sight_point: [0; 3],
@@ -762,6 +772,9 @@ impl FrameState {
             player_swim: None,
             player_devour: None,
             player_grip: None,
+            player_held: None,
+            player_lift: None,
+            action_taken: false,
             climb_plays: 0,
             let_go_of_wall: false,
             player_abilities: 0,
@@ -961,6 +974,7 @@ impl FrameState {
         self.player_swim = None;
         self.player_devour = None;
         self.player_grip = None;
+        (self.player_held, self.player_lift) = (None, None);
         // The abilities are the game's; a loose unit plays with the fixed set.
         if self.world.level.source.file.is_some() {
             self.player_abilities |= climb::LOOSE_ABILITIES;
@@ -1301,6 +1315,10 @@ impl FrameState {
             };
             let clip = if gait.looping { PlayerClip::looped(gait.clips[0], gait.blend) } else { PlayerClip::once(gait.clips[0], gait.blend) };
             return Some(PlayerClip { serial: hang.play().serial(), sections: Some(gait.clips), ..clip });
+        }
+        if let Some(lift) = &self.player_lift {
+            let clip = PlayerClip::once(lift.gait.clips[0], lift.gait.blend);
+            return Some(PlayerClip { serial: lift.play.serial(), torso: true, ..clip });
         }
         if self.player_crouching {
             // The crouch state's hold: clip 4, 8 interpolation frames, loop.
@@ -1655,6 +1673,7 @@ impl FrameState {
             switch: None,
             mover: None,
             block: None,
+            weapon: None,
             actor,
             anchor: None,
             monster: None,
@@ -1699,6 +1718,7 @@ impl FrameState {
             switch: None,
             mover: None,
             block: None,
+            weapon: None,
             actor,
             anchor: RealmAnchor::new(position, spectral_offset),
             monster,
@@ -1711,6 +1731,13 @@ impl FrameState {
     pub fn furnish_spawn(&mut self, rotation: [i16; 3], switch: Option<Switch>, mover: Option<Mover>) {
         if let Some(spawn) = self.spawn_queue.last_mut() {
             (spawn.rotation, spawn.switch, spawn.mover) = (rotation, switch, mover);
+        }
+    }
+
+    /// Make the spawn queued last a weapon Raziel picks up.
+    pub fn furnish_weapon(&mut self, weapon: Option<crate::engine::weapons::Weapon>) {
+        if let Some(spawn) = self.spawn_queue.last_mut() {
+            spawn.weapon = weapon;
         }
     }
 
@@ -1822,7 +1849,7 @@ impl FrameState {
             self.player_swing = None;
             return None;
         }
-        let pressed = self.current_input.is_pressed(InputButton::Action);
+        let pressed = self.current_input.is_pressed(InputButton::Action) && !self.action_taken;
         if self.player_swing.is_none() && pressed && !self.player_crouching {
             let combo = if self.player_moving && stick.is_some() { RUNNING } else { STANDING };
             self.player_swing = Swing::start(&moves, combo, self.player_swings + 1);
@@ -2113,6 +2140,77 @@ impl FrameState {
         true
     }
 
+    /// His weapon (`docs/notes/weapons.md`): the action button picks up a
+    /// liftable one lying near his feet, a crouch press puts the held one
+    /// down, and the held one stays in his hand. `true` when the action
+    /// press of this tick went to a pick-up.
+    fn tick_lift(&mut self) -> bool {
+        use crate::engine::weapons::{in_hand, Lift, ABOVE, BELOW, REACH};
+        let moves = Arc::clone(&self.player_moves);
+        let Some(feet) = self.player_position() else { return false };
+        let facing = self.player_facing.unwrap_or(1024);
+        let mut taken = false;
+        if let Some(mut lift) = self.player_lift.take() {
+            if !lift.tick() {
+                self.player_lift = Some(lift);
+            } else if lift.dropping {
+                self.drop_weapon();
+            }
+        } else if let Some(held) = self.player_held {
+            let class = self.weapons.get(&held).map_or(0, |weapon| weapon.class);
+            if self.player_grounded && self.current_input.is_pressed(InputButton::Crouch) {
+                self.climb_plays += 1;
+                self.player_lift = Lift::start(&moves, class, true, self.climb_plays);
+                if self.player_lift.is_none() {
+                    self.drop_weapon();
+                }
+            }
+        } else if self.player_grounded
+            && self.player_jump.is_none()
+            && self.player_swing.is_none()
+            && !self.player_crouching
+            && self.realm.player_plane() == crate::engine::realm::Plane::Material
+            && self.current_input.is_pressed(InputButton::Action)
+        {
+            let near = self
+                .weapons
+                .iter()
+                .filter(|(_, weapon)| weapon.liftable())
+                .filter_map(|(&id, weapon)| {
+                    let at = self.live.get(id).ok()?.position;
+                    let gap = [0, 1].map(|axis| i64::from(at[axis] - feet[axis]));
+                    let distance = crate::engine::player_health::approx_distance(gap[0], gap[1]);
+                    let rise = at[UP] - feet[UP];
+                    (distance < REACH && (BELOW..ABOVE).contains(&rise)).then_some((distance, id, weapon.class))
+                })
+                .min();
+            if let Some((_, id, class)) = near {
+                self.climb_plays += 1;
+                self.player_lift = Lift::start(&moves, class, false, self.climb_plays);
+                self.player_held = Some(id);
+                taken = true;
+            }
+        }
+        if let Some(held) = self.player_held
+            && let Ok(object) = self.live.get_mut(held)
+        {
+            object.position = in_hand(feet, facing, moves.hand);
+            object.rotation[2] = ((facing + 0x400) & 0xfff) as i16;
+        }
+        taken
+    }
+
+    /// His hand opens: the weapon falls to the floor below it.
+    fn drop_weapon(&mut self) {
+        let Some(held) = self.player_held.take() else { return };
+        if let Ok(object) = self.live.get_mut(held) {
+            let at = object.position;
+            if let Some(floor) = self.world.collision.ground_height(at[0], at[1], at[UP]) {
+                object.position[UP] = floor;
+            }
+        }
+    }
+
     fn grip_clip(&self) -> Option<PlayerClip> {
         let (grips, grip) = (self.player_moves.grips.as_ref()?, self.player_grip.as_ref()?);
         let gait = grip.gait(grips);
@@ -2129,6 +2227,7 @@ impl FrameState {
             switch: None,
             mover: None,
             block: None,
+            weapon: None,
             actor: None,
             anchor: None,
             monster: None,
@@ -3208,6 +3307,7 @@ impl FrameState {
             return;
         }
         let used = self.tick_use(player);
+        self.action_taken = used.is_none() && self.tick_lift();
         let busy = used.is_some();
         let [right, forward] = if busy { [0; 2] } else { self.current_input.move_axis() };
         let axis_held = right != 0 || forward != 0;
@@ -3925,6 +4025,10 @@ impl FrameState {
                 self.souls.remove(&id);
                 self.flights.remove(&id);
                 self.impaled.remove(&id);
+                self.weapons.remove(&id);
+                if self.player_held == Some(id) {
+                    (self.player_held, self.player_lift) = (None, None);
+                }
                 self.switches.remove(&id);
                 self.movers.remove(&id);
                 self.blocks.remove(&id);
@@ -3962,6 +4066,9 @@ impl FrameState {
             }
             if let Some(switch) = spawn.switch {
                 self.switches.insert(id, switch);
+            }
+            if let Some(weapon) = spawn.weapon {
+                self.weapons.insert(id, weapon);
             }
             if let Some(mut block) = spawn.block {
                 block.place(position, spawn.rotation);
