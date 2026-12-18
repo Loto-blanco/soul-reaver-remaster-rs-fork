@@ -140,6 +140,12 @@ pub struct PlayerMoves {
     pub devours: Option<Devours>,
     /// The clips of the grab state.
     pub grips: Option<Grips>,
+    /// The torso clips that pick up and put down a weapon of each class
+    /// (`docs/notes/weapons.md` §3); `None` where the class has none.
+    pub lifts: Vec<Option<Gait>>,
+    pub drops: Vec<Option<Gait>>,
+    /// His bone 49 at rest: the node a weapon in his hand hangs from.
+    pub hand: [i32; 3],
     /// How high his bone 1 (the pelvis) is above his root at rest; the
     /// water depth is measured there.
     pub pelvis: i32,
@@ -289,6 +295,12 @@ fn devours(model: &ObjectModel, animation: &SraAnimation) -> Option<Devours> {
     })
 }
 
+/// The pick-up clip of each weapon class (a table in the game code), its
+/// blend, and the bone a held weapon hangs from.
+const LIFTS: [usize; 5] = [0, 11, 11, 97, 16];
+const DROPS: [usize; 4] = [0, 0x53, 0x69, 99];
+const LIFT_BLEND: u8 = 3;
+const HAND: usize = 49;
 /// The throw records (`+0x14`); the seventh is the one of a held monster
 /// (`docs/notes/vampire-grab.md` §2).
 const THROWS: usize = 0x14;
@@ -441,7 +453,10 @@ impl PlayerMoves {
         let swims = swims(data, block, animation);
         let devours = devours(model, animation);
         let grips = grips(data, block, animation);
-        Some(Self { combos, clips, hand_radius, fidget_ticks, grab_ticks, flip_ticks, gaits, climbs, ledges, swims, devours, grips, pelvis })
+        let torso = |clips: &[usize]| clips.iter().map(|&clip| (clip != 0).then(|| Gait::of([clip; 3], LIFT_BLEND, animation)).flatten()).collect();
+        let (lifts, drops) = (torso(&LIFTS), torso(&DROPS));
+        let hand = crate::object::bone_rest_position(model, HAND).unwrap_or_default();
+        Some(Self { combos, clips, hand_radius, fidget_ticks, grab_ticks, flip_ticks, gaits, climbs, ledges, swims, devours, grips, lifts, drops, hand, pelvis })
     }
 
     /// Read the player's `.SRA` from the `OBJECT` folder beside the archive.

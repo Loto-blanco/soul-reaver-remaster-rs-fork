@@ -164,6 +164,9 @@ pub(crate) mod tests {
             swims: None,
             devours: None,
             grips: None,
+            lifts: Vec::new(),
+            drops: Vec::new(),
+            hand: [0; 3],
             pelvis: 0,
         }
     }
