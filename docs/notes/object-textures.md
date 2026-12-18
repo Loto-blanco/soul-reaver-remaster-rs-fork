@@ -257,7 +257,8 @@ existing arm keeps its prior output and exit code.
 
 ## 6. UNKNOWN (explicit)
 
-1. Meaning of texture-word bits 11..15. They are flags (T11), but which one is
+1. Meaning of texture-word bits 11 and 12 (13 to 15: `transparent-faces.md`).
+   They are flags (T11), but which one is
    depth, semi-transparency, double-sided or scroll is not established.
 2. Meaning of `attributesA` beyond bit `0x0020` (blend) used by the community
    reader. Corpus values are only `0x0108`, `0x0109`, `0x010A`, `0x0128`,

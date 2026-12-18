@@ -3523,7 +3523,7 @@ fn run_object_mesh_textured(args: &[String]) -> ExitCode {
         mesh.pages.len()
     );
     if let Some(record) = model.textures.iter().flatten().next() {
-        let slot = mesh.pages.iter().position(|&page| page == record.page).unwrap_or(0) + 1;
+        let slot = mesh.pages.iter().position(|entry| entry & object::TEXTURE_PAGE_MASK == record.page).unwrap_or(0) + 1;
         let diffuse = &textures[slot].diffuse.rgba8;
         let rgb: Vec<String> = (0..3)
             .map(|corner| {

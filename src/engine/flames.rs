@@ -53,8 +53,6 @@ enum Source {
 struct Look {
     page: u16,
     uv: [u8; 4],
-    /// It darkens what is behind instead of adding light.
-    dark: bool,
     /// It adds a quarter of its light.
     faint: bool,
 }
@@ -104,12 +102,10 @@ fn look(data: &[u8], model: usize, index: usize) -> Option<Look> {
     let record = data.get(at..at + 16)?;
     let (u, v) = ([record[0], record[4], record[8]], [record[1], record[5], record[9]]);
     let [low, high] = [|side: [u8; 3]| side[0].min(side[1]).min(side[2]), |side: [u8; 3]| side[0].max(side[1]).max(side[2])];
-    let blend = record[6] >> 5 & 3;
     Some(Look {
         page: u16::from_le_bytes([record[2], record[3]]) & object::TEXTURE_PAGE_MASK,
         uv: [low(u), low(v), high(u), high(v)],
-        dark: blend == 2,
-        faint: blend == 3,
+        faint: record[6] & 0x40 != 0,
     })
 }
 
@@ -421,7 +417,6 @@ impl Flames {
             page: particle.look.page,
             uv: particle.look.uv,
             colour: particle.colour(),
-            dark: particle.look.dark,
             part,
         })
     }
@@ -510,8 +505,8 @@ mod tests {
         assert_eq!((fire.source, fire.bone, fire.size, fire.life, fire.count, fire.lasts), (Source::Bone, 1, 0x30, 0x10, -2, None));
         assert_eq!((fire.speed, fire.gain, fire.scale, fire.shrink), ([0x20, 0, 0], [0, 0, 1], ONE, 100));
         // Sprite 1 comes two records after the picture of the second face.
-        assert_eq!(fire.look, Look { page: 61, uv: [0, 2, 30, 32], dark: false, faint: false });
-        assert!(emitters(&model(&[[TABLE, 1, 0, 0]], 2), &common())[0].look.dark);
+        assert_eq!(fire.look, Look { page: 61, uv: [0, 2, 30, 32], faint: false });
+        assert!(emitters(&model(&[[TABLE, 1, 0, 0]], 2), &common())[0].look.faint);
         // The object names another bone and an end.
         let other = &emitters(&model(&[[TABLE, 1, 3, 9]], 1), &common())[0];
         assert_eq!((other.bone, other.lasts), (3, Some(9)));

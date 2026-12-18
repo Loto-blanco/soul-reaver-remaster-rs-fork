@@ -62,8 +62,8 @@ A sprite is a 16-byte face record (`object-textures.md`). The second face of
 the model points at its own record, and sprite `n` is `n + 1` records after that
 one. Only the corners of its square count.
 
-Bits 5 and 6 of its attribute word (`+0x06`) say how it mixes: 1 adds the
-light, 2 takes it away, 3 adds a quarter. Nearly all flames use 1.
+Every particle adds its light. With bit `0x40` of its attribute word (`+0x06`)
+it adds a quarter, with `0x20` alone all of it. Nearly all flames have the second.
 
 ## 4. The torch
 
@@ -99,10 +99,8 @@ Rendered without a window: the fires of `stone10` and `tomb1`, the campfire of
 ## Limits
 
 - The light that fires and torches throw on rooms and bodies is missing.
-- The small triangles of the fires' own models are drawn black: the engine
-  draws no face that mixes with the picture.
 - Streaks (`+0x03` = 3), effects that a script or a blow starts and the other
   types are missing.
 - The original's fog on particles was not read. Here they fade with it.
-- The four torches of `hubb1` and others turned about two axes lean into
-  their wall, and so their flames do not show.
+- A sprite without `0x20` and `0x40` is solid in the original. None was looked
+  for.

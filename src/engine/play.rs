@@ -2910,7 +2910,7 @@ fn open_window(
     {
         let initial = assets.build(frame.live(), CameraView::identity());
         for page in initial.material_pages.iter().flatten() {
-            bank.decode_page(*page)
+            bank.decode_page(*page & crate::object::TEXTURE_PAGE_MASK)
                 .map_err(|error| RunError::Texture(error.to_string()))?;
         }
     }

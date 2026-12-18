@@ -151,7 +151,7 @@ fn unit_faults(
             faults.push(Fault::MissingModel { name, count });
         }
     }
-    faults.extend(facts.pages.iter().filter(|&&page| page >= PAGES).map(|&page| Fault::BadPage(page)));
+    faults.extend(facts.pages.iter().map(|entry| entry & crate::object::TEXTURE_PAGE_MASK).filter(|&page| page >= PAGES).map(Fault::BadPage));
     faults
 }
 

@@ -146,8 +146,6 @@ pub struct Sprite {
     pub uv: [u8; 4],
     /// 128 leaves the texture as it is.
     pub colour: [u8; 3],
-    /// It takes its light from what is behind instead of adding it.
-    pub dark: bool,
     pub part: Option<ScreenPart>,
 }
 
@@ -252,7 +250,7 @@ impl Default for CameraView {
 /// The complete CPU scene: draw order, shared meshes, material table, camera.
 ///
 /// `material_pages[0]` is the flat fallback (`None`); every later entry is a
-/// decoded page from `TEXTURES.BIG`. Material index `m` (1-based) is
+/// decoded page from `TEXTURES.BIG` and how it is drawn ([`object::Paint::of`]). Material index `m` (1-based) is
 /// `material_pages[m - 1]`.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct RenderScene {
