@@ -239,6 +239,18 @@ impl Health {
         }
     }
 
+    /// A soul reached him (the soul suck state's `0x1000016`): `juice *
+    /// 20000 >> 12` more. In material it stops at full health.
+    pub fn devour(&mut self, plane: Plane, juice: i16) {
+        if !self.enabled {
+            return;
+        }
+        self.value += scale12(i64::from(juice), HIT_HEALTH_PER_UNIT);
+        if plane == Plane::Material {
+            self.value = self.value.min(self.full(plane));
+        }
+    }
+
     /// Deep water in material without the swim ability: health is set to
     /// one bar, so the next update forces the shift (`docs/notes/water.md`).
     pub fn drown(&mut self) {

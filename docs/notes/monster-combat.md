@@ -240,7 +240,7 @@ second one.
 - The bodies that Raziel hits are the spheres of the resting model, not of the
   clip the monster plays.
 - A push has no effect on Raziel yet: he only loses health.
-- A dead human's soul does not come out, and bodies do not burn or break.
+- Bodies do not burn or break. A dead human's soul comes out (`souls.md`).
 - Projectiles (state 28), grabs (27) and fleeing (19) are not modelled.
 - The way back into an allowed unit is not modelled: it waits.
 - It does not call its allies.
