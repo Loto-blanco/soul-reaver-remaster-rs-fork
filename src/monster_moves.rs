@@ -11,6 +11,8 @@ use crate::sra::SraAnimation;
 const ATTACK_LIST: usize = 0x38;
 const ANIM_LIST: usize = 0x40;
 const VARIANT_LIST: usize = 0x30;
+/// In a variant: its sun, fire, water and impaling bytes.
+const VULNS: usize = 0x38;
 const ATTACK_STRIDE: usize = 0x20;
 const ANIM_STRIDE: usize = 0x10;
 /// Enum entries read from a variant's map; the largest one used is `0x2D`.
@@ -69,14 +71,26 @@ pub struct MonsterCombat {
     pub attacks: Vec<usize>,
 }
 
+/// What the world does to a variant, from `+0x38` (sun), `+0x39` (fire),
+/// `+0x3A` (water) and `+0x3B` (impaling): 0 nothing, 1 hurts, 2 and 3 kill
+/// (`docs/notes/vampire-deaths.md`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Vulns {
+    pub sun: u8,
+    pub fire: u8,
+    pub water: u8,
+    pub impale: u8,
+}
+
 /// One variant: the turn rates while walking (`+0x1E`) and running (`+0x20`),
-/// the animation of every action and the combat block.
+/// the animation of every action, the combat block and what kills it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VariantMoves {
     pub walk_turn: i16,
     pub run_turn: i16,
     pub enums: Vec<i8>,
     pub combat: Option<MonsterCombat>,
+    pub vulns: Vulns,
 }
 
 /// One animation record with the timing and root travel of its first clip.
@@ -161,6 +175,8 @@ pub struct MonsterMoves {
     pub clips: Vec<Option<MonsterClip>>,
     /// The spheres that can be hit, where they are in the resting model.
     pub body: Vec<([i32; 3], i32)>,
+    /// How high its bone 1 is above its root at rest: the water check's point.
+    pub pelvis: i32,
 }
 
 fn u32_at(data: &[u8], at: usize) -> Option<usize> {
@@ -215,6 +231,10 @@ impl MonsterMoves {
                     run_turn: i16_at(data, at + 0x20)?,
                     enums: data.get(map..end)?.iter().map(|&byte| byte as i8).collect(),
                     combat,
+                    vulns: match data.get(at + VULNS..at + VULNS + 4)? {
+                        &[sun, fire, water, impale] => Vulns { sun, fire, water, impale },
+                        _ => return None,
+                    },
                 })
             })
             .collect::<Option<Vec<_>>>()?;
@@ -231,7 +251,8 @@ impl MonsterMoves {
         let clips = (0..usize::from(*data.get(record + 0x2C)?))
             .map(|index| parse_clip(data.get(list + index * ANIM_STRIDE..)?.get(..ANIM_STRIDE)?, clips?))
             .collect();
-        Some(Self { attacks, variants, clips, body: object::body_spheres(bytes) })
+        let pelvis = object::parse_object(bytes).ok().and_then(|model| object::bone_rest_position(&model, 1)).map_or(0, |bone| bone[2]);
+        Some(Self { attacks, variants, clips, body: object::body_spheres(bytes), pelvis })
     }
 
     pub fn clip(&self, anim: usize) -> Option<&MonsterClip> {
@@ -250,9 +271,10 @@ impl MonsterMoves {
                 || "-".to_string(),
                 |combat| format!("reach={} crowded={} hold={} attacks={:?}", combat.reach, combat.crowded, combat.hold_ms, combat.attacks),
             );
+            let vulns = variant.vulns;
             lines.push(format!(
-                "  variant {index} walk={}/{} run={}/{} {combat}",
-                gait(2), variant.walk_turn, gait(3), variant.run_turn
+                "  variant {index} walk={}/{} run={}/{} {combat} vulns=sun{}/fire{}/water{}/impale{}",
+                gait(2), variant.walk_turn, gait(3), variant.run_turn, vulns.sun, vulns.fire, vulns.water, vulns.impale
             ));
         }
         for (index, attack) in self.attacks.iter().enumerate() {

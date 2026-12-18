@@ -104,7 +104,7 @@ the PC binary. The monster states are the KAIN2 `MonsterState` numbers.
 ## Limits
 
 - Not reproduced:
-  - deaths by water, sun, fire and spikes;
+  - deaths by sun, fire and spikes (the water kills: `vampire-deaths.md`);
   - impaling with a held weapon;
   - throwing objects.
 - Before the throw, the original aims at a nearby hazard or impaling object

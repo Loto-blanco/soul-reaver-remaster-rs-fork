@@ -98,9 +98,9 @@ of a bar.
 
 ## Limits
 
-- Vampires are only stunned, so their souls do not come out yet.
-  - Finishing them (impaling, throwing, water, sun, fire, the Soul Reaver) is
-    the next step.
+- A vampire's soul comes out only when the water kills it
+  (`vampire-deaths.md`). Sun, fire, impaling and the Soul Reaver do not
+  finish them yet.
 - The soul is born at the body's feet, not at its bone 1. It is his rest
   bone 15 it flies to, not the animated one.
 - It reaches him within 150 of that point (INFERRED). The original waits for
