@@ -35,12 +35,14 @@ block. Speeds are units per 1/30 s frame.
 | 3 | under: deceleration | 2 |
 | 4, 5 | under: kick velocity, acceleration | 48, 8 |
 | 6, 7 | under: swim velocity, its deceleration | 36, 3 |
+| 9, 10, 11 | coil: velocity, deceleration in, out | -65, 24, 5 |
+| 12, 13, 14 | dart (shot): velocity, acceleration in, out | 150, 40, 3 |
 | 15, 16, 17 | surface: velocity, acceleration in, out | 24, 8, 2 |
+| 18, 19 | surface kick and dive: velocity, acceleration | 54, 24 |
 | 20, 21 | surface: least and most tilt | 256, 512 |
 | 22 | surface: kick deceleration | 3 |
 
-The other words are the water's bobbing, the stealth speed, and the
-coil, the shot and the surface kick (the dives).
+The other words are the water's bobbing and the stealth speed.
 
 ## 3. The states
 
@@ -82,7 +84,9 @@ When he no longer falls, the swim state starts. His tilt starts at `0`.
   water (physics mode 6).
 - A jump press is a surface kick:
   - speed toward 24 at 8;
-  - clip 66 (loop, blend 5).
+  - clip 66 (loop, blend 5);
+  - while the clip's event bit 1 is set (time 500 to 600), speed goes
+    toward 54 at 24.
 - At the kick clip's loop:
   - a queued kick repeats it;
   - with the button held, the stroke follows: clip 62, blend 3;
@@ -90,6 +94,41 @@ When he no longer falls, the swim state starts. His tilt starts at `0`.
 - The stroke ends at a loop without the button: he treads and slows at 2.
 - Where the floor comes within WadeDepth, the idle state takes him: he
   stands.
+
+**The dive.**
+
+- At the surface, forward with the jump button held dives:
+  - clip 64 (once, blend 3);
+  - speed toward 54 at 24.
+- Clip 64's own events set bits 0 and 1 at time 200 and clear bit 1 at
+  1200.
+- Every frame of the dive he sinks 16.
+- With bit 0 set, he tilts `0x30` a frame while bit 1 is set or forward
+  is held.
+- His speed carries him only along the water until his tilt is past level
+  (`0x400`). After that it moves him along his body.
+- At the clip's end:
+  - with the button held, the next state kicks at once;
+  - at the surface he treads again;
+  - otherwise he swims.
+- Where the floor comes within WadeDepth, he stands.
+
+**The coil and the dart.**
+
+- Under water, the crouch button coils him once the clip is past its
+  second frame (time 200):
+  - clip 65 (loop, blend 9);
+  - speed toward -65 at 24: he draws back. At -65 it slows to 0 at 5.
+- A jump press darts:
+  - clip 67 (once, blend 3);
+  - at its alarm (time 300) speed goes toward 150 at 40;
+  - at 150 it slows to 0 at 3.
+- Letting go of crouch before a dart, or the dart's end, ends the coil:
+  - he treads at the surface, otherwise he floats;
+  - speed slows to 0 at 3.
+- Out of the water while coiled or darting, he leaps:
+  - gravity, with 21 forward and 195 up;
+  - clip 35, and the jump state.
 
 ## 4. His tilt (INFERRED)
 
@@ -119,19 +158,24 @@ He moves along that axis.
   - `a_kick_takes_him_along_his_body`;
   - `forward_tilts_him_head_down_and_right_turns_him`;
   - `rising_near_the_surface_he_treads_and_over_a_shallow_floor_he_stands`;
-  - `with_the_ability_he_swims_up_to_the_surface`.
+  - `with_the_ability_he_swims_up_to_the_surface`;
+  - `forward_with_the_button_held_dives_from_the_surface`;
+  - `a_coil_and_a_dart_shoot_him_along_his_body`;
+  - `a_dart_out_of_the_water_is_a_leap`;
+  - `the_surface_kick_pushes_at_its_event`.
 - Headless:
   - `lost:aluka13`: walking into the pool, he sinks, kicks up, treads and
     swims along the surface.
   - `e3:aluka3`: he starts under water and swims along his tilt.
+  - `lost:aluka13`: a coil draws him down, a dart shoots him up and out of
+    the water, and he falls back in.
 
 ## Limits
 
 - Not reproduced yet:
-  - the dives from the surface (clip 64 and the coil, shot and dive
-    states);
-  - the surface kick's own speed (54);
   - throwing, glyphs and soul eating in water.
+- The headless `--input-script` presses one button at a time, so the dive
+  (jump and forward together) is checked by the tests only.
 - Not shown: the underwater camera, the bubbles, the splashes and the
   bobbing.
 - Under water a face across bone 1's step stops him. The original's body

@@ -32,6 +32,21 @@ const TILT: i64 = 48;
 const MAX_TILT: i64 = 0x800;
 /// The kick's alarm: 1500 clip time units, after its 5 blend frames.
 const KICK_ALARM_TICKS: u64 = (500 + 1500) / 50;
+/// The dart's alarm: 300 clip time units, after its 3 blend frames.
+const DART_ALARM_TICKS: u64 = (300 + 300) / 50;
+/// The dive sinks him 16 a 1/30 s frame, and from clip time 200 to 1200
+/// (its event bits 0 and 1) tilts him `0x30` a frame; after 1200 only
+/// with forward held.
+const DIVE_SINK: i64 = 16;
+const DIVE_TILT: i64 = 0x30;
+const DIVE_TILT_FROM: i64 = 200;
+const DIVE_TILT_UNTIL: i64 = 1200;
+/// The surface kick's push: clip 66's event bit 1, from time 500 to 600.
+const SURF_PUSH: std::ops::Range<i64> = 500..600;
+/// A coil or a dart waits for its clip's second frame.
+const SECOND_FRAME: i64 = 200;
+/// The leap out of the water from a dart: forward 21, up 195.
+pub const LEAP: [i64; 2] = [21, 195];
 
 /// Where he is in the water.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +55,10 @@ pub enum Phase {
     Sink,
     Under,
     Surface,
+    /// Diving from the surface (clip 64).
+    Dive,
+    /// Coiled under water, and darting out of it.
+    Coil,
 }
 
 /// The swim clip playing.
@@ -52,6 +71,9 @@ pub enum Stroke {
     Tread,
     SurfKick,
     SurfStroke,
+    Dive,
+    Coil,
+    Dart,
 }
 
 impl Stroke {
@@ -64,6 +86,9 @@ impl Stroke {
             Self::Tread => &swims.tread,
             Self::SurfKick => &swims.surf_kick,
             Self::SurfStroke => &swims.surf_stroke,
+            Self::Dive => &swims.dive,
+            Self::Coil => &swims.coil,
+            Self::Dart => &swims.dart,
         }
     }
 }
@@ -75,6 +100,8 @@ pub struct Buttons {
     pub stick: [i32; 2],
     pub jump_pressed: bool,
     pub jump_held: bool,
+    pub crouch_pressed: bool,
+    pub crouch_held: bool,
 }
 
 /// What the water does with him this tick.
@@ -86,6 +113,8 @@ pub enum Out {
     Falls(i64),
     /// The floor is near the surface: he stands up.
     Stands,
+    /// A dart took him out of the water: he leaps ([`LEAP`]).
+    Leaps,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,8 +139,10 @@ pub struct Swim {
     plays: u64,
     /// Ticks since the clip started.
     ticks: u64,
-    /// A kick asked for while kicking.
+    /// A kick asked for while kicking, or held at a dive's end.
     queued: bool,
+    /// A coil asked for before the clip's second frame.
+    coil_asked: bool,
 }
 
 /// `instance->Accl = damp(Vel, damping)` (`SetDampingPhysics`).
@@ -170,12 +201,14 @@ impl Swim {
             plays: 0,
             ticks: 0,
             queued: false,
+            coil_asked: false,
         };
         swim.switch(swims, Stroke::Float);
         swim
     }
 
     /// His speed along his body, in units per 1/30 s frame.
+    #[cfg(test)]
     pub fn speed(&self) -> i64 {
         self.speed >> 12
     }
@@ -195,7 +228,8 @@ impl Swim {
         self.plays += 1;
         self.stroke = stroke;
         self.ticks = 0;
-        self.play = Play::new(stroke.gait(swims).clips[0], &stroke.gait(swims).motion, true, self.plays);
+        let gait = stroke.gait(swims);
+        self.play = Play::new(gait.clips[0], &gait.motion, gait.looping, self.plays);
     }
 
     /// `razSetSwimVelocity`.
@@ -244,7 +278,7 @@ impl Swim {
                     self.start_under(swims);
                 }
             }
-            Phase::Under | Phase::Surface => {
+            _ => {
                 if buttons.stick != [0; 2] {
                     self.steer(buttons.stick);
                 }
@@ -252,15 +286,26 @@ impl Swim {
                     self.pitch = self.pitch.clamp(tuning.surf_min_rotation, tuning.surf_max_rotation);
                 }
                 self.press(tuning, swims, buttons);
+                let moving = self.accel != 0;
                 let travel = integrate(&mut self.speed, &mut self.accel, self.target);
+                if moving && self.accel == 0 {
+                    self.reached(tuning);
+                }
                 let (sin, cos) = sin_cos(self.pitch);
                 let step = ahead(self.facing, travel * sin / 4096);
                 self.pelvis[0] += step[0];
                 self.pelvis[1] += step[1];
-                if self.phase == Phase::Under {
+                // At the surface, and diving until he is past level, his
+                // speed does not move him up or down (physics mode 6).
+                let level = self.phase == Phase::Surface || (self.phase == Phase::Dive && self.pitch <= 0x400);
+                if !level {
                     self.pelvis[2] += travel * cos / 4096;
                 }
-                self.play_on(tuning, swims, buttons);
+                if self.phase == Phase::Dive {
+                    self.pelvis[2] -= DIVE_SINK * T;
+                }
+                let depth = self.pelvis()[2] - water;
+                self.play_on(tuning, swims, buttons, -TREAD_DEPTH < depth && depth < 0);
             }
         }
         // Faces stop him.
@@ -273,15 +318,46 @@ impl Swim {
         self.water(swims, water, world)
     }
 
-    /// The jump button: a kick, or one more after this one.
+    /// The buttons: a kick (or one more after this one), the coil and the
+    /// dart, and the dive.
     fn press(&mut self, tuning: &SwimTuning, swims: &Swims, buttons: Buttons) {
-        if !buttons.jump_pressed {
-            return;
+        match self.phase {
+            Phase::Under => {
+                self.coil_asked |= buttons.crouch_pressed;
+                if self.coil_asked && self.play.time() >= SECOND_FRAME {
+                    self.coil_asked = false;
+                    self.phase = Phase::Coil;
+                    self.set_velocity(tuning.coil_velocity, tuning.coil_deceleration_in);
+                    self.switch(swims, Stroke::Coil);
+                    return;
+                }
+                if buttons.jump_pressed {
+                    self.kick(swims, Stroke::Kick, tuning.under_kick_velocity, tuning.under_kick_accel);
+                }
+            }
+            Phase::Surface => {
+                if buttons.jump_pressed {
+                    self.kick(swims, Stroke::SurfKick, tuning.surf_velocity, tuning.surf_acceleration_in);
+                }
+                // Forward with the button held dives.
+                if buttons.jump_held && buttons.stick[1] > 0 {
+                    self.phase = Phase::Dive;
+                    self.set_velocity(tuning.surf_kick_velocity, tuning.surf_kick_accel);
+                    self.switch(swims, Stroke::Dive);
+                }
+            }
+            Phase::Coil => {
+                if buttons.jump_pressed && self.stroke != Stroke::Dart {
+                    self.switch(swims, Stroke::Dart);
+                } else if !buttons.crouch_held && self.stroke != Stroke::Dart && self.play.time() >= SECOND_FRAME {
+                    self.uncoil(swims, tuning, false);
+                }
+            }
+            Phase::Sink | Phase::Dive => {}
         }
-        let (kick, speed, accel) = match self.phase {
-            Phase::Under => (Stroke::Kick, tuning.under_kick_velocity, tuning.under_kick_accel),
-            _ => (Stroke::SurfKick, tuning.surf_velocity, tuning.surf_acceleration_in),
-        };
+    }
+
+    fn kick(&mut self, swims: &Swims, kick: Stroke, speed: i64, accel: i64) {
         if self.stroke == kick {
             self.queued = true;
         } else {
@@ -290,10 +366,38 @@ impl Swim {
         }
     }
 
+    /// The speed has come to its target: the coil and the dart slow down.
+    fn reached(&mut self, tuning: &SwimTuning) {
+        if self.target == tuning.coil_velocity {
+            self.set_velocity(0, tuning.coil_deceleration_out);
+        } else if self.target == tuning.shot_velocity {
+            self.set_velocity(0, tuning.shot_acceleration_out);
+        }
+    }
+
+    /// Out of the coil: treading at the surface, otherwise floating.
+    fn uncoil(&mut self, swims: &Swims, tuning: &SwimTuning, at_surface: bool) {
+        self.phase = if at_surface { Phase::Surface } else { Phase::Under };
+        self.switch(swims, if at_surface { Stroke::Tread } else { Stroke::Float });
+        self.set_velocity(0, tuning.shot_acceleration_out);
+    }
+
     /// The clip's tick, its alarm and its loop's end.
-    fn play_on(&mut self, tuning: &SwimTuning, swims: &Swims, buttons: Buttons) {
+    fn play_on(&mut self, tuning: &SwimTuning, swims: &Swims, buttons: Buttons, at_surface: bool) {
         self.play.advance(&self.stroke.gait(swims).motion);
         self.ticks += 1;
+        if self.stroke == Stroke::Dart && self.ticks == DART_ALARM_TICKS {
+            self.set_velocity(tuning.shot_velocity, tuning.shot_acceleration_in);
+        }
+        if self.stroke == Stroke::SurfKick && SURF_PUSH.contains(&self.play.time()) {
+            self.set_velocity(tuning.surf_kick_velocity, tuning.surf_kick_accel);
+        }
+        if self.stroke == Stroke::Dive {
+            let time = self.play.time();
+            if time >= DIVE_TILT_FROM && (time < DIVE_TILT_UNTIL || buttons.stick[1] > 0) {
+                self.pitch = (self.pitch + DIVE_TILT * T / 4096).min(MAX_TILT);
+            }
+        }
         if self.stroke == Stroke::Kick && self.ticks == KICK_ALARM_TICKS {
             if buttons.jump_held {
                 self.set_velocity(tuning.under_velocity, tuning.under_kick_decel);
@@ -332,6 +436,19 @@ impl Swim {
                 self.set_velocity(0, tuning.surf_acceleration_out);
                 self.switch(swims, Stroke::Tread);
             }
+            // The dive's end: back at the surface, or swimming, kicking at
+            // once with the button held.
+            Stroke::Dive if at_surface => {
+                self.phase = Phase::Surface;
+                self.switch(swims, Stroke::Tread);
+            }
+            Stroke::Dive => {
+                self.start_under(swims);
+                if buttons.jump_held {
+                    self.kick(swims, Stroke::Kick, tuning.under_kick_velocity, tuning.under_kick_accel);
+                }
+            }
+            Stroke::Dart => self.uncoil(swims, tuning, at_surface),
             _ => {}
         }
     }
@@ -353,24 +470,35 @@ impl Swim {
                     Out::Swims
                 }
             }
+            // Out of the water from a coil or a dart, he leaps.
+            Phase::Coil if depth > 0 => Out::Leaps,
+            Phase::Coil => Out::Swims,
+            Phase::Dive if self.can_stand(water, world) => Out::Stands,
+            Phase::Dive => Out::Swims,
             Phase::Surface => {
                 self.pelvis[2] = i64::from(water - SURFACE_DEPTH) << 12;
-                // The floor, on a line from just above bone 1 to four wade
-                // depths under it.
-                let pelvis = self.pelvis();
-                let top = [pelvis[0], pelvis[1], pelvis[2] + TREAD_DEPTH];
-                let bottom = [pelvis[0], pelvis[1], pelvis[2] - 4 * WADE_DEPTH];
-                let floor = match world.line_face(top, bottom) {
-                    Some((at, _)) => f64::from(top[2]) + at * f64::from(bottom[2] - top[2]),
-                    None => f64::from(bottom[2]),
-                };
-                if floor - f64::from(water) > -f64::from(WADE_DEPTH) {
+                if self.can_stand(water, world) {
                     Out::Stands
                 } else {
                     Out::Swims
                 }
             }
         }
+    }
+}
+
+impl Swim {
+    /// The floor, on a line from just above bone 1 to four wade depths
+    /// under it, is within the wade depth of the surface.
+    fn can_stand(&self, water: i32, world: &CollisionMesh) -> bool {
+        let pelvis = self.pelvis();
+        let top = [pelvis[0], pelvis[1], pelvis[2] + TREAD_DEPTH];
+        let bottom = [pelvis[0], pelvis[1], pelvis[2] - 4 * WADE_DEPTH];
+        let floor = match world.line_face(top, bottom) {
+            Some((at, _)) => f64::from(top[2]) + at * f64::from(bottom[2] - top[2]),
+            None => f64::from(bottom[2]),
+        };
+        floor - f64::from(water) > -f64::from(WADE_DEPTH)
     }
 }
 
@@ -394,9 +522,17 @@ pub(crate) mod tests {
                 under_kick_accel: 8,
                 under_velocity: 36,
                 under_kick_decel: 3,
+                coil_velocity: -65,
+                coil_deceleration_in: 24,
+                coil_deceleration_out: 5,
+                shot_velocity: 150,
+                shot_acceleration_in: 40,
+                shot_acceleration_out: 3,
                 surf_velocity: 24,
                 surf_acceleration_in: 8,
                 surf_acceleration_out: 2,
+                surf_kick_velocity: 54,
+                surf_kick_accel: 24,
                 surf_min_rotation: 256,
                 surf_max_rotation: 512,
                 surf_kick_decel: 3,
@@ -408,6 +544,9 @@ pub(crate) mod tests {
             tread: gait(61),
             surf_kick: gait(66),
             surf_stroke: gait(62),
+            dive: Gait { looping: false, ..gait(64) },
+            coil: gait(65),
+            dart: Gait { looping: false, ..gait(67) },
         }
     }
 
@@ -482,5 +621,100 @@ pub(crate) mod tests {
         assert_eq!(swim.pitch, SURFACE_TILT);
         let floor = CollisionMesh::from_room_triangles(&[[-5000, -5000, -300], [5000, -5000, -300], [0, 5000, -300]], &[[0, 1, 2]]);
         assert_eq!(swim.tick(&swims, Buttons::default(), 0, &floor), Out::Stands);
+    }
+
+    /// Floating deep under the surface of water at `0`, after one tick.
+    fn floating(depth: i32) -> (Swims, Swim) {
+        let swims = swims();
+        let mut swim = Swim::sink(&swims, [0, 0, -depth], 1024, 0, 0);
+        swim.tick(&swims, Buttons::default(), 0, &open_water());
+        (swims, swim)
+    }
+
+    #[test]
+    fn forward_with_the_button_held_dives_from_the_surface() {
+        let (swims, mut swim) = floating(150);
+        let kick = Buttons { jump_pressed: true, jump_held: true, ..Buttons::default() };
+        while swim.phase != Phase::Surface {
+            swim.tick(&swims, kick, 0, &open_water());
+        }
+        let dive = Buttons { stick: [0, 1], jump_held: true, ..Buttons::default() };
+        swim.tick(&swims, dive, 0, &open_water());
+        assert_eq!((swim.phase, swim.stroke), (Phase::Dive, Stroke::Dive));
+        let mut ticks = 0;
+        while swim.phase == Phase::Dive {
+            swim.tick(&swims, dive, 0, &open_water());
+            ticks += 1;
+            if ticks == 21 {
+                // From clip time 200 the dive tilts him 24 a tick, and the
+                // stick 24 more.
+                assert_eq!(swim.pitch, 256 + 24 + 21 * 24 + 18 * 24);
+            }
+        }
+        assert_eq!(swim.pitch, MAX_TILT);
+        assert!(swim.pelvis()[2] < -SURFACE_DEPTH - 8 * ticks, "he sinks, and past level swims down");
+        assert_eq!((swim.phase, swim.stroke), (Phase::Under, Stroke::Kick), "held, he kicks at once");
+    }
+
+    #[test]
+    fn a_coil_and_a_dart_shoot_him_along_his_body() {
+        let (swims, mut swim) = floating(3000);
+        let coil = Buttons { crouch_pressed: true, crouch_held: true, ..Buttons::default() };
+        swim.tick(&swims, coil, 0, &open_water());
+        let held = Buttons { crouch_held: true, ..Buttons::default() };
+        while swim.phase != Phase::Coil {
+            swim.tick(&swims, held, 0, &open_water());
+        }
+        for _ in 0..30 {
+            swim.tick(&swims, held, 0, &open_water());
+        }
+        assert!(swim.pelvis()[2] < -3000, "the coil draws him back, down his body");
+        let dart = Buttons { jump_pressed: true, crouch_held: true, ..Buttons::default() };
+        swim.tick(&swims, dart, 0, &open_water());
+        assert_eq!(swim.stroke, Stroke::Dart);
+        let mut fastest = 0;
+        for _ in 0..DART_ALARM_TICKS + 10 {
+            swim.tick(&swims, held, 0, &open_water());
+            fastest = fastest.max(swim.speed());
+        }
+        assert_eq!(fastest, 150);
+    }
+
+    #[test]
+    fn a_dart_out_of_the_water_is_a_leap() {
+        let (swims, mut swim) = floating(400);
+        let coil = Buttons { crouch_pressed: true, crouch_held: true, ..Buttons::default() };
+        swim.tick(&swims, coil, 0, &open_water());
+        let held = Buttons { crouch_held: true, ..Buttons::default() };
+        while swim.phase != Phase::Coil {
+            swim.tick(&swims, held, 0, &open_water());
+        }
+        let dart = Buttons { jump_pressed: true, crouch_held: true, ..Buttons::default() };
+        let mut out = swim.tick(&swims, dart, 0, &open_water());
+        for _ in 0..60 {
+            if out != Out::Swims {
+                break;
+            }
+            out = swim.tick(&swims, held, 0, &open_water());
+        }
+        assert_eq!(out, Out::Leaps);
+    }
+
+    #[test]
+    fn the_surface_kick_pushes_at_its_event() {
+        let (swims, mut swim) = floating(150);
+        let kick = Buttons { jump_pressed: true, jump_held: true, ..Buttons::default() };
+        while swim.phase != Phase::Surface {
+            swim.tick(&swims, kick, 0, &open_water());
+        }
+        swim.tick(&swims, kick, 0, &open_water());
+        assert_eq!(swim.stroke, Stroke::SurfKick);
+        let held = Buttons { jump_held: true, ..Buttons::default() };
+        let mut fastest = 0;
+        for _ in 0..20 {
+            swim.tick(&swims, held, 0, &open_water());
+            fastest = fastest.max(swim.speed());
+        }
+        assert_eq!(fastest, 54);
     }
 }

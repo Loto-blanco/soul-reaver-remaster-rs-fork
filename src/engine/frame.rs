@@ -2620,6 +2620,8 @@ impl FrameState {
             stick: self.current_input.move_axis(),
             jump_pressed: self.current_input.is_pressed(InputButton::Jump),
             jump_held: self.current_input.is_held(InputButton::Jump),
+            crouch_pressed: self.current_input.is_pressed(InputButton::Crouch),
+            crouch_held: self.current_input.is_held(InputButton::Crouch),
         };
         let out = swim.tick(swims, buttons, water, &self.world.collision);
         self.set_player_at(player, swim.root(moves.pelvis));
@@ -2635,6 +2637,14 @@ impl FrameState {
                 self.player_jump = Some(PlayerJump::Air { speed: 0, angle: swim.facing, control: 0 });
                 self.player_vertical_velocity = rise;
                 self.player_air_clip = Some(PlayerClip::once(35, 0));
+            }
+            Out::Leaps => {
+                // Gravity, 21 forward and 195 up, and the fall clip 35.
+                let [forward, up] = crate::engine::swim::LEAP;
+                self.player_jump = Some(PlayerJump::Air { speed: forward, angle: swim.facing, control: 0 });
+                self.player_vertical_velocity = up;
+                self.player_air_clip = Some(PlayerClip::once(35, 0));
+                self.player_yaw = Some(pose::rotation_from_binary_angles(0.0, 0.0, yaw));
             }
             // The idle state: he stands on the floor.
             Out::Stands => self.player_yaw = Some(pose::rotation_from_binary_angles(0.0, 0.0, yaw)),
