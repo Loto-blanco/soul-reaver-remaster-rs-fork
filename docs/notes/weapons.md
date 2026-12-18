@@ -25,7 +25,7 @@ leads to the physical-object record:
 | `+0x15` | i8 | throw sphere |
 | `+0x16` | i8 | left-hand sphere |
 | `+0x17` | i8 | right-hand sphere |
-| `+0x18` | ptr | light (a torch has one) |
+| `+0x18` | ptr | light (a torch has one, `torch-light.md`) |
 | `+0x1C` | ptr | splinter data |
 
 An interactive object (family `3`) keeps a weapon record pointer at `+0x28`:
@@ -315,9 +315,6 @@ Picking up was checked in `skinnr4` with the script
   the weapon (INFERRED).
 - He does not look at the target while he aims, and the first-person throw is
   missing.
-- A torch that goes out does so at once, without the 30 frames of fading.
-- A torch burns with its flame (`particles.md`), but the light it throws is not
-  drawn, and the flame goes out at once, not in 30 frames.
 - `walbose`, the egg of the boss of `cathy55`, also burns and lights in
   `walfire`. The boss that makes them is not reproduced.
 - Command `0x15` is not read.

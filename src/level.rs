@@ -645,6 +645,8 @@ impl TerrainGroup {
     pub const HIDDEN: u16 = 1;
     /// Nothing collides with it.
     pub const OPEN: u16 = 2;
+    /// The light of a torch does not reach it.
+    pub const UNLIT: u16 = 0x40;
 }
 
 impl RoomTriangles {

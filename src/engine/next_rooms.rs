@@ -34,7 +34,7 @@ pub enum Sight {
 pub struct Look {
     pub mesh: SourceMesh,
     pub lights: Option<Lights>,
-    shown: RoomShown,
+    pub(super) shown: RoomShown,
     pub actors: ActorAnimations,
 }
 

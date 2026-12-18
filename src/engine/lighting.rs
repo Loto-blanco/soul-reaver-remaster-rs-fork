@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use crate::engine::torchlight::under;
 use crate::engine::live::LiveId;
 
 /// One in the fixed point of the lights.
@@ -187,19 +188,21 @@ pub struct Floors {
 impl Floors {
     /// One frame of the back colour of `id`: toward the floor's grey, or toward
     /// a dim grey without a floor (or when a script says the floor does not count).
-    pub fn follow(&mut self, id: LiveId, floor: Option<([[u8; 3]; 3], [f32; 3])>) -> [u8; 3] {
+    /// `shed` is what a torch adds to either.
+    pub fn follow(&mut self, id: LiveId, floor: Option<([[u8; 3]; 3], [f32; 3])>, shed: [i32; 3]) -> [u8; 3] {
         let (target, rate) = match floor {
             Some((colours, weights)) => (floor_grey(colours, weights), FLOOR_RATE),
             None => (NO_FLOOR, NO_FLOOR_RATE),
         };
         let shown = self.shown.entry(id).or_default();
-        *shown = shown.map(|old| ((i32::from(target) * rate + i32::from(old) * (ONE - rate)) / ONE) as u8);
+        let target = under([target; 3], shed);
+        *shown = [0, 1, 2].map(|c| ((i32::from(target[c]) * rate + i32::from(shown[c]) * (ONE - rate)) / ONE) as u8);
         *shown
     }
 
     /// The back colour of one that stood there long enough.
-    pub fn settled(floor: Option<([[u8; 3]; 3], [f32; 3])>) -> [u8; 3] {
-        [floor.map_or(NO_FLOOR, |(colours, weights)| floor_grey(colours, weights)); 3]
+    pub fn settled(floor: Option<([[u8; 3]; 3], [f32; 3])>, shed: [i32; 3]) -> [u8; 3] {
+        under([floor.map_or(NO_FLOOR, |(colours, weights)| floor_grey(colours, weights)); 3], shed)
     }
 
     pub fn clear(&mut self) {
@@ -269,9 +272,11 @@ mod tests {
         // White of 200 is a grey of 199 (the weights add up to 4095), which counts
         // as 0x44 and half of the rest.
         assert_eq!(floor_grey([[200; 3]; 3], [1.0, 0.0, 0.0]), 0x44 + (199 - 0x44) / 2);
-        assert_eq!(floors.follow(id, floor), [33; 3]);
-        assert_eq!(floors.follow(id, floor), [58; 3]);
-        assert_eq!(floors.follow(id, None)[0], 57, "a sixteenth toward the dim grey");
+        assert_eq!(floors.follow(id, floor, [0; 3]), [33; 3]);
+        assert_eq!(floors.follow(id, floor, [0; 3]), [58; 3]);
+        assert_eq!(floors.follow(id, None, [0; 3])[0], 57, "a sixteenth toward the dim grey");
+        assert_eq!(floors.follow(id, None, [160, 0, 0]), [66, 56, 56], "a torch colours it");
+        assert_eq!(Floors::settled(None, [16, 0, -8]), [64, 48, 40]);
     }
 
     #[test]
