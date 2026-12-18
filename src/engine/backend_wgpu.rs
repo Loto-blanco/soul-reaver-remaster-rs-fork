@@ -19,8 +19,9 @@ use winit::window::Window;
 use crate::engine::next_rooms::{ScreenPart, WHOLE_SCREEN};
 use crate::engine::render_backend::{RenderBackend, RenderError};
 use crate::engine::scene::RenderScene;
+use crate::object::{HOLES, Paint, TEXTURE_PAGE_MASK};
 use crate::object_texture::{self, PageBank};
-use crate::render;
+use crate::render::{self, Faces};
 use crate::textures_object::MaterialTextures;
 
 /// Bytes of the shared textured uniform: `mvp` (64), then `fog_color` and
@@ -36,8 +37,8 @@ pub(crate) struct MergedMesh {
     /// `(material, first_index, index_count)` in ascending material order, once
     /// for every part of the screen that items are limited to.
     pub(crate) ranges: Vec<(Option<ScreenPart>, u16, u32, u32)>,
-    /// The same for the particles, by page and by whether they darken.
-    pub(crate) sprites: Vec<(Option<ScreenPart>, u16, bool, u32, u32)>,
+    /// The same for the particles, by page.
+    pub(crate) sprites: Vec<(Option<ScreenPart>, u16, u32, u32)>,
 }
 
 /// Merge every visible scene item into one CPU mesh.
@@ -122,12 +123,12 @@ pub(crate) fn merge_scene(scene: &RenderScene) -> MergedMesh {
     }
 }
 
-/// Add the particles as squares that face the camera, those that darken last.
+/// Add the particles as squares that face the camera.
 fn merge_sprites(
     scene: &RenderScene,
     vertices: &mut Vec<render::TVertex>,
     indices: &mut Vec<u32>,
-) -> Vec<(Option<ScreenPart>, u16, bool, u32, u32)> {
+) -> Vec<(Option<ScreenPart>, u16, u32, u32)> {
     // The rows of the matrix point right and up across the picture.
     let [right, up] = [0, 1].map(|row| {
         let side = [0, 1, 2].map(|column: usize| scene.camera.mvp[column][row]);
@@ -135,8 +136,8 @@ fn merge_sprites(
         side.map(|way| way / length * scene.transform.scale)
     });
     let mut order: Vec<_> = scene.sprites.iter().collect();
-    order.sort_by_key(|sprite| (sprite.dark, sprite.part, sprite.page));
-    let mut ranges: Vec<(Option<ScreenPart>, u16, bool, u32, u32)> = Vec::new();
+    order.sort_by_key(|sprite| (sprite.part, sprite.page));
+    let mut ranges: Vec<(Option<ScreenPart>, u16, u32, u32)> = Vec::new();
     for sprite in order {
         let base = vertices.len() as u32;
         let middle = scene.transform.apply(sprite.at);
@@ -154,20 +155,19 @@ fn merge_sprites(
         let start = indices.len() as u32;
         indices.extend([0, 1, 2, 2, 1, 3].map(|corner| base + corner));
         match ranges.last_mut() {
-            Some((part, page, dark, _, count)) if (*part, *page, *dark) == (sprite.part, sprite.page, sprite.dark) => *count += 6,
-            _ => ranges.push((sprite.part, sprite.page, sprite.dark, start, 6)),
+            Some((part, page, _, count)) if (*part, *page) == (sprite.part, sprite.page) => *count += 6,
+            _ => ranges.push((sprite.part, sprite.page, start, 6)),
         }
     }
     ranges
 }
 
 /// The particles: the texture times the colour, less in the fog, added to the
-/// picture or taken from it. They are hidden by what is nearer and hide nothing.
+/// picture. They are hidden by what is nearer and hide nothing.
 fn sprite_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     layouts: [&wgpu::BindGroupLayout; 2],
-    dark: bool,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("engine particles"),
@@ -181,7 +181,7 @@ fn sprite_pipeline(
     let colour = wgpu::BlendComponent {
         src_factor: wgpu::BlendFactor::One,
         dst_factor: wgpu::BlendFactor::One,
-        operation: if dark { wgpu::BlendOperation::ReverseSubtract } else { wgpu::BlendOperation::Add },
+        operation: wgpu::BlendOperation::Add,
     };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("engine particles"),
@@ -247,6 +247,29 @@ fn fs(in: Out) -> @location(0) vec4<f32> {
     return vec4<f32>(textureSample(tex, samp, in.uv).rgb * in.color.rgb * (255.0 / 128.0) * fog, 0.0);
 }
 "#;
+
+/// How a material goes into the picture, and whether it has holes.
+fn painted(scene: &RenderScene, material: u16) -> (Paint, bool) {
+    let entry = scene.material_pages.get(usize::from(material) - 1).copied().flatten().unwrap_or(0);
+    (Paint::of(entry), entry & HOLES != 0)
+}
+
+/// The faces that mix with what is behind them, in the order to draw them.
+fn mixed_ranges<'a>(scene: &RenderScene, merged: &'a MergedMesh) -> Vec<(Paint, &'a (Option<ScreenPart>, u16, u32, u32))> {
+    let mut mixed: Vec<_> = merged.ranges.iter().map(|range| (painted(scene, range.1).0, range)).filter(|(paint, _)| *paint != Paint::Solid).collect();
+    mixed.sort_by_key(|(paint, _)| *paint);
+    mixed
+}
+
+/// How much of it is drawn and how much it hides, for a [`Paint`] that mixes.
+fn mixing(paint: Paint) -> (f64, f64) {
+    match paint {
+        Paint::Solid => (1.0, 1.0),
+        Paint::Half => (0.5, 0.5),
+        Paint::Added => (1.0, 0.0),
+        Paint::HalfAdded => (0.5, 0.0),
+    }
+}
 
 /// The pixels of a screen part: `x, y, width, height`, rounded outwards.
 fn scissor(part: ScreenPart, width: u32, height: u32) -> [u32; 4] {
@@ -403,10 +426,13 @@ pub struct WgpuBackend {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     pipeline: wgpu::RenderPipeline,
+    /// The faces with holes.
+    holes_pipeline: wgpu::RenderPipeline,
+    /// The faces that mix, by [`Paint`] after the solid one.
+    mixed_pipelines: [wgpu::RenderPipeline; 3],
     /// Takes `black` from the whole picture, for fades.
     black_pipeline: wgpu::RenderPipeline,
-    /// The particles that add light and those that darken.
-    sprite_pipelines: [wgpu::RenderPipeline; 2],
+    sprite_pipeline: wgpu::RenderPipeline,
     black: f32,
     uniform_buffer: wgpu::Buffer,
     uniform_bind_group: wgpu::BindGroup,
@@ -469,8 +495,15 @@ impl WgpuBackend {
             "engine play",
         );
         let black_pipeline = black_pipeline(&device, shown_format(&config));
-        let sprite_pipelines =
-            [false, true].map(|dark| sprite_pipeline(&device, shown_format(&config), [&uniform_layout, &texture_layout], dark));
+        let layouts = [&uniform_layout, &texture_layout];
+        let holes_pipeline = render::build_face_pipeline(&device, config.format, layouts, Faces::Holes, "engine holes");
+        let shown = shown_format(&config);
+        let mixed_pipelines = [Paint::Half, Paint::Added, Paint::HalfAdded].map(|paint| {
+            let (light, cover) = mixing(paint);
+            let srgb = config.format.is_srgb() && !shown.is_srgb();
+            render::build_face_pipeline(&device, shown, layouts, Faces::Mixed { light, cover, srgb }, "engine mixed faces")
+        });
+        let sprite_pipeline = sprite_pipeline(&device, shown, layouts);
         let depth_view =
             render::make_depth_view(&device, config.width, config.height, "engine depth");
         let flat = material_bind_group(
@@ -500,8 +533,10 @@ impl WgpuBackend {
             queue,
             config,
             pipeline,
+            holes_pipeline,
+            mixed_pipelines,
             black_pipeline,
-            sprite_pipelines,
+            sprite_pipeline,
             black: 0.0,
             uniform_buffer,
             uniform_bind_group,
@@ -556,7 +591,9 @@ impl WgpuBackend {
         self.draw_scene(scene, Some((area, overlay)))
     }
 
-    fn ensure_texture(&mut self, page: u16) -> Result<(), RenderError> {
+    /// Ready the page of an entry of the scene's list.
+    fn ensure_texture(&mut self, entry: u16) -> Result<(), RenderError> {
+        let page = entry & TEXTURE_PAGE_MASK;
         if self.textures.contains_key(&page) {
             return Ok(());
         }
@@ -643,6 +680,14 @@ impl RenderBackend for WgpuBackend {
 }
 
 impl WgpuBackend {
+    /// The texture of a material, which was made ready before the pass.
+    fn material(&self, scene: &RenderScene, material: u16) -> &wgpu::BindGroup {
+        match scene.material_pages.get(usize::from(material) - 1).copied().flatten() {
+            None => &self.flat,
+            Some(entry) => &self.textures[&(entry & TEXTURE_PAGE_MASK)],
+        }
+    }
+
     fn draw_scene(
         &mut self,
         scene: &RenderScene,
@@ -739,7 +784,6 @@ impl WgpuBackend {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            pass.set_pipeline(&self.pipeline);
             if let Some(([x, y, width, height], _)) = &overlay {
                 pass.set_viewport(*x, *y, *width, *height, 0.0, 1.0);
             }
@@ -747,31 +791,25 @@ impl WgpuBackend {
             pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
             pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             for (part, material, start, count) in &merged.ranges {
+                let (paint, holes) = painted(scene, *material);
+                if paint != Paint::Solid {
+                    continue;
+                }
+                pass.set_pipeline(if holes { &self.holes_pipeline } else { &self.pipeline });
                 let [x, y, width, height] =
                     scissor(part.unwrap_or(WHOLE_SCREEN), self.config.width, self.config.height);
                 pass.set_scissor_rect(x, y, width, height);
-                let bind_group = match scene
-                    .material_pages
-                    .get(usize::from(*material) - 1)
-                    .copied()
-                    .flatten()
-                {
-                    None => &self.flat,
-                    Some(page) => self
-                        .textures
-                        .get(&page)
-                        .expect("the page was ensured before the pass"),
-                };
-                pass.set_bind_group(1, bind_group, &[]);
+                pass.set_bind_group(1, self.material(scene, *material), &[]);
                 pass.draw_indexed(*start..*start + *count, 0, 0..1);
             }
         }
-        if !merged.sprites.is_empty() {
-            // Light adds up in the values that are shown, as the original has it.
+        let mixed = mixed_ranges(scene, &merged);
+        if !mixed.is_empty() || !merged.sprites.is_empty() {
+            // Colours mix in the values that are shown, as the original has it.
             let format = shown_format(&self.config);
             let view = frame.texture.create_view(&wgpu::TextureViewDescriptor { format: Some(format), ..Default::default() });
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("engine particles"),
+                label: Some("engine mixed"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,
                     depth_slice: None,
@@ -793,11 +831,19 @@ impl WgpuBackend {
             pass.set_bind_group(0, &self.uniform_bind_group, &[]);
             pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
             pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-            for (part, page, dark, start, count) in &merged.sprites {
+            for (paint, (part, material, start, count)) in mixed {
                 let [x, y, width, height] =
                     scissor(part.unwrap_or(WHOLE_SCREEN), self.config.width, self.config.height);
                 pass.set_scissor_rect(x, y, width, height);
-                pass.set_pipeline(&self.sprite_pipelines[usize::from(*dark)]);
+                pass.set_pipeline(&self.mixed_pipelines[paint as usize - 1]);
+                pass.set_bind_group(1, self.material(scene, *material), &[]);
+                pass.draw_indexed(*start..*start + *count, 0, 0..1);
+            }
+            for (part, page, start, count) in &merged.sprites {
+                let [x, y, width, height] =
+                    scissor(part.unwrap_or(WHOLE_SCREEN), self.config.width, self.config.height);
+                pass.set_scissor_rect(x, y, width, height);
+                pass.set_pipeline(&self.sprite_pipeline);
                 pass.set_bind_group(1, &self.textures[page], &[]);
                 pass.draw_indexed(*start..*start + *count, 0, 0..1);
             }
@@ -835,6 +881,7 @@ impl WgpuBackend {
 #[cfg(test)]
 mod tests {
     use super::merge_scene;
+    use crate::object::Paint;
     use crate::engine::scene::{
         CameraView, DrawItem, MeshData, MeshHandle, RenderScene, SceneTransform, Sprite,
     };
@@ -904,12 +951,27 @@ mod tests {
     }
 
     #[test]
-    fn particles_face_the_camera_after_the_meshes_and_darkening_ones_come_last() {
+    fn faces_that_mix_come_after_the_solid_ones_and_light_comes_last() {
         let mut scene = scene();
-        let light = Sprite { at: [5.0, 0.0, 0.0], half: 2.0, page: 9, uv: [0, 0, 255, 51], colour: [240, 64, 0], dark: false, part: None };
-        scene.sprites = vec![Sprite { dark: true, ..light }, light, light];
+        // Half light of page 7, light of page 8 with holes, and half of page 9.
+        scene.material_pages = vec![None, Some(7 | 0xC000), Some(8 | 0x6000), Some(9 | 0x8000)];
+        scene.meshes.extend([mesh(3), mesh(4)]);
+        for at in [2, 3] {
+            scene.items.push(DrawItem { mesh: MeshHandle(at), world: [0; 3], visible: true, class: 0xFF, part: None });
+        }
         let merged = merge_scene(&scene);
-        assert_eq!(merged.sprites, vec![(None, 9, false, 6, 12), (None, 9, true, 18, 6)]);
+        let order: Vec<_> = super::mixed_ranges(&scene, &merged).iter().map(|(paint, range)| (*paint, range.1)).collect();
+        assert_eq!(order, [(Paint::Half, 4), (Paint::Added, 3), (Paint::HalfAdded, 2)]);
+        assert_eq!((super::painted(&scene, 1), super::painted(&scene, 3)), ((Paint::Solid, false), (Paint::Added, true)));
+    }
+
+    #[test]
+    fn particles_face_the_camera_after_the_meshes() {
+        let mut scene = scene();
+        let light = Sprite { at: [5.0, 0.0, 0.0], half: 2.0, page: 9, uv: [0, 0, 255, 51], colour: [240, 64, 0], part: None };
+        scene.sprites = vec![Sprite { page: 11, ..light }, light, light];
+        let merged = merge_scene(&scene);
+        assert_eq!(merged.sprites, vec![(None, 9, 6, 12), (None, 11, 18, 6)]);
         assert_eq!((merged.vertices[6].pos, merged.vertices[6].uv), ([3.0, 2.0, 0.0], [0.5 / 256.0; 2]), "top left");
         assert_eq!((merged.vertices[9].pos, merged.vertices[9].uv), ([7.0, -2.0, 0.0], [255.5 / 256.0, 51.5 / 256.0]), "bottom right");
     }

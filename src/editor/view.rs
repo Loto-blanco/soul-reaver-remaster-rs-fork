@@ -519,7 +519,7 @@ mod tests {
         let square = |x: f32| [[x, 0.0, 0.0], [x + 64.0, 0.0, 0.0], [x + 64.0, 64.0, 0.0], [x, 0.0, 0.0], [x + 64.0, 64.0, 0.0], [x, 64.0, 0.0]];
         view.room.positions = [square(0.0), square(64.0)].concat();
         view.room.indices = (0..12).collect();
-        let texture = Some(FaceTexture { page: 5, uvs: [[0, 0], [62, 0], [62, 62]] });
+        let texture = Some(FaceTexture { page: 5, word: 5, uvs: [[0, 0], [62, 0], [62, 62]] });
         // A trigger face, number 2, is not drawn.
         view.faces = [0, 1, 3, 4].map(|number| (number, texture)).to_vec();
         let click = |view: &View, x: f32, y: f32| {
@@ -530,7 +530,7 @@ mod tests {
         assert_eq!(click(&view, 74.0, 50.0), Some(vec![3, 4]));
         assert_eq!(view.outline(&[4, 3].into()).len(), 2);
         assert_eq!((view.texture_of(3).map(|tile| tile.to_string()), view.texture_of(2)), (Some(tile()), None));
-        view.faces[1].1 = Some(FaceTexture { page: 6, uvs: [[0, 0], [62, 0], [62, 62]] });
+        view.faces[1].1 = Some(FaceTexture { page: 6, word: 6, uvs: [[0, 0], [62, 0], [62, 62]] });
         assert_eq!(click(&view, 50.0, 10.0), Some(vec![0]), "the other half shows something else");
         assert_eq!(view.spread(&[0].into(), 1, false), [0, 1, 4].into());
         assert_eq!(view.spread(&[0].into(), usize::MAX, true), [0, 1, 3, 4].into(), "the whole floor");

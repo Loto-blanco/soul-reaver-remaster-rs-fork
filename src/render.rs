@@ -1648,8 +1648,13 @@ fn vs(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) colo
     return out;
 }
 
-@fragment
-fn fs(in: VOut) -> @location(0) vec4<f32> {
+// How much of a face that mixes is drawn, how much of what is behind it hides,
+// and whether the surface turns the values into sRGB when others are drawn.
+override light: f32 = 1.0;
+override cover: f32 = 1.0;
+override srgb: f32 = 0.0;
+
+fn shade(in: VOut) -> vec4<f32> {
     let geo_n = normalize(cross(dpdx(in.world), dpdy(in.world)));
 
     let dp1 = dpdx(in.world);
@@ -1684,7 +1689,38 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     if (u.fog_params.z > 0.5 && u.fog_params.y > u.fog_params.x) {
         fog = clamp((u.fog_params.y - in.view_depth) / (u.fog_params.y - u.fog_params.x), 0.0, 1.0);
     }
-    return vec4<f32>(mix(u.fog_color.rgb, lit, fog), 1.0);
+    return vec4<f32>(lit, fog);
+}
+
+fn solid(in: VOut) -> vec4<f32> {
+    let face = shade(in);
+    return vec4<f32>(mix(u.fog_color.rgb, face.rgb, face.a), 1.0);
+}
+
+@fragment
+fn fs(in: VOut) -> @location(0) vec4<f32> {
+    return solid(in);
+}
+
+@fragment
+fn fs_holes(in: VOut) -> @location(0) vec4<f32> {
+    let face = solid(in);
+    if (textureSample(tex_d, samp, in.uv).a < 0.5) { discard; }
+    return face;
+}
+
+// In the values that are shown. The fog takes the light of a face that only adds.
+@fragment
+fn fs_mixed(in: VOut) -> @location(0) vec4<f32> {
+    let face = shade(in);
+    if (textureSample(tex_d, samp, in.uv).a < 0.5) { discard; }
+    var shown = face.rgb * face.a;
+    if (cover > 0.0) { shown = mix(u.fog_color.rgb, face.rgb, face.a); }
+    if (srgb > 0.5) {
+        shown = clamp(shown, vec3<f32>(0.0), vec3<f32>(1.0));
+        shown = select(1.055 * pow(shown, vec3<f32>(1.0 / 2.4)) - 0.055, shown * 12.92, shown <= vec3<f32>(0.0031308));
+    }
+    return vec4<f32>(shown * light, cover);
 }
 "#;
 
@@ -1866,13 +1902,43 @@ pub(crate) fn build_textured_pipeline(
     texture_layout: &wgpu::BindGroupLayout,
     label: &str,
 ) -> wgpu::RenderPipeline {
+    build_face_pipeline(device, format, [uniform_layout, texture_layout], Faces::Solid, label)
+}
+
+/// The faces a pipeline of the textured shader draws.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Faces {
+    Solid,
+    /// Solid but for the texels without alpha.
+    Holes,
+    /// Over what is behind: `light` of the face, less `cover` of what it hides.
+    /// `srgb` when the solid ones go to a surface that encodes them.
+    Mixed { light: f64, cover: f64, srgb: bool },
+}
+
+pub(crate) fn build_face_pipeline(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    layouts: [&wgpu::BindGroupLayout; 2],
+    faces: Faces,
+    label: &str,
+) -> wgpu::RenderPipeline {
+    let (entry, constants, blend) = match faces {
+        Faces::Solid => ("fs", Vec::new(), wgpu::BlendState::REPLACE),
+        Faces::Holes => ("fs_holes", Vec::new(), wgpu::BlendState::REPLACE),
+        Faces::Mixed { light, cover, srgb } => (
+            "fs_mixed",
+            vec![("light", light), ("cover", cover), ("srgb", f64::from(u8::from(srgb)))],
+            wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+        ),
+    };
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
         source: wgpu::ShaderSource::Wgsl(MESH_TEXTURED_SHADER_SRC.into()),
     });
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some(label),
-        bind_group_layouts: &[Some(uniform_layout), Some(texture_layout)],
+        bind_group_layouts: &layouts.map(Some),
         immediate_size: 0,
     });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1910,7 +1976,7 @@ pub(crate) fn build_textured_pipeline(
         },
         depth_stencil: Some(wgpu::DepthStencilState {
             format: wgpu::TextureFormat::Depth24Plus,
-            depth_write_enabled: Some(true),
+            depth_write_enabled: Some(!matches!(faces, Faces::Mixed { .. })),
             depth_compare: Some(wgpu::CompareFunction::Less),
             stencil: wgpu::StencilState::default(),
             bias: wgpu::DepthBiasState::default(),
@@ -1918,11 +1984,11 @@ pub(crate) fn build_textured_pipeline(
         multisample: wgpu::MultisampleState::default(),
         fragment: Some(wgpu::FragmentState {
             module: &shader,
-            entry_point: Some("fs"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            entry_point: Some(entry),
+            compilation_options: wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() },
             targets: &[Some(wgpu::ColorTargetState {
                 format,
-                blend: Some(wgpu::BlendState::REPLACE),
+                blend: Some(blend),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
         }),

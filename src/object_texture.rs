@@ -102,7 +102,7 @@ pub fn scene(
 ) -> Result<(Vec<Material>, Vec<MaterialTextures>), TexturesError> {
     let mut textures = vec![flat_textures()];
     let mut materials = vec![Material { name: "flat".to_string(), flags: 1 }];
-    for &page in pages {
+    for page in pages.iter().map(|entry| entry & crate::object::TEXTURE_PAGE_MASK) {
         textures.push(MaterialTextures {
             diffuse: bank.decode_page(page)?,
             normal: flat(FLAT_NORMAL),

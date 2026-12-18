@@ -15,7 +15,7 @@ game and its numbers are the same. Where something differs, the note says how.
 
 | Part | State | Detail |
 |---|---|---|
-| Levels, textures, models, objects | **done** | all 373 levels of the archive, the cut ones and the 1998 demo |
+| Levels, textures, models, objects | **done** | all 373 levels of the archive, the cut ones and the 1998 demo; glass, water, light and textures with holes are see-through as in the original ([notes](docs/notes/transparent-faces.md)) |
 | Going from level to level | **done** | the levels around Raziel are loaded, alive and visible. Doorways join 369 of the 373 from `under1` ([notes](docs/notes/unit-doorways.md)) |
 | Raziel: walk, jump, high jump, crouch, glide, fall, hang from ledges | **like the original** | [notes](docs/notes/player-physics.md); a jump or fall by a ledge hangs from it, and he pulls himself up or lets go ([notes](docs/notes/ledges.md)) |
 | Camera behind Raziel, steering | **like the original** | `W` goes away from the camera, the mouse (button held) turns it; how it keeps off walls is ours ([notes](docs/notes/follow-camera.md)) |
@@ -488,6 +488,7 @@ realm and the deformation, with a table of which clip every character plays.
 - `tools/py/character_animations.py`: which animation every character plays for every action. Run it inside `tools/py` without `-I`.
 - `tools/py/weapon_census.py`: every weapon and wall-mounted weapon record. Run it inside `tools/py` without `-I`.
 - `tools/py/corpse_census.py`: every monster placed dead, how it died, its soul and what lies near it. Run it inside `tools/py` without `-I`.
+- `tools/py/paint_census.py`: how many faces are solid, have holes, cover half or add light, and the texels that prove it. Run it inside `tools/py` without `-I`.
 - `tools/py/effect_census.py`: the particle effects of every object and, with an object's name, its emitters decoded. Run it inside `tools/py` without `-I`.
 - `tools/py/torch_census.py`: every weapon that burns, the fires that light it and their levels. Run it inside `tools/py` without `-I`.
 - `tools/py/unit_reach.py`, `tools/py/roam_levels.py`: which levels can be reached, and a random walk through all of them. Run them inside `tools/py` without `-I`.

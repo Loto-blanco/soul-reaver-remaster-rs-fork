@@ -23,9 +23,60 @@ pub type Vertex = ([i16; 3], u16);
 /// `([v1, v2, v3], normal, flags, material offset or colour)`.
 pub type Polygon = ([u16; 3], u8, u8, u32);
 
-/// Low 11 bits of the texture word are the bank page; the upper five are
-/// UNKNOWN flags and must never leak into the page index.
+/// Low 11 bits of the texture word are the bank page. Of the upper five, the
+/// three highest say how the face is drawn ([`Paint`]).
 pub const TEXTURE_PAGE_MASK: u16 = 0x07FF;
+
+/// The texture has holes: texels without the alpha bit are not drawn.
+pub const HOLES: u16 = 0x2000;
+const ADDED: u16 = 0x4000;
+const HALF: u16 = 0x8000;
+
+/// How a face goes into the picture (`docs/notes/transparent-faces.md`). In the
+/// order they are drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Paint {
+    Solid,
+    /// Half of it and half of what is behind.
+    Half,
+    /// Its light is added to what is behind.
+    Added,
+    /// The same with half its light.
+    HalfAdded,
+}
+
+impl Paint {
+    /// What an entry of a page list says. Such an entry is a page, [`HOLES`] if it
+    /// has them, and the two highest bits for this.
+    pub fn of(entry: u16) -> Self {
+        match entry & (ADDED | HALF) {
+            0 => Self::Solid,
+            HALF => Self::Half,
+            ADDED => Self::Added,
+            _ => Self::HalfAdded,
+        }
+    }
+
+    fn entry(self, word: u16) -> u16 {
+        let bits = match self {
+            Self::Solid => 0,
+            Self::Half => HALF,
+            Self::Added => ADDED,
+            Self::HalfAdded => ADDED | HALF,
+        };
+        word & (TEXTURE_PAGE_MASK | HOLES) | bits
+    }
+}
+
+/// The page list entry of a room's face, out of its texture word.
+pub fn room_paint(word: u16) -> u16 {
+    let paint = match word {
+        _ if word & ADDED != 0 => Paint::HalfAdded,
+        _ if word & HALF != 0 => Paint::Half,
+        _ => Paint::Solid,
+    };
+    paint.entry(word)
+}
 
 /// Decoded PC `TextureFT3` face record. The attribute words and colour stay
 /// raw and uninterpreted; only the UVs and the masked page are used.
@@ -50,6 +101,18 @@ impl TextureRef {
             attributes: u16::from_le_bytes([record[10], record[11]]),
             colour: u32::from_le_bytes([record[12], record[13], record[14], record[15]]),
         }
+    }
+
+    /// The page list entry of an object's face. One with holes adds its light
+    /// when the lowest bits of its last byte are 1.
+    fn paint(&self) -> u16 {
+        let word = self.texture_word;
+        let paint = match word {
+            _ if word & ADDED != 0 || (word & HOLES != 0 && self.colour >> 24 & 3 == 1) => Paint::Added,
+            _ if word & HALF != 0 => Paint::Half,
+            _ => Paint::Solid,
+        };
+        paint.entry(word)
     }
 }
 
@@ -543,6 +606,7 @@ pub struct TexturedMesh {
     pub uvs: Vec<[u8; 2]>,
     pub indices: Vec<u32>,
     pub material_indices: Vec<u8>,
+    /// Pages and how their faces are drawn ([`Paint::of`]).
     pub pages: Vec<u16>,
 }
 
@@ -577,7 +641,7 @@ pub fn textured_mesh_with_positions(
     let mut out = TexturedMesh::default();
     for ((corners, _, _, _), texture) in model.polygons.iter().zip(&model.textures) {
         let base = out.positions.len() as u32;
-        let material = texture.map_or(1, |record| page_material(&mut out.pages, record.page));
+        let material = texture.map_or(1, |record| page_material(&mut out.pages, record.paint()));
         for (corner, &vertex) in corners.iter().enumerate() {
             out.positions.push(positions[vertex as usize]);
             out.uvs.push(texture.map_or([0, 0], |record| record.uvs[corner]));
@@ -1104,6 +1168,21 @@ mod tests {
         );
         assert_eq!(parsed.textures[1], None, "the untextured face has no record");
         assert_eq!(&parsed.materials[0][0..4], &raw[0..4], "raw records stay exposed");
+    }
+
+    #[test]
+    fn a_texture_word_says_how_its_faces_are_drawn() {
+        let object = |texture_word, last: u32| TextureRef { texture_word, colour: last << 24, ..TextureRef::default() }.paint();
+        let shown = |entry: u16| (entry & TEXTURE_PAGE_MASK, entry & HOLES != 0, Paint::of(entry));
+        assert_eq!(shown(object(0x1807, 0x34)), (7, false, Paint::Solid), "other bits do not count");
+        assert_eq!(shown(object(0x2007, 0x34)), (7, true, Paint::Solid));
+        assert_eq!(shown(object(0x2007, 0x35)), (7, true, Paint::Added));
+        assert_eq!(shown(object(0x0007, 0x35)), (7, false, Paint::Solid));
+        assert_eq!(shown(object(0x6007, 0x26)), (7, true, Paint::Added));
+        assert_eq!(shown(object(0xA007, 0x26)), (7, true, Paint::Half));
+        assert_eq!(shown(room_paint(0x4007)), (7, false, Paint::HalfAdded));
+        assert_eq!(shown(room_paint(0xA007)), (7, true, Paint::Half));
+        assert_eq!(shown(room_paint(0x2007)), (7, true, Paint::Solid));
     }
 
     #[test]

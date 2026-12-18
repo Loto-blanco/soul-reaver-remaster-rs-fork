@@ -725,7 +725,8 @@ impl Container {
         let bytes = self.data.get(at..at + TEXTURE_STRIDE).ok_or("outside the level data")?;
         let record: [u8; TEXTURE_STRIDE] = std::array::from_fn(|index| bytes[index]);
         let uvs = [0, 4, 8].map(|corner| [record[corner], record[corner + 1]]);
-        Ok((record, FaceTexture { page: u16::from_le_bytes([record[2], record[3]]) & PAGE_MASK, uvs }))
+        let word = u16::from_le_bytes([record[2], record[3]]);
+        Ok((record, FaceTexture { page: word & PAGE_MASK, word, uvs }))
     }
 
     fn texture(&mut self, from: Tile, to: Tile) -> Result<(), String> {

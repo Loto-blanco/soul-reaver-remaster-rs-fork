@@ -962,9 +962,11 @@ fn room_mesh(data: &[u8]) -> Result<RoomMesh, LevelError> {
 
 /// One decoded room face texture: the masked bank page and the three UV pairs
 /// of the 12-byte `TextureFT3`-lite record. Attributes stay unread.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct FaceTexture {
     pub page: u16,
+    /// The whole texture word: the page and how the face is drawn.
+    pub word: u16,
     pub uvs: [[u8; 2]; 3],
 }
 
@@ -1095,6 +1097,7 @@ fn room_texture_faces(data: &[u8]) -> Result<RoomTextureFaces, LevelError> {
         let word = read_u16(data, record_at + 2).ok_or(LevelError::RoomTextureArrayOutOfRange)?;
         out.faces.push(Some(FaceTexture {
             page: word & crate::object::TEXTURE_PAGE_MASK,
+            word,
             uvs: [
                 [data[record_at], data[record_at + 1]],
                 [data[record_at + 4], data[record_at + 5]],
@@ -1114,7 +1117,7 @@ fn textured_room_mesh(data: &[u8]) -> Result<RoomMesh, LevelError> {
     for (triangle, texture) in flat.indices.chunks_exact(3).zip(&textures.faces) {
         let base = mesh.vertices.len() as u32;
         let material = texture
-            .map_or(1, |texture| crate::object::page_material(&mut mesh.pages, texture.page));
+            .map_or(1, |texture| crate::object::page_material(&mut mesh.pages, crate::object::room_paint(texture.word)));
         for (corner, &index) in triangle.iter().enumerate() {
             mesh.vertices.push(flat.vertices[index as usize]);
             mesh.uvs.push(texture.map_or([0, 0], |texture| texture.uvs[corner]));
@@ -1320,7 +1323,7 @@ fn append_objects_textured(
             } else {
                 crate::object::page_material(
                     &mut mesh.pages,
-                    model.pages[usize::from(material) - 2],
+                    model.pages[usize::from(material) - 2] & crate::object::TEXTURE_PAGE_MASK,
                 )
             });
         }
@@ -1375,7 +1378,7 @@ fn textured_scene(
     let mut title = None;
     for (unit, bytes) in rooms {
         let data = &bytes[unit.structure.data_base..];
-        let mesh = textured_room_mesh(data).map_err(|error| match error {
+        let mut mesh = textured_room_mesh(data).map_err(|error| match error {
             LevelError::GeometryRecordOutOfRange | LevelError::GeometryArrayOutOfRange => {
                 LevelError::RenderArrayOutOfRange
             }
@@ -1383,6 +1386,10 @@ fn textured_scene(
         })?;
         if mesh.vertices.is_empty() || mesh.indices.is_empty() {
             return Err(LevelError::RenderEmpty);
+        }
+        if prefix.is_some() {
+            // A viewer of many rooms has few materials, and draws all faces solid.
+            mesh.pages.iter_mut().for_each(|entry| *entry &= crate::object::TEXTURE_PAGE_MASK);
         }
         append_textured_mesh(&mut merged, mesh);
         if merged.spawn.is_none() {
@@ -3522,7 +3529,7 @@ mod tests {
         assert_eq!(faces.faces.len(), 3);
         assert_eq!(
             faces.faces[0],
-            Some(FaceTexture { page: 385, uvs: [[1, 2], [3, 4], [5, 6]] })
+            Some(FaceTexture { page: 385, word: 385, uvs: [[1, 2], [3, 4], [5, 6]] })
         );
         assert_eq!(faces.faces[1], None, "0xFFFF tail");
         assert_eq!(faces.faces[2], None, "6 is not 12-aligned");

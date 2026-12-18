@@ -315,8 +315,8 @@ the mesh path is unchanged.
 6. Why the room record omits the `TextureFT3` colour word (16 -> 12 bytes). The
    `+0x0A` attribute word is 0 in the sampled records; blend/colour behaviour is
    UNKNOWN.
-7. Meaning of `textureWord` bits 11..15 in rooms (flags, same as objects; which
-   flag is which is not established).
+7. Meaning of `textureWord` bits 11 and 12 in rooms. Bits 13 to 15 say how the
+   face is drawn (`transparent-faces.md`).
 8. Whether the remaster repacked the bank or preserved the legacy pages at
    their original indices. The format and ordering agree with the legacy bank;
    pixel identity against the original PC release was not tested.
