@@ -1751,6 +1751,7 @@ impl ActorAnimations {
                     animation,
                     events: std::mem::take(&mut actor.fired),
                     position: None,
+                    rotation: None,
                 });
             }
         }
@@ -1797,6 +1798,7 @@ impl ActorAnimations {
                 animation,
                 events: Vec::new(),
                 position: None,
+                rotation: None,
             });
         }
         poses
