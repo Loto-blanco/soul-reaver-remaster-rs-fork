@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::pose;
-use crate::sfx::{About, Manner, Noise};
+use crate::sfx::{About, Happening, Manner, Noise};
 
 /// How many of them sound at the same time.
 const CHANNELS: usize = 16;
@@ -95,6 +95,7 @@ pub struct Source<'a> {
     /// The realm it is in, when it is only heard from there.
     pub realm: Option<bool>,
     pub drawn: bool,
+    pub burns: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -205,6 +206,15 @@ impl<K: Copy + Eq + std::hash::Hash> Noises<K> {
         }
     }
 
+    /// Something happened to `who`: start the sounds it has for that.
+    pub fn happens(&mut self, who: K, noises: &[Noise], what: Happening, ears: &mut impl Ears) {
+        for (number, noise) in noises.iter().enumerate() {
+            if matches!(noise.manner, Manner::Once { upon, .. } if upon == what) {
+                self.ask(who, number, Change::On, ears);
+            }
+        }
+    }
+
     /// One frame of the sounds of `who`.
     pub fn tick(&mut self, who: K, source: &Source, listener: &Listener, ears: &mut impl Ears) {
         self.seen.insert(who);
@@ -237,8 +247,7 @@ fn allowed(noise: &Noise, source: &Source, listener: &Listener) -> bool {
         && (!is(SPECTRAL) || listener.spectral)
         && (!is(MATERIAL) || !listener.spectral)
         && (!is(DRAWN) || source.drawn)
-        // Nothing burns yet.
-        && !is(BURNING)
+        && (!is(BURNING) || source.burns)
 }
 
 impl State {
@@ -300,8 +309,9 @@ impl State {
                     self.silence(ears);
                 }
             }
-            Manner::Once { wait } => match self.stage {
+            Manner::Once { wait, .. } => match self.stage {
                 Stage::Idle => {}
+                Stage::On if !allowed => self.stage = Stage::Idle,
                 Stage::On => (self.stage, self.frames) = (Stage::Rest, frames(chance, wait)),
                 Stage::Rest if self.frames > 0 => self.frames -= 1,
                 Stage::Rest => match self.voice {
@@ -381,7 +391,7 @@ mod tests {
     }
 
     fn source(noises: &[Noise]) -> Source<'_> {
-        Source { noises, at: [0; 3], realm: None, drawn: true }
+        Source { noises, at: [0; 3], realm: None, drawn: true, burns: false }
     }
 
     /// Looking along `+Y`.
@@ -435,7 +445,7 @@ mod tests {
 
     #[test]
     fn a_script_starts_fades_and_stops_a_sound() {
-        let noises = [noise(Manner::Asked), noise(Manner::Once { wait: About(0, 0) })];
+        let noises = [noise(Manner::Asked), noise(Manner::Once { upon: Happening::Hit, wait: About(0, 0) })];
         let (mut all, mut ears) = (Noises::default(), Deaf::default());
         let tick = |all: &mut Noises<i32>, ears: &mut Deaf| all.tick(1, &source(&noises), &NORTH, ears);
         tick(&mut all, &mut ears);
@@ -453,5 +463,19 @@ mod tests {
         ears.on.clear();
         (0..5).for_each(|_| tick(&mut all, &mut ears));
         assert_eq!(ears.played.len(), 2, "once is once");
+    }
+
+    #[test]
+    fn a_torch_sounds_when_it_falls_and_whistles_only_while_it_burns() {
+        let once = |upon| noise(Manner::Once { upon, wait: About(0, 0) });
+        let noises = [once(Happening::Hit), Noise { when: BURNING, ..once(Happening::Thrown) }];
+        let played = |what, burns| {
+            let (mut all, mut ears) = (Noises::default(), Deaf::default());
+            all.happens(1, &noises, what, &mut ears);
+            (0..5).for_each(|_| all.tick(1, &Source { burns, ..source(&noises) }, &NORTH, &mut ears));
+            ears.played.len()
+        };
+        assert_eq!((played(Happening::Hit, false), played(Happening::Destroyed, false)), (1, 0));
+        assert_eq!((played(Happening::Thrown, true), played(Happening::Thrown, false)), (1, 0));
     }
 }

@@ -4002,6 +4002,7 @@ impl PlayApp {
         };
         look.actors.follow_monsters(unit.monsters());
         look.actors.follow_switches(unit.switches());
+        look.actors.follow_fixtures(unit.fixtures());
         let (assets, bigfile) = (&mut self.assets, &self.bigfile);
         look.actors.follow_cast(unit.cast(), |host, body| lent_clips(assets, bigfile, host, body));
         let ticks = self.frame.ticks();
@@ -4244,6 +4245,7 @@ impl PlayApp {
         }
         self.actors.follow_monsters(self.frame.monsters());
         self.actors.follow_switches(self.frame.switches());
+        self.actors.follow_fixtures(self.frame.fixtures());
         let (assets, bigfile) = (&mut self.assets, &self.bigfile);
         self.actors.follow_cast(self.frame.cast(), |host, body| lent_clips(assets, bigfile, host, body));
         let borrowed = self.borrowed_animation();

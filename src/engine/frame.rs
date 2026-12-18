@@ -186,6 +186,7 @@ use crate::engine::cast::{Cast, CastOrder, Manner};
 use crate::engine::gaze::Gaze;
 use crate::engine::lighting::Shine;
 use crate::engine::soundscape::{Cue, SoundOrder};
+use crate::sfx::Happening;
 use crate::engine::scenes::{PlayerOrder, Puppet, SceneCue, SceneView};
 use crate::engine::switches::{Switch, Use};
 use crate::engine::interaction::{
@@ -542,6 +543,8 @@ pub struct FrameState {
     sound_orders: Vec<SoundOrder>,
     music_orders: Vec<(usize, bool)>,
     sound_cues: Vec<Cue>,
+    /// What happened to the weapons that may sound.
+    happenings: Vec<(LiveId, Happening)>,
     /// A script stopped the monsters.
     frozen: bool,
     player: Option<LiveId>,
@@ -731,6 +734,7 @@ impl FrameState {
             sound_orders: Vec::new(),
             music_orders: Vec::new(),
             sound_cues: Vec::new(),
+            happenings: Vec::new(),
             frozen: false,
             player: None,
             player_vertical_velocity: 0,
@@ -1045,6 +1049,7 @@ impl FrameState {
         std::mem::swap(&mut self.sound_orders, &mut next.sound_orders);
         std::mem::swap(&mut self.music_orders, &mut next.music_orders);
         std::mem::swap(&mut self.sound_cues, &mut next.sound_cues);
+        std::mem::swap(&mut self.happenings, &mut next.happenings);
         // The scripts of the unit he left cannot give him back.
         self.let_go();
         if let Some(events) = &mut self.event_runtime {
@@ -1508,6 +1513,32 @@ impl FrameState {
     /// The sounds that things which happened make, since the last call.
     pub fn take_sound_cues(&mut self) -> Vec<Cue> {
         std::mem::take(&mut self.sound_cues)
+    }
+
+    /// What happened to the weapons since the last call.
+    pub fn take_happenings(&mut self) -> Vec<(LiveId, Happening)> {
+        std::mem::take(&mut self.happenings)
+    }
+
+    fn happens(&mut self, id: LiveId, what: Happening) {
+        if self.happenings.len() < MAX_SOUND_ORDERS {
+            self.happenings.push((id, what));
+        }
+    }
+
+    /// Whether it is a torch that burns.
+    pub fn burns(&self, id: LiveId) -> bool {
+        self.weapons.get(&id).is_some_and(crate::engine::weapons::Weapon::burns)
+    }
+
+    pub fn torch_in_hand(&self) -> bool {
+        self.player_held.is_some_and(|held| self.burns(held))
+    }
+
+    /// The weapons that are in no record of this unit, with their names.
+    pub fn brought_weapons(&self) -> Vec<(LiveId, String)> {
+        let ids = self.weapons.keys().filter(|id| !self.cast.placed(**id));
+        ids.filter_map(|&id| Some((id, self.live.get(id).ok()?.name.clone()))).collect()
     }
 
     fn cue(&mut self, cues: impl IntoIterator<Item = Cue>) {
@@ -2470,6 +2501,9 @@ impl FrameState {
         if let Ok(object) = self.live.get_mut(held) {
             (object.position, object.rotation) = if free { (at, rotation) } else { ([feet[0], feet[1], at[UP]], object.rotation) };
         }
+        if free {
+            self.happens(held, Happening::Thrown);
+        }
         self.missiles.insert(held, if free { Missile::thrown(at, facing, target, moves.speed) } else { Missile::dropped() });
     }
 
@@ -2507,6 +2541,7 @@ impl FrameState {
                     object.rotation = crate::engine::weapons::lying(facing);
                 }
                 self.missiles.remove(&id);
+                self.happens(id, Happening::Hit);
             }
             None => object.position[UP] = to,
         }
@@ -2535,11 +2570,13 @@ impl FrameState {
                 } else {
                     self.missiles.insert(id, Missile::dropped());
                 }
+                self.happens(id, Happening::Hit);
                 break;
             }
             at = next;
             if let Some((monster, _)) = self.touched(&[(there, radius)]) {
                 self.missile_hits(id, &weapon, monster, start);
+                self.happens(id, Happening::Hit);
                 break;
             }
         }
@@ -2606,6 +2643,7 @@ impl FrameState {
             let at = object.position;
             if let Some(floor) = self.world.collision.ground_height(at[0], at[1], at[UP]) {
                 object.position[UP] = floor;
+                self.happens(weapon, Happening::Hit);
             }
         }
     }
@@ -3357,6 +3395,10 @@ impl FrameState {
     /// The unit's doors and switches.
     pub fn switches(&self) -> &BTreeMap<LiveId, Switch> {
         &self.switches
+    }
+
+    pub fn fixtures(&self) -> &BTreeMap<LiveId, Arc<crate::switch_data::Fixture>> {
+        &self.fixtures
     }
 
     /// Doors and switches Raziel has used.
@@ -6542,7 +6584,7 @@ mod tests {
     fn he_lights_a_torch_that_went_out_in_a_fire_and_water_puts_it_out() {
         let (mut frame, torch, place) = with_torch(false, 400);
         let fire = crate::switch_data::Fixture {
-            clip: 2, acts: 2000, stand: 320, reach: 500, below: -640, above: 384, cone: [1365, 1024], squared: false, weapon: None,
+            clip: 2, acts: 2000, stand: 320, reach: 500, below: -640, above: 384, cone: [1365, 1024], squared: false, rest: None, weapon: None,
             gesture: crate::switch_data::tests::clip(40, [0; 3]),
         };
         frame.fixtures.insert(place, std::sync::Arc::new(fire));
@@ -6569,6 +6611,7 @@ mod tests {
         let (mut frame, torch, place) = with_torch(true, 300);
         let fixture = |squared| crate::switch_data::Fixture {
             clip: 1, acts: 2400, stand: 208, reach: 320, below: -128, above: 128, cone: [682, 682], squared,
+            rest: None,
             weapon: Some(crate::engine::weapons::Weapon { kind: 0x201, class: 1, ..torch_weapon(false) }),
             gesture: crate::switch_data::tests::clip(40, [0; 3]),
         };
@@ -6733,6 +6776,8 @@ mod tests {
             tick(&mut frame, index);
         }
         assert!(frame.missiles.is_empty() && frame.hanging_weapons().is_empty());
+        use crate::sfx::Happening;
+        assert_eq!(frame.take_happenings(), [(staff, Happening::Thrown), (staff, Happening::Hit), (staff, Happening::Hit)], "the vampire, then the floor");
         assert_eq!(frame.live.get(staff).unwrap().position[2], 0, "it lies on the floor");
     }
 

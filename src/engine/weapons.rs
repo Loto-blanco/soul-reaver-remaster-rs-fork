@@ -112,6 +112,11 @@ impl Weapon {
         };
     }
 
+    /// A torch that burns.
+    pub fn burns(&self) -> bool {
+        self.kind & BURNS != 0 && self.lit
+    }
+
     /// A torch that went out.
     pub fn spent(&self) -> bool {
         self.kind & BURNS != 0 && !self.lit

@@ -72,7 +72,7 @@ The sounds start with `BE EF`, a count and a padding byte. Each one:
 
 | Offset | Field |
 |---|---|
-| `+0` | kind: 0 by itself, 1 asked by a script, 2 object destroyed, 3 hit, 4 set on fire |
+| `+0` | kind: 0 by itself, 1 asked by a script, 2 object destroyed, 3 hit, 4 thrown |
 | `+1` | how many numbers; one is taken at random |
 | `+3` | when: bits 0 to 3 dawn, day, dusk, night; 4 spectral; 5 material; 6 only while drawn; 7 only while burning |
 | `+4` | `u16` reach |
@@ -87,6 +87,11 @@ reading stops there.
 - Kind 0 waits, plays for its time on, stops for its time off, and starts again. With
   no time off it never stops: the time on is then how often its volume and pitch
   change. Out of its realm, its hours or its reach it stops and waits.
+- Kinds 2, 3 and 4 play once when that happens to the object. A weapon is hit when it
+  falls to the floor and when it flies into something. Staffs then play sound
+  `21`, torches and stakes `41`. A torch that burns also plays `45` when thrown.
+- "Only while burning" is a torch (type bit `0x20`) that burns, as in
+  `torch-light.md`. The two `always` sounds of `hndtrch` are its crackle.
 - The scripts name a sound as `object.7E(n)`: `.0D` starts it, `.0E` stops it,
   `.7F(change, frames)` moves its volume and `.80(change, frames)` its pitch. A
   place is named by its id.
@@ -100,7 +105,8 @@ reading stops there.
 
 An event of type 0 in a clip (`sra-anim-list.md` §6b) is a sound: number, volume,
 pitch and reach, four `i16`. From volume 1000 on it needs a state of the one who
-plays it, and is skipped for now. Steps and the swing of the blows come from here.
+plays it, and is skipped for now. Sound `45` in Raziel's clips is heard only with a
+burning torch in his hand. Steps and the swing of the blows come from here.
 
 ## 5. Sounds that code plays
 
@@ -141,9 +147,10 @@ the player. It only listens: the simulation and its digest do not know of it, an
 
 ## Limits
 
-- Kinds 2 and 4 and a hit (3) only play when a script asks: the object's own events
-  are not connected.
-- The hours of the day stay at day, and nothing burns.
+- Kind 2 (destroyed) only plays when a script asks. Kinds 3 and 4 also play for
+  weapons, but not for other objects.
+- The hours of the day stay at day. Monsters and other objects on fire do not
+  count as burning.
 - Of the sounds that code plays, only those of §5 are in. Reverb and music are
   missing.
 - The original seems to exchange left and right for these sounds. Here what
