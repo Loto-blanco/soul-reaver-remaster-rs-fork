@@ -21,7 +21,7 @@ use crate::engine::collision::CollisionMesh;
 use crate::engine::interaction;
 use crate::engine::lighting::{self, Floors, Lights, Shine};
 use crate::engine::live::{LiveArena, LiveId, LiveObject};
-use crate::engine::next_rooms::{NextRooms, ScreenPart};
+use crate::engine::next_rooms::{Look, NextRooms, ScreenPart};
 use crate::engine::realm::{self, Realm};
 use crate::engine::weapons::turned_point;
 use crate::engine::world::World;
@@ -119,8 +119,7 @@ pub struct MeshData {
     pub material_indices: Vec<u16>,
     /// Per-vertex `r, g, b`, parallel to `positions`; empty draws white.
     pub colors: Vec<[u8; 3]>,
-    /// The colours are the light of the level on an object, 128 for the texture
-    /// as it is: the shader adds no light of its own.
+    /// The colours are the light of the level, 128 for the texture as it is: the shader adds no light of its own.
     pub lit: bool,
 }
 
@@ -531,16 +530,18 @@ impl SceneAssets {
         self.shine = shine;
     }
 
-    /// The colours of the level's light on an object of this unit, posed and
-    /// placed as `mesh` and standing at `at`.
-    fn light(&mut self, id: LiveId, class: RenderClass, at: [i32; 3], mesh: &mut MeshData) {
-        let Some(lights) = &self.lights else { return };
-        let shine = self.shine.get(&id).copied().unwrap_or_default();
+    /// The colours of a level's light on an object, posed and placed as `mesh`
+    /// and standing at `at`: in this unit, or in one beside it.
+    fn light(&mut self, id: LiveId, class: RenderClass, at: [i32; 3], mesh: &mut MeshData, beside: Option<&Look>) {
+        let (lights, room) = beside.map_or((&self.lights, &self.level), |look| (&look.lights, &look.mesh));
+        let Some(lights) = lights else { return };
+        let shine = self.shine.get(&id).copied().filter(|_| beside.is_none()).unwrap_or_default();
         let group = lights.group(shine.groups, class == RenderClass::Raziel, self.weight);
         let back = if matches!(class, RenderClass::Raziel | RenderClass::Monster) {
-            let floor = lighting::floor_under(&self.level.positions, &self.level.indices, at).filter(|_| shine.floor);
-            let colour = |index: usize| self.level.colors.get(index).copied().unwrap_or([255; 3]);
-            self.floors.follow(id, floor.map(|(corners, weights)| (corners.map(colour), weights)))
+            let floor = lighting::floor_under(&room.positions, &room.indices, at).filter(|_| shine.floor);
+            let colour = |index: usize| room.colors.get(index).copied().unwrap_or([255; 3]);
+            let floor = floor.map(|(corners, weights)| (corners.map(colour), weights));
+            if beside.is_some() { Floors::settled(floor) } else { self.floors.follow(id, floor) }
         } else {
             [0; 3]
         };
@@ -742,10 +743,10 @@ impl SceneAssets {
             items.push(DrawItem { mesh, world: unit.shift, visible: true, class, part: Some(unit.part) });
         }
 
-        let mut handles: BTreeMap<(String, [i16; 3], [u8; 2]), MeshHandle> = BTreeMap::new();
-        let here = (live, poses, [0; 3], None);
-        let around = beside.iter().map(|unit| (unit.live, unit.poses, unit.shift, Some(unit.part)));
-        for (live, poses, shift, part) in std::iter::once(here).chain(around) {
+        let mut handles: BTreeMap<(String, [i16; 3], [u8; 2], Option<&str>), MeshHandle> = BTreeMap::new();
+        let here = (live, poses, [0; 3], None, None);
+        let around = beside.iter().map(|unit| (unit.live, unit.poses, unit.shift, Some(unit.part), Some(unit.name)));
+        for (live, poses, shift, part, unit) in std::iter::once(here).chain(around) {
             let posed_by_id: HashMap<LiveId, &ActorPose> =
                 poses.iter().map(|pose| (pose.actor, pose)).collect();
             for (id, object) in live.iter() {
@@ -763,8 +764,8 @@ impl SceneAssets {
                 if let Some(mesh) = posed.as_mut().filter(|_| !turns) {
                     crate::pose::turn_placed(mesh.positions.iter_mut(), rotation);
                 }
-                let shine = self.shine.get(&id).copied().unwrap_or_default();
-                let key = (object.name.clone(), rotation, shine.groups);
+                let shine = self.shine.get(&id).copied().filter(|_| unit.is_none()).unwrap_or_default();
+                let key = (object.name.clone(), rotation, shine.groups, unit);
                 let known = if posed.is_none() { handles.get(&key).copied() } else { None };
                 let handle = known.unwrap_or_else(|| {
                     let handle = MeshHandle(meshes.len() as u32);
@@ -782,8 +783,9 @@ impl SceneAssets {
                         }
                     };
                     let mut data = data;
-                    if part.is_none() {
-                        self.light(id, object.class, placed, &mut data);
+                    let look = unit.and_then(|name| rooms.get(name));
+                    if unit.is_none() || look.is_some() {
+                        self.light(id, object.class, placed, &mut data, look);
                     }
                     meshes.push(data);
                     handle
@@ -882,7 +884,7 @@ impl SceneAssets {
 }
 
 /// The lights of the unit's level, when it reads.
-fn load_lights(path: &Path, unit: &LevelData) -> Option<Lights> {
+pub(crate) fn load_lights(path: &Path, unit: &LevelData) -> Option<Lights> {
     let bytes = unit.source.bytes(path).ok()?;
     level::unit_region(&bytes).map(Lights::read)
 }
@@ -1005,7 +1007,8 @@ pub(crate) fn remap_mesh(
         indices: source.indices.clone(),
         material_indices,
         colors: source.colors.clone(),
-        lit: false,
+        // The colours of a room are the light of the level in it.
+        lit: !source.colors.is_empty(),
     }
 }
 

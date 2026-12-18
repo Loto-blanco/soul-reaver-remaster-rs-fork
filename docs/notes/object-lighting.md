@@ -1,8 +1,8 @@
 # How objects are lit
 
 Status: CONFIRMED for the data and the choice of groups. The shading is the
-PlayStation light model. How the PC remaster's own shader uses the same values is
-not known.
+PlayStation light model. The PC remaster's shader doubles the vertex colour, as
+the last formula of §4 does.
 
 Rooms carry their light in their vertex colours (`realm-morph.md`). Objects do
 not: each one is lit by a **group** of three lights from the level, and by a back
@@ -72,13 +72,15 @@ objects keep a black one.
 
 ## 4. The light of a vertex
 
-This is the light model of the PlayStation, with the normal `n` of the vertex
+This is the light model of the PlayStation, but the PC version halves the
+colours of the lights and adds the back colour whole (2026-12-18; until then the
+engine added half of it). With the normal `n` of the vertex
 (length 4096):
 
 ```
 facing[j] = clamp(direction[j] · n / 4096, 0, 0x7FFF)
-light[c]  = back[c] · 16 + Σ_j colour[j][c] · facing[j] / 4096
-shown[c]  = clamp(128 · light[c] / 4096, 0, 255)
+light[c]  = Σ_j colour[j][c] · facing[j] / 4096
+shown[c]  = clamp(back[c] + 128 · light[c] / 4096, 0, 255)
 ```
 
 A shown value of 128 draws the texture as it is, so light can make a texture up
@@ -87,7 +89,7 @@ to twice as bright.
 ## 5. In the engine
 
 `engine::lighting` reads the lists and computes groups, back colours and vertex
-colours. The scene lights every object of the player's unit with them, and the
+colours. The scene lights every object with those of its own level, and the
 shader draws those vertices without its own light. The normals come from the
 mesh, joining the faces at each place.
 
@@ -101,4 +103,5 @@ mesh, joining the faces at each place.
 - A realm shift mixes the light directions in a straight line. The original turns
   them when they are far apart.
 - The back colour moves each drawn frame, not each game frame.
-- Objects of the units seen through a doorway keep the shader's light.
+- Objects of the units seen through a doorway take the first group of their own
+  level, and their back colour does not follow the floor bit by bit.

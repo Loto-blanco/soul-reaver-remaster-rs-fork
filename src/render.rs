@@ -1648,11 +1648,12 @@ fn vs(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) colo
     return out;
 }
 
-// How much of a face that mixes is drawn, how much of what is behind it hides,
-// and whether the surface turns the values into sRGB when others are drawn.
+// How much of a face that mixes is drawn, and how much of what is behind it hides.
 override light: f32 = 1.0;
 override cover: f32 = 1.0;
-override srgb: f32 = 0.0;
+// The target takes the values as they are shown, so the light of this shader,
+// made for a surface that encodes them, is encoded here.
+override shown: f32 = 0.0;
 
 fn shade(in: VOut) -> vec4<f32> {
     let geo_n = normalize(cross(dpdx(in.world), dpdy(in.world)));
@@ -1681,9 +1682,12 @@ fn shade(in: VOut) -> vec4<f32> {
     let spec = pow(ndh, 32.0) * spec_intensity;
 
     var lit = (d * (0.20 + 0.80 * ndl) + vec3<f32>(spec)) * in.color.rgb;
-    // An object lit by the level's lights: 128 of 255 is the texture as it is.
+    // What carries the level's light: 128 of 255 is the texture as it is.
     if (in.color.a < 0.5) {
         lit = d * in.color.rgb * (255.0 / 128.0);
+    } else if (shown > 0.5) {
+        lit = clamp(lit, vec3<f32>(0.0), vec3<f32>(1.0));
+        lit = select(1.055 * pow(lit, vec3<f32>(1.0 / 2.4)) - 0.055, lit * 12.92, lit <= vec3<f32>(0.0031308));
     }
     var fog = 1.0;
     if (u.fog_params.z > 0.5 && u.fog_params.y > u.fog_params.x) {
@@ -1709,18 +1713,14 @@ fn fs_holes(in: VOut) -> @location(0) vec4<f32> {
     return face;
 }
 
-// In the values that are shown. The fog takes the light of a face that only adds.
+// The fog takes the light of a face that only adds.
 @fragment
 fn fs_mixed(in: VOut) -> @location(0) vec4<f32> {
     let face = shade(in);
     if (textureSample(tex_d, samp, in.uv).a < 0.5) { discard; }
-    var shown = face.rgb * face.a;
-    if (cover > 0.0) { shown = mix(u.fog_color.rgb, face.rgb, face.a); }
-    if (srgb > 0.5) {
-        shown = clamp(shown, vec3<f32>(0.0), vec3<f32>(1.0));
-        shown = select(1.055 * pow(shown, vec3<f32>(1.0 / 2.4)) - 0.055, shown * 12.92, shown <= vec3<f32>(0.0031308));
-    }
-    return vec4<f32>(shown * light, cover);
+    var colour = face.rgb * face.a;
+    if (cover > 0.0) { colour = mix(u.fog_color.rgb, face.rgb, face.a); }
+    return vec4<f32>(colour * light, cover);
 }
 "#;
 
@@ -1902,7 +1902,7 @@ pub(crate) fn build_textured_pipeline(
     texture_layout: &wgpu::BindGroupLayout,
     label: &str,
 ) -> wgpu::RenderPipeline {
-    build_face_pipeline(device, format, [uniform_layout, texture_layout], Faces::Solid, label)
+    build_face_pipeline(device, format, [uniform_layout, texture_layout], Faces::Solid, false, label)
 }
 
 /// The faces a pipeline of the textured shader draws.
@@ -1912,26 +1912,28 @@ pub(crate) enum Faces {
     /// Solid but for the texels without alpha.
     Holes,
     /// Over what is behind: `light` of the face, less `cover` of what it hides.
-    /// `srgb` when the solid ones go to a surface that encodes them.
-    Mixed { light: f64, cover: f64, srgb: bool },
+    Mixed { light: f64, cover: f64 },
 }
 
+/// `shown` when the surface would encode the values but the target does not.
 pub(crate) fn build_face_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     layouts: [&wgpu::BindGroupLayout; 2],
     faces: Faces,
+    shown: bool,
     label: &str,
 ) -> wgpu::RenderPipeline {
-    let (entry, constants, blend) = match faces {
+    let (entry, mut constants, blend) = match faces {
         Faces::Solid => ("fs", Vec::new(), wgpu::BlendState::REPLACE),
         Faces::Holes => ("fs_holes", Vec::new(), wgpu::BlendState::REPLACE),
-        Faces::Mixed { light, cover, srgb } => (
+        Faces::Mixed { light, cover } => (
             "fs_mixed",
-            vec![("light", light), ("cover", cover), ("srgb", f64::from(u8::from(srgb)))],
+            vec![("light", light), ("cover", cover)],
             wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
         ),
     };
+    constants.push(("shown", f64::from(u8::from(shown))));
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
         source: wgpu::ShaderSource::Wgsl(MESH_TEXTURED_SHADER_SRC.into()),

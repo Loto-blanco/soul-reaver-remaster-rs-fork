@@ -154,8 +154,9 @@ Measured after `shift:1,forward:100`: `fill1` and `add1` move 5 objects each,
 - **Health gate.** Now modelled (`player-health.md`): the return to material
   needs full spectral health, and material health running out forces the shift.
   The planar-portal requirement is modelled too (`player-health.md` §3a).
-- **Vertex colours and fog are drawn.** The engine shader now multiplies the
-  lit texture by the per-vertex `rgb15` colour and applies linear distance fog.
+- **Vertex colours and fog are drawn.** The engine shader multiplies the texture
+  by twice the per-vertex `rgb15` colour (`engine-render.md`) and applies linear
+  distance fog.
   A room without colour lists draws white and a unit without a usable fog range
   draws no fog, so nothing changes there. The material side is the scaled
   material colour; the level has no light-scale field, so the scale is always

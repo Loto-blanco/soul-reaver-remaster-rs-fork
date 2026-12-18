@@ -75,8 +75,7 @@ impl LightGroup {
         });
         [0, 1, 2].map(|channel| {
             let lit: i32 = (0..3).map(|light| i32::from(self.colours[light][channel]) * facing[light] / ONE).sum();
-            let intensity = i32::from(back[channel]) * 16 + lit;
-            (NEUTRAL * intensity / ONE).clamp(0, 255) as u8
+            (i32::from(back[channel]) + NEUTRAL * lit / ONE).clamp(0, 255) as u8
         })
     }
 }
@@ -198,6 +197,11 @@ impl Floors {
         *shown
     }
 
+    /// The back colour of one that stood there long enough.
+    pub fn settled(floor: Option<([[u8; 3]; 3], [f32; 3])>) -> [u8; 3] {
+        [floor.map_or(NO_FLOOR, |(colours, weights)| floor_grey(colours, weights)); 3]
+    }
+
     pub fn clear(&mut self) {
         self.shown.clear();
     }
@@ -241,7 +245,7 @@ mod tests {
         let group = white([0, 0, 4096]);
         assert_eq!(group.shade([0, 0, 4096], [0; 3]), [128; 3]);
         assert_eq!(group.shade([0, 0, -4096], [0; 3]), [0; 3]);
-        assert_eq!(group.shade([0, 0, -4096], [0x30; 3]), [24; 3], "the back colour lights every side");
+        assert_eq!(group.shade([0, 0, -4096], [0x30; 3]), [0x30; 3], "the back colour lights every side");
         assert_eq!(group.shade([0, 0, 4096], [255; 3]), [255; 3], "and it saturates");
     }
 
