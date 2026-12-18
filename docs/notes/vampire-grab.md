@@ -99,7 +99,7 @@ the PC binary. The monster states are the KAIN2 `MonsterState` numbers.
   - he took it; clip 57 then 55;
   - the button threw it 1250 across, up to 136 above the floor;
   - it landed, rolled with its clip, and was stunned again.
-- Headless `fill1`: a `morlock` hit him while he held one, and he dropped it.
+- Headless `fill1`: a blow landed on him while he held a stunned `morlock`, and it fell at power 10 (the drop).
 
 ## Limits
 
