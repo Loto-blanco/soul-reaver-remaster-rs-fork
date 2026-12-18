@@ -2774,6 +2774,11 @@ impl FrameState {
         held.into_iter().chain(stuck).collect()
     }
 
+    /// Whether this is a torch that went out.
+    pub fn is_spent(&self, id: LiveId) -> bool {
+        self.weapons.get(&id).is_some_and(crate::engine::weapons::Weapon::spent)
+    }
+
     /// The record of the weapon in his hand.
     fn held_weapon(&self) -> Option<&crate::engine::weapons::Weapon> {
         self.weapons.get(&self.player_held?)

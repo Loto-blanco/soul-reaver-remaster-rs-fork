@@ -97,6 +97,7 @@ impl App {
             material_pages: Vec::new(),
             background: [13, 16, 19],
             fog: None,
+            sprites: Vec::new(),
         };
         let scene = match &mut self.editor.open {
             None => &empty,

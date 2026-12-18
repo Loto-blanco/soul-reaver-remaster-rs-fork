@@ -3009,6 +3009,7 @@ fn open_window(
         subtitles: options.subtitles,
         spoken: None,
         writer: None,
+        flames: crate::engine::flames::Flames::default(),
     };
     app.reload_vmo_table();
     if !app.mute {
@@ -3779,6 +3780,7 @@ struct PlayApp {
     /// The line that a scene speaks, and what writes it.
     spoken: Option<Spoken>,
     writer: Option<Subtitles>,
+    flames: crate::engine::flames::Flames,
     /// No sound.
     mute: bool,
 }
@@ -4775,7 +4777,16 @@ impl ApplicationHandler for PlayApp {
                     }
                 }
                 let live = self.frame.live();
-                let scene = self.assets.build_region(live, camera, &poses, &self.rooms, &beside);
+                let mut scene = self.assets.build_region(live, camera, &poses, &self.rooms, &beside);
+                let (here, tick) = (&self.frame.world().level.name, self.frame.ticks());
+                self.flames.follow(&mut self.assets, here, &self.frame, &poses, tick);
+                scene.sprites.extend(self.flames.sprites(here, tick, [0; 3], None));
+                for unit in &beside {
+                    if let Some(frame) = self.region.unit(unit.name) {
+                        self.flames.follow(&mut self.assets, unit.name, frame, unit.poses, tick);
+                        scene.sprites.extend(self.flames.sprites(unit.name, tick, unit.shift, Some(unit.part)));
+                    }
+                }
                 if let Some(backend) = &mut self.backend {
                     backend.set_black(self.frame.fade().black());
                     let tick = self.frame.ticks();

@@ -316,7 +316,8 @@ Picking up was checked in `skinnr4` with the script
 - He does not look at the target while he aims, and the first-person throw is
   missing.
 - A torch that goes out does so at once, without the 30 frames of fading.
-- Flames and light are not drawn, so a torch looks the same burning or out.
+- A torch burns with its flame (`particles.md`), but the light it throws is not
+  drawn, and the flame goes out at once, not in 30 frames.
 - `walbose`, the egg of the boss of `cathy55`, also burns and lights in
   `walfire`. The boss that makes them is not reproduced.
 - Command `0x15` is not read.
