@@ -11,6 +11,13 @@ pub const REELING: i32 = 8;
 pub const STUNNED: i32 = 9;
 pub const DYING: i32 = 16;
 pub const DEAD: i32 = 23;
+/// In his grip, thrown, hitting a wall, breaking free, landing
+/// (`docs/notes/vampire-grab.md`).
+pub const GRABBED: i32 = 10;
+pub const THROWN: i32 = 11;
+pub const IMPACT: i32 = 12;
+pub const BREAK_HOLD: i32 = 14;
+pub const LANDING: i32 = 15;
 
 /// The model flag of humans: without health they die instead of being stunned.
 const HUMAN: u32 = 8;
@@ -22,6 +29,15 @@ const HURT_BACK: usize = 1;
 const STUN: usize = 5;
 const RECOVER: usize = 0x0C;
 const FALL: usize = 0x24;
+const IN_GRIP: usize = 4;
+const STRUGGLE: usize = 14;
+const BREAK_FREE: usize = 15;
+const FLYING: usize = 16;
+const HIT_WALL: usize = 17;
+const LAND: usize = 18;
+const LAND_THROWN: usize = 21;
+/// What a wall does to it, and a hard landing by its fall speed.
+const WALL_DAMAGE: i64 = 0x3000;
 
 /// One hit on a monster.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +64,8 @@ pub struct Hurt {
     dead_since: u64,
     /// Its soul has come out.
     souled: bool,
+    /// It breaks free of his grip when its clock passes this.
+    free_at: u64,
 }
 
 fn ticks(ms: i16) -> u64 {
@@ -82,6 +100,86 @@ impl MonsterBrain {
         }
         self.hurt.souled = true;
         Some(crate::engine::soul::HUMAN_JUICE)
+    }
+
+    /// Stunned, it can be taken: not a monster that never breaks free.
+    pub fn grabbable(&self) -> bool {
+        self.state() == STUNNED && !self.entry_pending() && self.combat().is_some_and(|combat| combat.hold_ms > 0)
+    }
+
+    /// `0x1000002`: in his grip, facing him (`facing` is its own angle).
+    pub fn grab(&mut self, facing: i64) {
+        let hold = self.combat().map_or(0, |combat| ticks(combat.hold_ms));
+        self.hurt.free_at = self.clock() + hold;
+        self.face(facing);
+        self.switch(GRABBED);
+    }
+
+    /// `0x1000003`: thrown, it turns away from him and flies.
+    pub fn throw(&mut self) {
+        self.switch(THROWN);
+    }
+
+    /// It flies: thrown or knocked against a wall.
+    pub fn flying(&self) -> bool {
+        matches!(self.state(), THROWN | IMPACT)
+    }
+
+    /// `0x1000007` while thrown: it hits a wall and falls.
+    pub fn hit_wall(&mut self) {
+        if self.state() == THROWN {
+            self.lose(WALL_DAMAGE);
+            self.switch(IMPACT);
+        }
+    }
+
+    /// It lands with this vertical speed (per frame); a hard landing hurts.
+    pub fn land(&mut self, fall: i64) {
+        let damage = match fall {
+            -0x65.. => 0,
+            -0xF6.. => 0x1000,
+            -0x15D.. => 0x2000,
+            _ => 0x3000,
+        };
+        self.lose(damage);
+        self.switch(LANDING);
+    }
+
+    fn lose(&mut self, damage: i64) {
+        let most = self.combat().map_or(0, |combat| combat.health) << 12;
+        self.hurt.lost = (self.hurt.lost + (damage << 12)).min(most);
+    }
+
+    /// One tick of the grip and throw states.
+    fn tick_grip(&mut self) {
+        let playing = self.fight.play.is_some_and(|play| !play.ended);
+        match self.state() {
+            GRABBED if self.clock() > self.hurt.free_at => self.switch(BREAK_HOLD),
+            GRABBED if !playing => {
+                if !self.play_action(STRUGGLE, true) {
+                    self.stand();
+                }
+            }
+            // Without health it is stunned again (its entry restarts the
+            // stun's timers).
+            BREAK_HOLD | LANDING if !playing => self.switch(if self.health() == 0 { STUNNED } else { 13 }),
+            _ => {}
+        }
+    }
+
+    /// The entries of the grip and throw states.
+    fn enter_grip(&mut self) {
+        let (action, looping) = match self.state() {
+            GRABBED => (IN_GRIP, false),
+            THROWN => (FLYING, true),
+            IMPACT => (HIT_WALL, false),
+            BREAK_HOLD => (BREAK_FREE, false),
+            _ if self.previous() == THROWN || self.previous() == IMPACT => (LAND_THROWN, false),
+            _ => (LAND, false),
+        };
+        if !self.play_action(action, looping) {
+            self.stand();
+        }
     }
 
     /// Its body has lain long enough to disappear.
@@ -159,6 +257,7 @@ impl MonsterBrain {
     /// The entries of the states a blow leads to.
     pub(super) fn enter_hurt(&mut self, position: [i32; 3]) {
         match self.state() {
+            GRABBED | THROWN | IMPACT | BREAK_HOLD | LANDING => self.enter_grip(),
             REELING => self.react(position, true),
             STUNNED => {
                 let (stun, weak) = self.combat().map_or((0, 0), |combat| (ticks(combat.stun_ms), ticks(combat.weak_ms)));
@@ -196,6 +295,7 @@ impl MonsterBrain {
                     self.switch(13);
                 }
             }
+            GRABBED | THROWN | IMPACT | BREAK_HOLD | LANDING => self.tick_grip(),
             DYING if !playing => {
                 let fallen = shown.is_some() && shown == self.action(FALL);
                 if fallen || !self.play_action(FALL, false) {
@@ -221,6 +321,7 @@ pub(crate) mod tests {
         let moves = std::sync::Arc::make_mut(brain.setup.moves.as_mut().expect("moves"));
         let combat = moves.variants[0].combat.as_mut().expect("combat");
         (combat.health, combat.stun_ms, combat.weak_ms, combat.regain) = (0x2000, 500, 1000, 50);
+        combat.hold_ms = 1000;
         moves.variants[0].enums[FALL] = 1;
         moves.body = vec![([0, 0, 300], 100)];
         brain.setup.model_flags = model_flags;
@@ -291,5 +392,46 @@ pub(crate) mod tests {
         run(&mut brain, &mut position, 250);
         assert!(brain.gone());
         assert_eq!(brain.health(), 0);
+    }
+
+    /// [`wounded`] that never heals.
+    fn unhealing() -> MonsterBrain {
+        let mut brain = wounded(0x42);
+        let moves = std::sync::Arc::make_mut(brain.setup.moves.as_mut().expect("moves"));
+        moves.variants[0].combat.as_mut().expect("combat").regain = 0;
+        brain
+    }
+
+    #[test]
+    fn a_stunned_vampire_in_his_grip_breaks_free_after_its_time() {
+        let (mut brain, mut position) = (unhealing(), [0; 3]);
+        assert!(!brain.grabbable(), "not before it is stunned");
+        brain.take_blow(position, blow(-300, 0x3000));
+        run(&mut brain, &mut position, 1);
+        assert!(brain.grabbable());
+        brain.grab(0x800);
+        let held = position;
+        assert_eq!(run(&mut brain, &mut position, 50), [GRABBED], "1000 ms");
+        assert_eq!(position, held, "its clip does not move it");
+        let states = run(&mut brain, &mut position, 20);
+        assert!(states.starts_with(&[GRABBED, BREAK_HOLD, STUNNED]), "still without health: {states:?}");
+    }
+
+    #[test]
+    fn thrown_against_a_wall_it_is_hurt_and_lands() {
+        let (mut brain, mut position) = (unhealing(), [0; 3]);
+        brain.take_blow(position, blow(-300, 0x1000));
+        run(&mut brain, &mut position, 1);
+        brain.grab(0);
+        run(&mut brain, &mut position, 2);
+        brain.throw();
+        run(&mut brain, &mut position, 2);
+        assert!(brain.flying());
+        brain.hit_wall();
+        run(&mut brain, &mut position, 1);
+        assert_eq!((brain.state(), brain.health()), (IMPACT, 0), "the wall takes 0x3000");
+        brain.land(-120);
+        let states = run(&mut brain, &mut position, 20);
+        assert!(states.starts_with(&[LANDING, STUNNED]), "stunned again: {states:?}");
     }
 }

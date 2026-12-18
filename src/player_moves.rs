@@ -138,6 +138,8 @@ pub struct PlayerMoves {
     pub swims: Option<Swims>,
     /// The clips of the soul suck state.
     pub devours: Option<Devours>,
+    /// The clips of the grab state.
+    pub grips: Option<Grips>,
     /// How high his bone 1 (the pelvis) is above his root at rest; the
     /// water depth is measured there.
     pub pelvis: i32,
@@ -287,6 +289,35 @@ fn devours(model: &ObjectModel, animation: &SraAnimation) -> Option<Devours> {
     })
 }
 
+/// The throw records (`+0x14`); the seventh is the one of a held monster
+/// (`docs/notes/vampire-grab.md` §2).
+const THROWS: usize = 0x14;
+const MONSTER_THROW: usize = 6;
+/// The grab state's hold, from the code.
+const GRIP_HOLD: usize = 55;
+const GRIP_HOLD_BLEND: u8 = 3;
+
+/// Raziel holding a stunned monster: taking hold of it, then holding it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Grips {
+    pub grab: Gait,
+    pub hold: Gait,
+    /// The blend back to the idle state after the throw.
+    pub release_blend: u8,
+}
+
+fn grips(data: &[u8], block: usize, animation: &SraAnimation) -> Option<Grips> {
+    let table = u32_at(data, block + THROWS).filter(|&table| table != 0)?;
+    let record = u32_at(data, table + 4 * MONSTER_THROW).filter(|&record| record != 0)?;
+    let byte = |at: usize| data.get(record + at).copied();
+    let (clip, blend) = (usize::from(byte(0)?), byte(1)?);
+    Some(Grips {
+        grab: Gait { clips: [clip, clip, 0], ..Gait::of([clip; 3], blend, animation)? },
+        hold: Gait { clips: [GRIP_HOLD, GRIP_HOLD, 0], looping: true, ..Gait::of([GRIP_HOLD; 3], GRIP_HOLD_BLEND, animation)? },
+        release_blend: byte(9)?,
+    })
+}
+
 /// Taking hold of a wall, holding still, stopping, and the moves up, down,
 /// to his left and to his right.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -409,7 +440,8 @@ impl PlayerMoves {
         let pelvis = rest_height(model, 1);
         let swims = swims(data, block, animation);
         let devours = devours(model, animation);
-        Some(Self { combos, clips, hand_radius, fidget_ticks, grab_ticks, flip_ticks, gaits, climbs, ledges, swims, devours, pelvis })
+        let grips = grips(data, block, animation);
+        Some(Self { combos, clips, hand_radius, fidget_ticks, grab_ticks, flip_ticks, gaits, climbs, ledges, swims, devours, grips, pelvis })
     }
 
     /// Read the player's `.SRA` from the `OBJECT` folder beside the archive.

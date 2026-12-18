@@ -163,6 +163,7 @@ pub(crate) mod tests {
             ledges: None,
             swims: None,
             devours: None,
+            grips: None,
             pelvis: 0,
         }
     }

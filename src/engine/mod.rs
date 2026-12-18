@@ -35,6 +35,7 @@ pub mod event_runtime;
 /// Doors and switches, and Raziel while he uses one.
 pub mod blocks;
 pub mod climb;
+pub mod grip;
 pub mod soul;
 pub mod swim;
 pub mod movers;

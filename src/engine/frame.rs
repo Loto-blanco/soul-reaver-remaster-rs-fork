@@ -192,6 +192,7 @@ use crate::engine::interaction::{
     ActivateTarget, InteractOutcome, InteractTrigger, InteractionLayer,
 };
 use crate::engine::follow_camera::{FollowCamera, Followed};
+use crate::engine::grip::{Flight, Grip};
 use crate::engine::soul::{Devour, Soul};
 use crate::engine::live::{LiveArena, LiveId, LiveObject};
 use crate::engine::monster::{Duty, GROUND_PROBE_DEPTH, MonsterBrain, MonsterSetup};
@@ -470,6 +471,13 @@ const MONSTER_STEP_HEIGHT: i32 = 128;
 
 /// Move a monster by its clip's step: stopped by walls, by the player's body
 /// and at the edge of the floor.
+/// `distance` ahead of `at` along a binary angle, across.
+fn step_ahead(at: [i32; 3], angle: i64, distance: i64) -> [i32; 2] {
+    let radians = angle as f64 * std::f64::consts::TAU / 4096.0;
+    let part = |value: f64| (distance as f64 * value).round() as i32;
+    [at[HORIZONTAL_A] + part(radians.cos()), at[HORIZONTAL_B] + part(radians.sin())]
+}
+
 fn monster_step(walls: &CollisionMesh, from: [i32; 3], step: [i32; 2], player: [i32; 3], body: Body) -> [i32; 3] {
     let mut delta = [0; 3];
     delta[HORIZONTAL_A] = step[0];
@@ -582,6 +590,8 @@ pub struct FrameState {
     monsters: BTreeMap<LiveId, MonsterBrain>,
     /// The souls out of dead bodies (`soul.rs`).
     souls: BTreeMap<LiveId, Soul>,
+    /// Monsters flying from his throw (`grip.rs`).
+    flights: BTreeMap<LiveId, Flight>,
     /// Whose turn it is to refresh its senses, and the monster that took it.
     sense_turns: SenseTurns,
     sense_turn: Option<LiveId>,
@@ -619,6 +629,8 @@ pub struct FrameState {
     player_swim: Option<crate::engine::swim::Swim>,
     /// Raziel sucking souls in (`soul.rs`).
     player_devour: Option<Devour>,
+    /// Raziel holding a stunned monster (`grip.rs`).
+    player_grip: Option<Grip>,
     climb_plays: u64,
     let_go_of_wall: bool,
     /// His ability bits; the Lost Levels and the demo give him a fixed set.
@@ -715,6 +727,7 @@ impl FrameState {
             cast: Cast::default(),
             monsters: BTreeMap::new(),
             souls: BTreeMap::new(),
+            flights: BTreeMap::new(),
             sense_turns: SenseTurns::default(),
             sense_turn: None,
             player_sight_point: [0; 3],
@@ -734,6 +747,7 @@ impl FrameState {
             player_ledge: None,
             player_swim: None,
             player_devour: None,
+            player_grip: None,
             climb_plays: 0,
             let_go_of_wall: false,
             player_abilities: 0,
@@ -932,6 +946,7 @@ impl FrameState {
         (self.player_climb, self.player_ledge, self.let_go_of_wall) = (None, None, false);
         self.player_swim = None;
         self.player_devour = None;
+        self.player_grip = None;
         // The abilities are the game's; a loose unit plays with the fixed set.
         if self.world.level.source.file.is_some() {
             self.player_abilities |= climb::LOOSE_ABILITIES;
@@ -1088,6 +1103,7 @@ impl FrameState {
         self.cast = Cast::default();
         self.monsters.clear();
         self.souls.clear();
+        self.flights.clear();
         self.sense_turns = SenseTurns::default();
         self.sense_turn = None;
         self.interaction.enter_unit();
@@ -1259,7 +1275,7 @@ impl FrameState {
             // The dying state: clip 214 with 3 interpolation frames, once.
             return Some(PlayerClip::once(214, 3));
         }
-        if let Some(clip) = self.climb_clip().or_else(|| self.swim_clip()).or_else(|| self.devour_clip()) {
+        if let Some(clip) = self.climb_clip().or_else(|| self.swim_clip()).or_else(|| self.devour_clip()).or_else(|| self.grip_clip()) {
             return Some(clip);
         }
         if let (Some(ledges), Some(hang)) = (self.player_moves.ledges.as_ref(), self.player_ledge.as_ref()) {
@@ -1849,6 +1865,7 @@ impl FrameState {
         let spectral = self.realm.player_plane() == crate::engine::realm::Plane::Spectral;
         let zone = self.world.level.unit_id;
         let mut births = Vec::new();
+        let mut drops = Vec::new();
         let awake: Vec<LiveId> = self
             .monsters
             .iter()
@@ -1880,7 +1897,12 @@ impl FrameState {
             }
             if let Some(damage) = act.damage {
                 if self.player.is_some() {
-                    self.player_health.hit(damage);
+                    // A blow that lands makes him drop what he holds.
+                    if self.player_health.hit(damage) {
+                        if let Some(grip) = self.player_grip.take() {
+                            drops.push(grip.monster);
+                        }
+                    }
                 } else {
                     self.guest_damage += damage;
                 }
@@ -1895,7 +1917,128 @@ impl FrameState {
         for soul in births {
             self.queue_spawn_soul(soul);
         }
+        let facing = self.player_facing.unwrap_or(1024);
+        for id in drops {
+            self.throw_monster(id, facing, crate::engine::grip::DROP_POWER);
+        }
+        self.tick_flights();
         self.tick_souls();
+    }
+
+    /// `0x1000003`: the monster leaves his hand along `angle`.
+    fn throw_monster(&mut self, id: LiveId, angle: i64, power: i64) {
+        let Some(brain) = self.monsters.get_mut(&id) else { return };
+        brain.throw();
+        // It turns back toward him (a monster looks along -y).
+        brain.face(angle + 0x400 + 0x800);
+        self.flights.insert(id, Flight::thrown(angle, power));
+    }
+
+    /// Thrown monsters fly: a wall stops them and they drop, the floor
+    /// lands them.
+    fn tick_flights(&mut self) {
+        let ids: Vec<LiveId> = self.flights.keys().copied().collect();
+        for id in ids {
+            let (Some(brain), Ok(object), Some(flight)) = (self.monsters.get_mut(&id), self.live.get_mut(id), self.flights.get_mut(&id)) else {
+                self.flights.remove(&id);
+                continue;
+            };
+            if !brain.flying() && !brain.entry_pending() {
+                self.flights.remove(&id);
+                continue;
+            }
+            let from = object.position;
+            let travel = flight.step();
+            let across = [travel[0], travel[1], 0];
+            let body = brain.setup.moves.as_ref().and_then(|moves| Body::of(&moves.body)).unwrap_or_default();
+            let mut to = self.world.collision.sweep(from, across, body);
+            let wanted = [from[0] + travel[0], from[1] + travel[1]];
+            if (to[0] - wanted[0]).abs() + (to[1] - wanted[1]).abs() > 1 {
+                brain.hit_wall();
+                flight.stop();
+            }
+            to[UP] = from[UP] + travel[UP];
+            let ground = if self.world.collision.has_ground() {
+                self.world.collision.ground_height(to[0], to[1], from[UP].max(to[UP]) + MONSTER_STEP_HEIGHT)
+            } else {
+                None
+            };
+            if travel[UP] < 0 && ground.is_some_and(|ground| ground >= to[UP]) {
+                to[UP] = ground.unwrap_or(to[UP]);
+                brain.land(flight.fall());
+                self.flights.remove(&id);
+            }
+            object.position = to;
+        }
+    }
+
+    /// The grab state: the attack button by a stunned monster in front of
+    /// him takes it; then he holds it, turns with the stick, and the button
+    /// again throws it. Returns whether he is in it.
+    fn tick_grip(&mut self) -> bool {
+        use crate::engine::grip::{Stage, ARC, HEIGHT, HELD_AHEAD, REACH, THROW_POWER};
+        let moves = Arc::clone(&self.player_moves);
+        let (Some(grips), Some(feet)) = (moves.grips.as_ref(), self.player_position()) else { return false };
+        let facing = self.player_facing.unwrap_or(1024);
+        let pressed = self.current_input.is_pressed(InputButton::Action);
+        if let Some(mut grip) = self.player_grip.take() {
+            let held = self.monsters.get(&grip.monster).is_some_and(|brain| brain.state() == crate::engine::monster_hurt::GRABBED);
+            if !held {
+                return false;
+            }
+            let [right, forward] = self.current_input.move_axis();
+            if right != 0 || forward != 0 {
+                if let Some(angle) = self.aim([right, forward]) {
+                    self.player_facing = Some(angle);
+                }
+            }
+            let facing = self.player_facing.unwrap_or(facing);
+            grip.tick(grips);
+            if grip.stage == Stage::Hold && pressed {
+                self.throw_monster(grip.monster, facing, THROW_POWER);
+                return true;
+            }
+            let [x, y] = step_ahead(feet, facing, HELD_AHEAD);
+            if let Ok(object) = self.live.get_mut(grip.monster) {
+                object.position = [x, y, feet[UP]];
+            }
+            if let Some(brain) = self.monsters.get_mut(&grip.monster) {
+                brain.face(facing + 0x400 + 0x800);
+            }
+            self.player_grip = Some(grip);
+            return true;
+        }
+        let free = self.player_grounded
+            && self.player_jump.is_none()
+            && self.player_swing.is_none()
+            && self.player_use.is_none()
+            && self.player_hold.is_none();
+        if !free || !pressed {
+            return false;
+        }
+        let near = self.monsters.iter().filter(|(_, brain)| brain.grabbable()).find_map(|(id, _)| {
+            let at = self.live.get(*id).ok()?.position;
+            let gap = [0, 1].map(|axis| i64::from(at[axis] - feet[axis]));
+            let distance = crate::engine::player_health::approx_distance(gap[0], gap[1]);
+            let toward = crate::engine::perception::facing_toward(feet, at) - 0x400;
+            let off = crate::engine::player_physics::angle_diff(facing, toward).abs();
+            (distance < REACH && i64::from(at[UP] - feet[UP]).abs() < HEIGHT && off <= ARC / 2).then_some(*id)
+        });
+        let Some(id) = near else { return false };
+        if let Some(brain) = self.monsters.get_mut(&id) {
+            brain.grab(facing + 0x400 + 0x800);
+        }
+        self.player_crouching = false;
+        self.climb_plays += 1;
+        self.player_grip = Some(Grip::start(grips, id, self.climb_plays));
+        true
+    }
+
+    fn grip_clip(&self) -> Option<PlayerClip> {
+        let (grips, grip) = (self.player_moves.grips.as_ref()?, self.player_grip.as_ref()?);
+        let gait = grip.gait(grips);
+        let clip = if gait.looping { PlayerClip::looped(gait.clips[0], gait.blend) } else { PlayerClip::once(gait.clips[0], gait.blend) };
+        Some(PlayerClip { serial: grip.play.serial(), sections: Some(gait.clips), leave_frames: grips.release_blend, ..clip })
     }
 
     fn queue_spawn_soul(&mut self, soul: Soul) {
@@ -2981,7 +3124,7 @@ impl FrameState {
         if self.tick_swim(player, plane) {
             return;
         }
-        if self.tick_devour() {
+        if self.tick_devour() || self.tick_grip() {
             self.player_moving = false;
             return;
         }
@@ -3701,6 +3844,7 @@ impl FrameState {
                 self.cast.leave(id);
                 self.monsters.remove(&id);
                 self.souls.remove(&id);
+                self.flights.remove(&id);
                 self.switches.remove(&id);
                 self.movers.remove(&id);
                 self.blocks.remove(&id);
