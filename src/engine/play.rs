@@ -2022,7 +2022,7 @@ pub(super) fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedC
                     counts.unresolved += 1;
                 }
                 let switch = asset.and_then(|asset| asset.switch.clone());
-                let moves = asset.map(|asset| (asset.header, asset.shape.clone(), asset.manner, asset.block, asset.weapon));
+                let moves = asset.map(|asset| (asset.header, asset.shape.clone(), asset.manner, asset.block, asset.weapon.clone()));
                 let known = (loaded, actor, class, monster, switch, moves);
                 resolved.insert(name.clone(), known.clone());
                 known
@@ -2037,7 +2037,7 @@ pub(super) fn boot_world(frame: &mut FrameState, bigfile: &Path) -> Result<SeedC
             let home = record.position.map(i32::from);
             let manner = Manner { light: record.light_groups, ..moves.as_ref().map_or(Manner::default(), |moves| moves.2) };
             let block = moves.as_ref().and_then(|moves| Some(Block::new(moves.3?, moves.1.clone())));
-            let weapon = moves.as_ref().and_then(|moves| moves.4);
+            let weapon = moves.as_ref().and_then(|moves| moves.4.clone());
             let mover = paths
                 .get(&slot)
                 .zip(moves)

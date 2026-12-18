@@ -104,6 +104,8 @@ body a hand touches takes the blow, and that attack hits no one else.
 table. Reach is not a number anywhere: it is the path of the hands in the clip
 plus its root travel.
 
-**Not modelled:** held weapons and the Soul Reaver, the special moves, the glow,
+Held weapons: `weapons.md` §5.
+
+**Not modelled:** the Soul Reaver, the special moves, the glow,
 attacks from the crouch, aiming at a locked enemy, and the original's blend when
 only the torso changes its clip.

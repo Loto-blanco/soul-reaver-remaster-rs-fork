@@ -2,6 +2,7 @@
 //! record of a combo he plays, when the next one starts and how far the clip
 //! carries him.
 
+use crate::engine::weapons::Weapon;
 use crate::engine::frame::PlayerClip;
 use crate::engine::monster_fight::Play;
 use crate::engine::monster_hurt::Blow;
@@ -95,16 +96,33 @@ impl Swing {
             .collect()
     }
 
+    /// The spheres of a held weapon that can hit now, in the model's frame,
+    /// until one lands: those of the segments the open hands turn on.
+    pub fn edges(&self, moves: &PlayerMoves, weapon: &Weapon) -> Vec<([i32; 3], i32)> {
+        let Some((_, clip)) = self.record(moves).filter(|_| !self.landed) else { return Vec::new() };
+        let time = self.play.time();
+        let open = clip.open_hands(time);
+        weapon
+            .edges
+            .iter()
+            .filter(|edge| edge.hands & open != 0)
+            .filter_map(|edge| Some((clip.held_at(edge.centre, time)?, edge.radius)))
+            .collect()
+    }
+
     /// Which attack of its combo this is, from 0.
     pub fn step(&self) -> usize {
         self.step
     }
 
     /// What the attack does to the first body it meets. It hits no more.
-    pub fn land(&mut self, moves: &PlayerMoves, from: [i32; 3]) -> Option<Blow> {
+    /// With a weapon in hand the damage is the weapon's, scaled by the
+    /// attack's; the push stays the attack's.
+    pub fn land(&mut self, moves: &PlayerMoves, from: [i32; 3], weapon: Option<&Weapon>) -> Option<Blow> {
         self.landed = true;
         let (attack, _) = self.record(moves)?;
-        Some(Blow { from, damage: attack.damage, push_distance: attack.push_distance, push_frames: attack.push_frames })
+        let damage = weapon.map_or(attack.damage, |weapon| weapon.damage(attack.damage));
+        Some(Blow { from, damage, push_distance: attack.push_distance, push_frames: attack.push_frames })
     }
 
     /// The clip to show.
@@ -146,6 +164,7 @@ pub(crate) mod tests {
             },
             switches: vec![(100, 1, true), (500, 1, false)],
             hands: [vec![[0, -200, 300]; 10], vec![[0, 0, 300]; 10]],
+            held: vec![[[0x1000, 0, 0, 0], [0, 0x1000, 0, -200], [0, 0, 0x1000, 300]]; 10],
         };
         let mut combos = vec![Vec::new(); 11];
         combos[STANDING] = vec![attack(132, 1, 8), attack(133, 2, 8), attack(134, 20, 15)];
@@ -206,7 +225,7 @@ pub(crate) mod tests {
             swing.tick(&moves, false, false);
         }
         assert_eq!(swing.hands(&moves), [([0, -200, 300], 47)]);
-        let blow = swing.land(&moves, [1, 2, 3]).expect("blow");
+        let blow = swing.land(&moves, [1, 2, 3], None).expect("blow");
         assert_eq!((blow.from, blow.damage, blow.push_distance), ([1, 2, 3], 0x1000, 200));
         assert_eq!(swing.hands(&moves), []);
     }
@@ -243,5 +262,25 @@ pub(crate) mod tests {
             travel += swing.tick(&moves, false, false).travel[1];
         }
         assert_eq!(travel, -100, "the second clip lunges");
+    }
+
+    #[test]
+    fn a_held_weapon_strikes_with_its_own_spheres_and_damage() {
+        use crate::engine::weapons::{Edge, LEFT, RIGHT};
+        let moves = moves();
+        let edge = |hands, z| Edge { hands, centre: [0, 0, z], radius: 110 };
+        let staff = Weapon {
+            kind: 0x201, damage: 0x2000, alt_damage: 0x1000, class: 1, lit: false,
+            segments: [0, 0, 2], edges: vec![edge(RIGHT, 400), edge(LEFT, 100)],
+        };
+        let mut swing = Swing::start(&moves, STANDING, 1).expect("swing");
+        assert_eq!(swing.edges(&moves, &staff), [], "the hand is not on yet");
+        while swing.hands(&moves).is_empty() {
+            swing.tick(&moves, false, false);
+        }
+        assert_eq!(swing.edges(&moves, &staff), [([0, -200, 700], 110)], "only the segment of the open hand");
+        let blow = swing.land(&moves, [0; 3], Some(&staff)).expect("blow");
+        assert_eq!((blow.damage, blow.push_distance), (0x2000, 200));
+        assert_eq!(swing.edges(&moves, &staff), [], "it hits once");
     }
 }

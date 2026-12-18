@@ -88,6 +88,9 @@ pub struct AttackClip {
     pub switches: Vec<(i64, u16, bool)>,
     /// Where each hand's sphere is at every key, in the model's frame.
     pub hands: [Vec<[i32; 3]>; 2],
+    /// Bone 49, which holds a weapon, at every key: its rotation (`0x1000`
+    /// = 1) and its place, a row each.
+    pub held: Vec<[[i32; 4]; 3]>,
 }
 
 impl AttackClip {
@@ -108,6 +111,21 @@ impl AttackClip {
         let step = self.motion.key_time.max(1);
         let key = usize::try_from(time / step).ok()?.min(keys.len().checked_sub(1)?);
         let (from, to) = (keys[key], *keys.get(key + 1).unwrap_or(&keys[key]));
+        let part = (time - key as i64 * step).min(step);
+        Some([0, 1, 2].map(|axis| {
+            let (from, to) = (i64::from(from[axis]), i64::from(to[axis]));
+            (from + (to - from) * part / step) as i32
+        }))
+    }
+
+    /// Where a point of a held weapon is at a clip time, in the model's frame.
+    pub fn held_at(&self, point: [i32; 3], time: i64) -> Option<[i32; 3]> {
+        let place = |node: &[[i32; 4]; 3]| {
+            node.map(|row| ((0..3).map(|axis| i64::from(row[axis]) * i64::from(point[axis])).sum::<i64>() >> 12) as i32 + row[3])
+        };
+        let step = self.motion.key_time.max(1);
+        let key = usize::try_from(time / step).ok()?.min(self.held.len().checked_sub(1)?);
+        let (from, to) = (place(&self.held[key]), place(self.held.get(key + 1).unwrap_or(&self.held[key])));
         let part = (time - key as i64 * step).min(step);
         Some([0, 1, 2].map(|axis| {
             let (from, to) = (i64::from(from[axis]), i64::from(to[axis]));
@@ -479,6 +497,7 @@ fn read_clip(attack: &PlayerAttack, model: &ObjectModel, animation: &SraAnimatio
     let hierarchy = BoneHierarchy::from_parents(parents);
     let locals: Vec<[f32; 3]> = model.bones.iter().map(|bone| bone.local.map(f32::from)).collect();
     let mut hands = [Vec::new(), Vec::new()];
+    let mut held = Vec::new();
     for key in 0..animation.frame_count_of(attack.clip).ok()? {
         let frame = animation.decode_clip_index(attack.clip, key).ok()?;
         let world = pose::compose_with_locals(&hierarchy, &animation.poses(&frame), &locals);
@@ -486,6 +505,13 @@ fn read_clip(attack: &PlayerAttack, model: &ObjectModel, animation: &SraAnimatio
             let bone = world.get(HAND_BONES[hand])?;
             let at = pose::PoseMatrix { translation: centres[hand].map(|axis| axis as f32), ..pose::PoseMatrix::identity() };
             keys.push(bone.then(&at).translation.map(|axis| axis as i32));
+        }
+        if let Some(node) = world.get(HAND) {
+            let scale = |value: f32| (value * node.scale * 4096.0).round() as i32;
+            held.push([0, 1, 2].map(|row| {
+                let [a, b, c] = node.rotation[row].map(scale);
+                [a, b, c, node.translation[row] as i32]
+            }));
         }
     }
     let word = |data: &[u8], at: usize| data.get(at..at + 2).map(|word| u16::from_le_bytes([word[0], word[1]]));
@@ -500,5 +526,5 @@ fn read_clip(attack: &PlayerAttack, model: &ObjectModel, animation: &SraAnimatio
         })
         .collect();
     switches.sort_by_key(|&(time, _, _)| time);
-    Some(AttackClip { motion, switches, hands })
+    Some(AttackClip { motion, switches, hands, held })
 }

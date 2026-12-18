@@ -1852,6 +1852,7 @@ impl FrameState {
         let pressed = self.current_input.is_pressed(InputButton::Action) && !self.action_taken;
         if self.player_swing.is_none() && pressed && !self.player_crouching {
             let combo = if self.player_moving && stick.is_some() { RUNNING } else { STANDING };
+            let combo = self.held_weapon().map_or(combo, |weapon| weapon.combo(combo));
             self.player_swing = Swing::start(&moves, combo, self.player_swings + 1);
             if self.player_swing.is_some() {
                 self.player_swings += 1;
@@ -2178,6 +2179,9 @@ impl FrameState {
                 .filter(|(_, weapon)| weapon.liftable())
                 .filter_map(|(&id, weapon)| {
                     let at = self.live.get(id).ok()?.position;
+                    if self.pinned(at) {
+                        return None;
+                    }
                     let gap = [0, 1].map(|axis| i64::from(at[axis] - feet[axis]));
                     let distance = crate::engine::player_health::approx_distance(gap[0], gap[1]);
                     let rise = at[UP] - feet[UP];
@@ -2198,6 +2202,17 @@ impl FrameState {
             object.rotation[2] = ((facing + 0x400) & 0xfff) as i16;
         }
         taken
+    }
+
+    /// A weapon at `at` runs through a body: one placed dead (behaviour 13)
+    /// on it holds it, and no one else can take it.
+    fn pinned(&self, at: [i32; 3]) -> bool {
+        use crate::engine::weapons::PINNED;
+        self.monsters.iter().any(|(id, brain)| {
+            brain.setup.initial_behaviour == crate::engine::weapons::PLACED_DEAD
+                && brain.state() == crate::engine::monster_hurt::DEAD
+                && self.live.get(*id).is_ok_and(|monster| (0..3).all(|axis| (monster.position[axis] - at[axis]).abs() < PINNED))
+        })
     }
 
     /// His hand opens: the weapon falls to the floor below it.
@@ -2361,14 +2376,24 @@ impl FrameState {
         };
         // The model looks along -y, Raziel's angle 0 along +x.
         let facing = self.player_facing.unwrap_or(1024) + 0x400;
-        let hands = swing.hands(&self.player_moves).into_iter();
-        hands.map(|(at, radius)| (perception::body_point(position, at, facing), radius)).collect()
+        // A weapon in hand strikes instead of his hands.
+        let hands = match self.held_weapon() {
+            Some(weapon) => swing.edges(&self.player_moves, weapon),
+            None => swing.hands(&self.player_moves),
+        };
+        hands.into_iter().map(|(at, radius)| (perception::body_point(position, at, facing), radius)).collect()
+    }
+
+    /// The record of the weapon in his hand.
+    fn held_weapon(&self) -> Option<&crate::engine::weapons::Weapon> {
+        self.weapons.get(&self.player_held?)
     }
 
     /// Spend the blow of the attack in progress.
     fn land(&mut self) -> Option<Blow> {
         let from = self.player_position()?;
-        self.player_swing.as_mut()?.land(&self.player_moves, from)
+        let weapon = self.player_held.and_then(|held| self.weapons.get(&held));
+        self.player_swing.as_mut()?.land(&self.player_moves, from, weapon)
     }
 
     /// The first monster of the player's plane that one of `hands` touches.
