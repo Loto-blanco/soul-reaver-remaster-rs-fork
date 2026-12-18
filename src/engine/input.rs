@@ -27,11 +27,13 @@ pub enum InputButton {
     Shift = 6,
     /// Crouch (held with `Jump` for the high jump). The window binds `C`.
     Crouch = 7,
+    /// Sucks souls in while held. The window binds `V`.
+    Devour = 8,
 }
 
 impl InputButton {
     /// Number of buttons in [`InputButton::ALL`].
-    pub const COUNT: usize = 8;
+    pub const COUNT: usize = 9;
 
     /// Every button in stable code order.
     pub const ALL: [Self; Self::COUNT] = [
@@ -43,6 +45,7 @@ impl InputButton {
         Self::Jump,
         Self::Shift,
         Self::Crouch,
+        Self::Devour,
     ];
 
     /// Stable bit for this button.
@@ -230,7 +233,7 @@ mod tests {
             assert_eq!(button.code() as usize, code);
             assert_eq!(button.bit(), 1 << code);
         }
-        assert_eq!(InputButton::COUNT, 8);
+        assert_eq!(InputButton::COUNT, 9);
     }
 
     #[test]

@@ -162,6 +162,7 @@ pub(crate) mod tests {
             climbs: None,
             ledges: None,
             swims: None,
+            devours: None,
             pelvis: 0,
         }
     }

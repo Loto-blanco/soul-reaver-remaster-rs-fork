@@ -192,6 +192,7 @@ use crate::engine::interaction::{
     ActivateTarget, InteractOutcome, InteractTrigger, InteractionLayer,
 };
 use crate::engine::follow_camera::{FollowCamera, Followed};
+use crate::engine::soul::{Devour, Soul};
 use crate::engine::live::{LiveArena, LiveId, LiveObject};
 use crate::engine::monster::{Duty, GROUND_PROBE_DEPTH, MonsterBrain, MonsterSetup};
 use crate::engine::climb::{self, Climb};
@@ -439,6 +440,8 @@ pub struct DeferredSpawn {
     pub monster: Option<MonsterSetup>,
     /// Its place among the records, their flags, and how the model starts.
     pub role: Option<(usize, u32, Manner)>,
+    /// A soul out of a dead body.
+    pub soul: Option<Soul>,
 }
 
 /// What the frame driver can fail on.
@@ -577,6 +580,8 @@ pub struct FrameState {
     cast: Cast,
     /// Live monsters' AI states (`docs/notes/monster-params.md`).
     monsters: BTreeMap<LiveId, MonsterBrain>,
+    /// The souls out of dead bodies (`soul.rs`).
+    souls: BTreeMap<LiveId, Soul>,
     /// Whose turn it is to refresh its senses, and the monster that took it.
     sense_turns: SenseTurns,
     sense_turn: Option<LiveId>,
@@ -612,6 +617,8 @@ pub struct FrameState {
     player_ledge: Option<climb::Hang>,
     /// Raziel swimming (`swim.rs`).
     player_swim: Option<crate::engine::swim::Swim>,
+    /// Raziel sucking souls in (`soul.rs`).
+    player_devour: Option<Devour>,
     climb_plays: u64,
     let_go_of_wall: bool,
     /// His ability bits; the Lost Levels and the demo give him a fixed set.
@@ -707,6 +714,7 @@ impl FrameState {
             anchors: BTreeMap::new(),
             cast: Cast::default(),
             monsters: BTreeMap::new(),
+            souls: BTreeMap::new(),
             sense_turns: SenseTurns::default(),
             sense_turn: None,
             player_sight_point: [0; 3],
@@ -725,6 +733,7 @@ impl FrameState {
             player_climb: None,
             player_ledge: None,
             player_swim: None,
+            player_devour: None,
             climb_plays: 0,
             let_go_of_wall: false,
             player_abilities: 0,
@@ -922,6 +931,7 @@ impl FrameState {
         self.player_grounded = false;
         (self.player_climb, self.player_ledge, self.let_go_of_wall) = (None, None, false);
         self.player_swim = None;
+        self.player_devour = None;
         // The abilities are the game's; a loose unit plays with the fixed set.
         if self.world.level.source.file.is_some() {
             self.player_abilities |= climb::LOOSE_ABILITIES;
@@ -1077,6 +1087,7 @@ impl FrameState {
         self.anchors.clear();
         self.cast = Cast::default();
         self.monsters.clear();
+        self.souls.clear();
         self.sense_turns = SenseTurns::default();
         self.sense_turn = None;
         self.interaction.enter_unit();
@@ -1248,7 +1259,7 @@ impl FrameState {
             // The dying state: clip 214 with 3 interpolation frames, once.
             return Some(PlayerClip::once(214, 3));
         }
-        if let Some(clip) = self.climb_clip().or_else(|| self.swim_clip()) {
+        if let Some(clip) = self.climb_clip().or_else(|| self.swim_clip()).or_else(|| self.devour_clip()) {
             return Some(clip);
         }
         if let (Some(ledges), Some(hang)) = (self.player_moves.ledges.as_ref(), self.player_ledge.as_ref()) {
@@ -1617,6 +1628,7 @@ impl FrameState {
             anchor: None,
             monster: None,
             role: None,
+            soul: None,
         });
     }
 
@@ -1660,6 +1672,7 @@ impl FrameState {
             anchor: RealmAnchor::new(position, spectral_offset),
             monster,
             role: None,
+            soul: None,
         });
     }
 
@@ -1835,6 +1848,7 @@ impl FrameState {
         let acts = |id: LiveId, brain: &MonsterBrain| !self.frozen && self.cast.free(id) || brain.duty() && !self.cast.away(id);
         let spectral = self.realm.player_plane() == crate::engine::realm::Plane::Spectral;
         let zone = self.world.level.unit_id;
+        let mut births = Vec::new();
         let awake: Vec<LiveId> = self
             .monsters
             .iter()
@@ -1871,10 +1885,105 @@ impl FrameState {
                     self.guest_damage += damage;
                 }
             }
+            if let Some(juice) = brain.soul() {
+                births.push(Soul::born(object.position, juice));
+            }
             if brain.gone() {
                 self.despawn_queue.push(*id);
             }
         }
+        for soul in births {
+            self.queue_spawn_soul(soul);
+        }
+        self.tick_souls();
+    }
+
+    fn queue_spawn_soul(&mut self, soul: Soul) {
+        self.spawn_queue.push(DeferredSpawn {
+            name: "soul".into(),
+            class: None,
+            position: soul.position(),
+            rotation: [0; 3],
+            switch: None,
+            mover: None,
+            block: None,
+            actor: None,
+            anchor: None,
+            monster: None,
+            role: None,
+            soul: Some(soul),
+        });
+    }
+
+    /// The souls float, fade into the spectral realm, and fly to him while
+    /// he sucks them in. One in another realm is not there.
+    fn tick_souls(&mut self) {
+        let spectral = self.realm.player_plane() == crate::engine::realm::Plane::Spectral;
+        let moves = Arc::clone(&self.player_moves);
+        let mouth = match (moves.devours.as_ref(), self.player_devour.as_ref(), self.player_position()) {
+            (Some(devours), Some(devour), Some(feet)) if devour.sucking() => Some([feet[0], feet[1], feet[2] + devours.height]),
+            _ => None,
+        };
+        let mut eaten = Vec::new();
+        for (id, soul) in &mut self.souls {
+            let Ok(object) = self.live.get_mut(*id) else { continue };
+            object.visible = soul.spectral == spectral;
+            if !object.visible || self.frozen {
+                continue;
+            }
+            let near = |point: [i32; 3]| {
+                let gap = [0, 1, 2].map(|axis| f64::from(point[axis] - object.position[axis]));
+                (gap.iter().map(|part| part * part).sum::<f64>().sqrt() as i64) < crate::engine::soul::REACH
+            };
+            if soul.tick(mouth.filter(|&point| near(point))) {
+                eaten.push((*id, soul.juice));
+            }
+            object.position = soul.position();
+        }
+        let plane = self.realm.player_plane();
+        for (id, juice) in eaten {
+            self.souls.remove(&id);
+            self.despawn_queue.push(id);
+            self.player_health.devour(plane, juice);
+            if let (Some(devours), Some(devour)) = (moves.devours.as_ref(), self.player_devour.as_mut()) {
+                devour.gulp(devours);
+            }
+        }
+    }
+
+    /// The soul suck state: the button, standing on the ground, starts it;
+    /// he stands while it lasts. Returns whether he is in it.
+    fn tick_devour(&mut self) -> bool {
+        let moves = Arc::clone(&self.player_moves);
+        let Some(devours) = moves.devours.as_ref() else { return false };
+        let held = self.current_input.is_held(InputButton::Devour);
+        if let Some(mut devour) = self.player_devour.take() {
+            if devour.tick(devours, held) {
+                self.player_devour = Some(devour);
+                return true;
+            }
+            return false;
+        }
+        // Standing, walking and crouching states all take the button.
+        let free = self.player_grounded
+            && self.player_jump.is_none()
+            && self.player_swing.is_none()
+            && self.player_use.is_none()
+            && self.player_hold.is_none();
+        if free && self.current_input.is_pressed(InputButton::Devour) {
+            self.player_crouching = false;
+            self.climb_plays += 1;
+            self.player_devour = Some(Devour::start(devours, self.climb_plays));
+            return true;
+        }
+        false
+    }
+
+    fn devour_clip(&self) -> Option<PlayerClip> {
+        let (devours, devour) = (self.player_moves.devours.as_ref()?, self.player_devour.as_ref()?);
+        let gait = devour.stage.gait(devours);
+        let clip = if gait.looping { PlayerClip::looped(gait.clips[1], devour.blend) } else { PlayerClip::once(gait.clips[1], devour.blend) };
+        Some(PlayerClip { serial: devour.play.serial(), sections: Some(gait.clips), ..clip })
     }
 
     /// The player as the monsters notice him.
@@ -2872,6 +2981,10 @@ impl FrameState {
         if self.tick_swim(player, plane) {
             return;
         }
+        if self.tick_devour() {
+            self.player_moving = false;
+            return;
+        }
         let used = self.tick_use(player);
         let busy = used.is_some();
         let [right, forward] = if busy { [0; 2] } else { self.current_input.move_axis() };
@@ -3587,6 +3700,7 @@ impl FrameState {
                 self.anchors.remove(&id);
                 self.cast.leave(id);
                 self.monsters.remove(&id);
+                self.souls.remove(&id);
                 self.switches.remove(&id);
                 self.movers.remove(&id);
                 self.blocks.remove(&id);
@@ -3636,6 +3750,9 @@ impl FrameState {
             }
             if let Some(anchor) = spawn.anchor {
                 self.anchors.insert(id, anchor);
+            }
+            if let Some(soul) = spawn.soul {
+                self.souls.insert(id, soul);
             }
             if let Some(setup) = spawn.monster {
                 let on_ground = self.monster_on_ground(position, &setup);
@@ -5280,6 +5397,42 @@ mod tests {
         let mut frame = FrameState::new(world);
         frame.set_player_moves(super::PlayerMoves { pelvis: 317, ..Default::default() });
         frame
+    }
+
+    #[test]
+    fn holding_the_button_he_sucks_in_a_soul_and_gains_health() {
+        use crate::engine::soul::{Soul, Stage, HUMAN_JUICE};
+        use crate::monster_moves::MonsterClip;
+        use crate::player_moves::{Devours, Gait};
+        let mut frame = FrameState::new(world_with_floor(0, 0));
+        let gait = |clip: usize| Gait {
+            clips: [0, clip, 0],
+            blend: 0,
+            looping: clip == 79,
+            motion: MonsterClip { speed: 0x1000, blend: 0, start: 0, key_time: 100, tail: 100, root: vec![[0; 3]; 9] },
+        };
+        let devours = Devours { draw: gait(78), hold: gait(79), gulp: gait(80), close: gait(47), height: 500 };
+        frame.set_player_moves(super::PlayerMoves { devours: Some(devours), ..Default::default() });
+        run(&mut frame, 0, 10);
+        frame.player_health.hit(0x4000);
+        let before = frame.player_health();
+        frame.queue_spawn_soul(Soul::born([1500, 0, 0], HUMAN_JUICE));
+        run(&mut frame, 10, 2);
+        assert_eq!(frame.souls.len(), 1, "the soul is out");
+        frame.queue_input(InputEvent::press(InputButton::Devour));
+        tick(&mut frame, 12);
+        assert_eq!(frame.player_clip().and_then(|clip| clip.sections), Some([0, 78, 0]), "he raises his hands");
+        run(&mut frame, 13, 150);
+        assert!(frame.souls.is_empty(), "it flew to him");
+        // A fifth of a bar, less what material health loses meanwhile.
+        let gained = frame.player_health() - before;
+        assert!((19_500..=20_000).contains(&gained), "{gained}");
+        assert!(frame.player_devour.as_ref().is_some_and(|devour| devour.stage != Stage::Draw));
+        frame.queue_input(InputEvent::release(InputButton::Devour));
+        tick(&mut frame, 163);
+        assert_eq!(frame.player_clip().map(|clip| clip.clip), Some(47), "his hands close");
+        run(&mut frame, 164, 30);
+        assert!(frame.player_devour.is_none());
     }
 
     #[test]

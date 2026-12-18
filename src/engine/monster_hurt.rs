@@ -46,6 +46,8 @@ pub struct Hurt {
     stunned_until: u64,
     weak_until: u64,
     dead_since: u64,
+    /// Its soul has come out.
+    souled: bool,
 }
 
 fn ticks(ms: i16) -> u64 {
@@ -69,6 +71,17 @@ impl MonsterBrain {
     /// It lies or is falling dead: it no longer blocks or gets hit.
     pub fn defeated(&self) -> bool {
         matches!(self.state(), DYING | DEAD)
+    }
+
+    /// Once, when it lies dead: what its soul gives (`MON_DeadEntry`, which
+    /// calls `MON_BirthSoul`). Only humans die; a vampire's soul comes out
+    /// when something finishes it, which is not reproduced yet.
+    pub fn soul(&mut self) -> Option<i16> {
+        if self.state() != DEAD || self.hurt.souled {
+            return None;
+        }
+        self.hurt.souled = true;
+        Some(crate::engine::soul::HUMAN_JUICE)
     }
 
     /// Its body has lain long enough to disappear.

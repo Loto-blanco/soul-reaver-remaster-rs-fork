@@ -136,6 +136,8 @@ pub struct PlayerMoves {
     pub ledges: Option<[Gait; 3]>,
     /// The swim clips and tuning.
     pub swims: Option<Swims>,
+    /// The clips of the soul suck state.
+    pub devours: Option<Devours>,
     /// How high his bone 1 (the pelvis) is above his root at rest; the
     /// water depth is measured there.
     pub pelvis: i32,
@@ -251,6 +253,37 @@ fn swims(data: &[u8], block: usize, animation: &SraAnimation) -> Option<Swims> {
         dive: once([64; 3], 3)?,
         coil: gait([65; 3], 9)?,
         dart: once([67; 3], 3)?,
+    })
+}
+
+/// The soul suck state (`docs/notes/souls.md` §3). His upper body plays
+/// them; the other two sections stand.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Devours {
+    /// Raising the hands; its event at [`DEVOUR_FROM`] starts the suck.
+    pub draw: Gait,
+    pub hold: Gait,
+    /// A soul reached him.
+    pub gulp: Gait,
+    /// The button let go.
+    pub close: Gait,
+    /// How high his bone 15, which the souls fly to, is at rest.
+    pub height: i32,
+}
+
+/// Clip 78's event (type 2, value 3) that starts the suck.
+pub const DEVOUR_FROM: i64 = 450;
+
+fn devours(model: &ObjectModel, animation: &SraAnimation) -> Option<Devours> {
+    let upper = |clip: usize, blend: u8, looping: bool| {
+        Some(Gait { clips: [0, clip, 0], looping, ..Gait::of([clip; 3], blend, animation)? })
+    };
+    Some(Devours {
+        draw: upper(78, 4, false)?,
+        hold: upper(79, 0, true)?,
+        gulp: upper(80, 2, false)?,
+        close: upper(47, 3, false)?,
+        height: rest_height(model, 15),
     })
 }
 
@@ -375,7 +408,8 @@ impl PlayerMoves {
         })();
         let pelvis = rest_height(model, 1);
         let swims = swims(data, block, animation);
-        Some(Self { combos, clips, hand_radius, fidget_ticks, grab_ticks, flip_ticks, gaits, climbs, ledges, swims, pelvis })
+        let devours = devours(model, animation);
+        Some(Self { combos, clips, hand_radius, fidget_ticks, grab_ticks, flip_ticks, gaits, climbs, ledges, swims, devours, pelvis })
     }
 
     /// Read the player's `.SRA` from the `OBJECT` folder beside the archive.
