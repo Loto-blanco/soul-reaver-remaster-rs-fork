@@ -164,6 +164,8 @@ pub struct PlayerMoves {
     pub drops: Vec<Option<Gait>>,
     /// Running a vampire through with a staff (`docs/notes/weapons.md` §6).
     pub stab: Option<Gait>,
+    /// Setting fire to one with a torch.
+    pub torch: Option<Gait>,
     /// Throwing a weapon of class 1, 2 and 3.
     pub tosses: Vec<Option<TossMoves>>,
     /// His bone 49 at rest: the node a weapon in his hand hangs from.
@@ -324,6 +326,8 @@ const DROPS: [usize; 4] = [0, 0x53, 0x69, 99];
 const LIFT_BLEND: u8 = 3;
 /// The clip that runs a vampire through, from the code.
 const STAB: usize = 59;
+/// The same with a burning torch; it starts without a blend.
+const TORCH: usize = 138;
 pub const HAND: usize = 49;
 /// The throw records (`+0x14`); the seventh is the one of a held monster
 /// (`docs/notes/vampire-grab.md` §2).
@@ -529,9 +533,10 @@ impl PlayerMoves {
         let torso = |clips: &[usize]| clips.iter().map(|&clip| (clip != 0).then(|| Gait::of([clip; 3], LIFT_BLEND, animation)).flatten()).collect();
         let (lifts, drops) = (torso(&LIFTS), torso(&DROPS));
         let stab = Gait::of([STAB; 3], LIFT_BLEND, animation).map(|gait| Gait { clips: [STAB, STAB, 0], ..gait });
+        let torch = Gait::of([TORCH; 3], 0, animation).map(|gait| Gait { clips: [TORCH, TORCH, 0], ..gait });
         let tosses = (1..=3).map(|class| toss(data, block, class, model, animation)).collect();
         let hand = crate::object::bone_rest_position(model, HAND).unwrap_or_default();
-        Some(Self { combos, clips, hand_radius, fidget_ticks, grab_ticks, flip_ticks, gaits, climbs, ledges, swims, devours, grips, lifts, drops, stab, tosses, hand, pelvis })
+        Some(Self { combos, clips, hand_radius, fidget_ticks, grab_ticks, flip_ticks, gaits, climbs, ledges, swims, devours, grips, lifts, drops, stab, torch, tosses, hand, pelvis })
     }
 
     /// Read the player's `.SRA` from the `OBJECT` folder beside the archive.

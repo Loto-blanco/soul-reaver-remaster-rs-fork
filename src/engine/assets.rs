@@ -64,6 +64,8 @@ pub struct ModelAsset {
     pub block: Option<u16>,
     /// What makes it a weapon Raziel picks up.
     pub weapon: Option<crate::engine::weapons::Weapon>,
+    /// The fire it is, if it lights torches.
+    pub fire: Option<std::sync::Arc<crate::switch_data::Fire>>,
     /// The flags of its header, and what it is solid with.
     pub header: u32,
     pub shape: crate::engine::movers::Shape,
@@ -194,6 +196,7 @@ impl AssetSource for ImmediateSource {
                 .then(|| crate::player_moves::PlayerMoves::load(&self.path, &bytes, &model))
                 .flatten();
             let switch = crate::switch_data::SwitchModel::load(&self.path, &bytes, &model).map(std::sync::Arc::new);
+            let fire = crate::switch_data::Fire::load(&self.path, &bytes, &model).map(std::sync::Arc::new);
             let weapon = crate::engine::weapons::weapon_of(&bytes).map(|weapon| weapon.with_edges(&model, &object::spheres(&bytes)));
             return Ok(AssetCompletion::Loaded(
                 request.clone(),
@@ -207,6 +210,7 @@ impl AssetSource for ImmediateSource {
                     switch,
                     block: crate::engine::blocks::block_kind(&bytes),
                     weapon,
+                    fire,
                     header: object::header_flags(&bytes),
                     manner: crate::engine::cast::Manner::of(&bytes, matches!(class, RenderClass::Raziel | RenderClass::Monster)),
                     shape: object::solid_triangles(&bytes).into(),

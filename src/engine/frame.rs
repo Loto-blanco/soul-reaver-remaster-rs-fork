@@ -433,6 +433,8 @@ pub struct DeferredSpawn {
     pub block: Option<Block>,
     /// What makes it a weapon Raziel picks up.
     pub weapon: Option<crate::engine::weapons::Weapon>,
+    /// The fire it is, if it lights torches.
+    pub fire: Option<Arc<crate::switch_data::Fire>>,
     /// The actor profile the loaded model carried, if any. It is copied from
     /// `ModelAsset::actor` and initialised here, **after** the class was
     /// captured; the class never comes from this profile.
@@ -657,6 +659,8 @@ pub struct FrameState {
     /// He aims or throws his weapon, and the weapons in the air.
     player_toss: Option<crate::engine::weapons::Toss>,
     missiles: BTreeMap<LiveId, crate::engine::weapons::Missile>,
+    /// The fires that light a torch.
+    fires: BTreeMap<LiveId, Arc<crate::switch_data::Fire>>,
     /// The action press of this tick went to a pick-up.
     action_taken: bool,
     climb_plays: u64,
@@ -784,6 +788,7 @@ impl FrameState {
             skewers: BTreeMap::new(),
             player_toss: None,
             missiles: BTreeMap::new(),
+            fires: BTreeMap::new(),
             action_taken: false,
             climb_plays: 0,
             let_go_of_wall: false,
@@ -1000,6 +1005,15 @@ impl FrameState {
     /// the unit he left, as he left it.
     pub fn walk_into_unit(&mut self, next: &mut Self, shift: [i32; 3]) {
         let player = self.player.take().and_then(|id| self.live.despawn(id).ok());
+        // The weapon in his hand comes along.
+        let held = self.player_held.take().and_then(|id| {
+            let weapon = self.weapons.remove(&id)?;
+            self.anchors.remove(&id);
+            self.cast.leave(id);
+            Some((self.live.despawn(id).ok()?, weapon))
+        });
+        // What he was doing to somebody here ends here.
+        (self.player_stab, self.player_toss, self.player_grip, self.player_devour) = (None, None, None, None);
         std::mem::swap(&mut self.world, &mut next.world);
         std::mem::swap(&mut self.live, &mut next.live);
         std::mem::swap(&mut self.tracker, &mut next.tracker);
@@ -1014,6 +1028,13 @@ impl FrameState {
         self.interaction.trade_run(&mut next.interaction);
         std::mem::swap(&mut self.switches, &mut next.switches);
         std::mem::swap(&mut self.movers, &mut next.movers);
+        std::mem::swap(&mut self.weapons, &mut next.weapons);
+        std::mem::swap(&mut self.fires, &mut next.fires);
+        std::mem::swap(&mut self.skewers, &mut next.skewers);
+        std::mem::swap(&mut self.missiles, &mut next.missiles);
+        std::mem::swap(&mut self.souls, &mut next.souls);
+        std::mem::swap(&mut self.flights, &mut next.flights);
+        std::mem::swap(&mut self.impaled, &mut next.impaled);
         std::mem::swap(&mut self.solids, &mut next.solids);
         std::mem::swap(&mut self.blocks, &mut next.blocks);
         (self.player_rides, self.player_hold) = (None, None);
@@ -1037,6 +1058,13 @@ impl FrameState {
             player.visible = true;
             player.slot = None;
             self.player = Some(self.live.spawn(player));
+        }
+        if let Some((mut object, weapon)) = held {
+            object.position = std::array::from_fn(|axis| object.position[axis] + shift[axis]);
+            object.slot = None;
+            let id = self.live.spawn(object);
+            self.weapons.insert(id, weapon);
+            self.player_held = Some(id);
         }
         (self.player_before, self.crossing) = (None, None);
         self.player_stood = None;
@@ -1146,6 +1174,7 @@ impl FrameState {
         self.impaled.clear();
         self.skewers.clear();
         self.missiles.clear();
+        self.fires.clear();
         self.sense_turns = SenseTurns::default();
         self.sense_turn = None;
         self.interaction.enter_unit();
@@ -1687,6 +1716,7 @@ impl FrameState {
             mover: None,
             block: None,
             weapon: None,
+            fire: None,
             actor,
             anchor: None,
             monster: None,
@@ -1732,6 +1762,7 @@ impl FrameState {
             mover: None,
             block: None,
             weapon: None,
+            fire: None,
             actor,
             anchor: RealmAnchor::new(position, spectral_offset),
             monster,
@@ -1751,6 +1782,13 @@ impl FrameState {
     pub fn furnish_weapon(&mut self, weapon: Option<crate::engine::weapons::Weapon>) {
         if let Some(spawn) = self.spawn_queue.last_mut() {
             spawn.weapon = weapon;
+        }
+    }
+
+    /// Make the spawn queued last a fire that lights torches.
+    pub fn furnish_fire(&mut self, fire: Option<Arc<crate::switch_data::Fire>>) {
+        if let Some(spawn) = self.spawn_queue.last_mut() {
+            spawn.fire = fire;
         }
     }
 
@@ -1993,6 +2031,7 @@ impl FrameState {
         }
         self.tick_flights();
         self.tick_missiles();
+        self.douse_torches();
         self.tick_souls();
     }
 
@@ -2251,7 +2290,11 @@ impl FrameState {
     fn tick_stab(&mut self) -> bool {
         use crate::engine::weapons::{Stab, STAB_ABOVE, STAB_APART, STAB_BELOW, STAB_REACH};
         let moves = Arc::clone(&self.player_moves);
-        let (Some(gait), Some(feet), Some(player)) = (moves.stab.as_ref(), self.player_position(), self.player) else { return false };
+        let (Some(feet), Some(player)) = (self.player_position(), self.player) else { return false };
+        // The one under way, or the one the weapon in his hand would do.
+        let torch = self.player_stab.as_ref().map_or_else(|| self.held_weapon().is_some_and(crate::engine::weapons::Weapon::sets_fire), |stab| stab.torch);
+        let Some(gait) = (if torch { moves.torch.as_ref() } else { moves.stab.as_ref() }) else { return false };
+        let apart = if torch { crate::engine::weapons::TORCH_APART } else { STAB_APART };
         if self.player_health.dying() {
             self.player_stab = None;
             return false;
@@ -2269,7 +2312,12 @@ impl FrameState {
                     object.position = [x, y, object.position[UP]];
                     brain.skewer(facing + 0x400 + 0x800);
                 }
-                if tick.goes_in && brain.pierce() {
+                if tick.goes_in && stab.torch {
+                    brain.exposed(Exposure::Fire);
+                    if let Some(torch) = self.player_held.and_then(|held| self.weapons.get_mut(&held)) {
+                        torch.lit = false;
+                    }
+                } else if tick.goes_in && brain.pierce() {
                     let bone = brain.setup.moves.as_ref().map_or([0; 3], |moves| moves.impaled_at);
                     let there = perception::body_point(object.position, bone, brain.facing());
                     if let Some(staff) = self.player_held.take() {
@@ -2292,7 +2340,7 @@ impl FrameState {
             && self.player_hold.is_none()
             && self.player_lift.is_none()
             && self.player_devour.is_none()
-            && self.held_weapon().is_some_and(crate::engine::weapons::Weapon::pierces);
+            && self.held_weapon().is_some_and(|weapon| weapon.pierces() || weapon.sets_fire());
         let pressed = [InputButton::Action, InputButton::Throw].iter().any(|&button| self.current_input.is_pressed(button));
         if !ready || !pressed {
             return false;
@@ -2313,18 +2361,19 @@ impl FrameState {
             .min();
         let Some((_, id, at, toward)) = near else { return false };
         let facing = toward & 0xfff;
-        let end = step_ahead(at, facing + 0x800, STAB_APART);
+        let end = step_ahead(at, facing + 0x800, apart);
         let body = self.player_body;
         let end = monster_step(&self.world.collision, feet, [end[0] - feet[0], end[1] - feet[1]], at, body);
         self.player_facing = Some(facing);
         self.player_crouching = false;
         self.climb_plays += 1;
-        self.player_stab = Some(Stab::start(gait, id, [feet, end], self.climb_plays));
+        self.player_stab = Some(Stab::start(gait, id, [feet, end], torch, self.climb_plays));
         true
     }
 
     fn stab_clip(&self) -> Option<PlayerClip> {
-        let (gait, stab) = (self.player_moves.stab.as_ref()?, self.player_stab.as_ref()?);
+        let stab = self.player_stab.as_ref()?;
+        let gait = if stab.torch { self.player_moves.torch.as_ref()? } else { self.player_moves.stab.as_ref()? };
         let clip = PlayerClip::once(gait.clips[0], gait.blend);
         Some(PlayerClip { serial: stab.play.serial(), sections: Some(gait.clips), leave_frames: gait.blend, ..clip })
     }
@@ -2505,8 +2554,17 @@ impl FrameState {
             self.skewers.insert(id, monster);
             self.player_hits += 1;
         } else {
-            let [push_distance, push_frames] = weapon.push;
-            self.player_hits += u64::from(brain.take_blow(at, Blow { from, damage: weapon.damage, push_distance, push_frames }));
+            if weapon.sets_fire() && brain.defenceless() {
+                brain.exposed(Exposure::Fire);
+                self.player_hits += 1;
+                if let Some(torch) = self.weapons.get_mut(&id) {
+                    torch.lit = false;
+                }
+            } else {
+                let [push_distance, push_frames] = weapon.push;
+                let damage = weapon.damage(0x1000);
+                self.player_hits += u64::from(brain.take_blow(at, Blow { from, damage, push_distance, push_frames }));
+            }
             self.missiles.insert(id, crate::engine::weapons::Missile::dropped());
         }
         self.cue([Cue::hit(at)]);
@@ -2564,6 +2622,7 @@ impl FrameState {
             mover: None,
             block: None,
             weapon: None,
+            fire: None,
             actor: None,
             anchor: None,
             monster: None,
@@ -3303,6 +3362,28 @@ impl FrameState {
     /// Raziel's use of a door or a switch (`docs/notes/physical-objects.md`).
     /// The button uses what he has in front of him; with nothing there it is an
     /// attack. Returns the world step of the clip while it holds him.
+    fn fire_in_reach(&self, at: [i32; 3], facing: i64) -> Option<(LiveId, Arc<crate::switch_data::Fire>)> {
+        self.held_weapon().filter(|weapon| weapon.spent())?;
+        let near = self.fires.iter().filter_map(|(&id, fire)| {
+            let (distance, local) = perception::relative(at, facing, self.live.get(id).ok()?.position);
+            let [around, up] = fire.cone;
+            let within = distance < fire.reach && (fire.below + 1..fire.above).contains(&local[2]);
+            (within && perception::in_cone(local, around, up)).then_some((distance, id))
+        });
+        let (_, id) = near.min()?;
+        Some((id, Arc::clone(&self.fires[&id])))
+    }
+
+    /// Water puts a torch out.
+    fn douse_torches(&mut self) {
+        let Some(water) = self.world.level.water else { return };
+        for (&id, torch) in self.weapons.iter_mut().filter(|(_, weapon)| weapon.sets_fire()) {
+            if self.live.get(id).is_ok_and(|object| object.position[UP] < water) {
+                torch.lit = false;
+            }
+        }
+    }
+
     fn tick_use(&mut self, player: LiveId) -> Option<[i32; 2]> {
         if !self.player_grounded || self.player_jump.is_some() || self.player_health.dying() {
             (self.player_use, self.player_hold) = (None, None);
@@ -3321,6 +3402,9 @@ impl FrameState {
             if tick.lets_go && let Some(turn) = self.switches.get_mut(&target).map(Switch::work) {
                 self.turn_object(target, turn);
             }
+            if tick.lights && let Some(torch) = self.player_held.and_then(|held| self.weapons.get_mut(&held)) {
+                torch.lit = true;
+            }
             if tick.over {
                 self.player_use = None;
             }
@@ -3333,6 +3417,20 @@ impl FrameState {
         let at = self.player_position()?;
         // The model looks along -y, Raziel's angle 0 along +x.
         let facing = (self.player_facing.unwrap_or(1024) + 0x400) & 0xfff;
+        if let Some((id, fire)) = self.fire_in_reach(at, facing) {
+            let object = self.live.get(id).ok()?;
+            let (name, place) = (object.name.clone(), object.position);
+            let toward = perception::facing_toward(at, place) - 0x400;
+            let stands = step_ahead(place, toward + 0x800, fire.stand);
+            self.player_uses += 1;
+            self.player_use = Some(Use::kindle(id, &name, &fire, self.player_uses));
+            self.player_carry = [0; 2];
+            self.player_facing = Some(toward & 0xfff);
+            if let Ok(object) = self.live.get_mut(player) {
+                object.position = [stands[0], stands[1], at[UP]];
+            }
+            return Some([0; 2]);
+        }
         let near = |(&id, switch): (&LiveId, &Switch)| {
             let object = self.live.get(id).ok().filter(|_| !switch.busy())?;
             Some((switch.within_reach(object.position, at, facing)?, id))
@@ -4393,6 +4491,7 @@ impl FrameState {
                     (self.player_held, self.player_lift) = (None, None);
                 }
                 self.switches.remove(&id);
+                self.fires.remove(&id);
                 self.movers.remove(&id);
                 self.blocks.remove(&id);
                 self.solids.remove(&id);
@@ -4430,6 +4529,9 @@ impl FrameState {
             }
             if let Some(switch) = spawn.switch {
                 self.switches.insert(id, switch);
+            }
+            if let Some(fire) = spawn.fire {
+                self.fires.insert(id, fire);
             }
             if let Some(weapon) = spawn.weapon {
                 self.weapons.insert(id, weapon);
@@ -4937,11 +5039,16 @@ mod tests {
         let player = frame.player();
 
         let object = crate::engine::live::LiveObject { name: "left".into(), ..frame.live.get(player.expect("a player")).expect("live").clone() };
+        let torch = frame.live.spawn(crate::engine::live::LiveObject { name: "hndtrch".into(), ..object.clone() });
+        frame.weapons.insert(torch, torch_weapon(true));
+        frame.player_held = Some(torch);
         frame.live.spawn(object);
         let mut next = FrameState::without_player(world_with_raziel());
         assert!(next.live().is_empty(), "the next unit has no second Raziel");
         frame.walk_into_unit(&mut next, [1000, -2000, 5]);
-        assert_eq!(frame.live().len(), 1);
+        assert_eq!(frame.live().len(), 2);
+        assert!(frame.held_weapon().is_some_and(|torch| torch.lit), "the torch in his hand comes along");
+        assert!(next.weapons.is_empty() && next.player_held.is_none());
         assert_eq!(next.live().iter().map(|(_, object)| object.name.as_str()).collect::<Vec<_>>(), ["left"]);
         assert_eq!((next.player(), next.world().doorways.len()), (None, 1));
         assert_eq!(frame.player_position(), Some([at[0] + 1000, at[1] - 2000, at[2] + 5]));
@@ -6315,6 +6422,80 @@ mod tests {
             tick(&mut frame, index);
         }
         frame
+    }
+
+    fn torch_weapon(lit: bool) -> crate::engine::weapons::Weapon {
+        crate::engine::weapons::Weapon { kind: 0x21, damage: 0x2000, alt_damage: 0x1000, class: 2, push: [200, 4], lit, segments: [0; 3], edges: Vec::new() }
+    }
+
+    /// Raziel at the origin looking along +y with a torch in his hand, and
+    /// something `ahead` of him.
+    fn with_torch(lit: bool, ahead: i32) -> (FrameState, LiveId, LiveId) {
+        let mut world = world_with_floor(0, 0);
+        world.collision = floor_mesh(&[(0, -5000, 5000, -5000, 5000)]);
+        let mut frame = FrameState::new(world);
+        let mut moves = crate::engine::player_attack::tests::moves();
+        let motion = crate::monster_moves::MonsterClip { speed: 0x1000, blend: 0, start: 0, key_time: 206, tail: 206, root: vec![[0; 3]; 31] };
+        moves.torch = Some(crate::player_moves::Gait { clips: [138, 138, 0], blend: 0, looping: false, motion });
+        frame.set_player_moves(moves);
+        tick(&mut frame, 0);
+        let mut object = frame.live.get(frame.player.expect("player")).expect("live").clone();
+        (object.name, object.position) = ("hndtrch".to_string(), [0, 0, 0]);
+        let torch = frame.live.spawn(object.clone());
+        frame.weapons.insert(torch, torch_weapon(lit));
+        frame.player_held = Some(torch);
+        (object.name, object.position, object.class) = ("other".to_string(), [0, ahead, 0], crate::engine::class::RenderClass::Monster);
+        let other = frame.live.spawn(object);
+        (frame, torch, other)
+    }
+
+    #[test]
+    fn a_burning_torch_kills_a_stunned_vampire_once() {
+        use crate::engine::monster_hurt::{DYING, STUNNED};
+        let (mut frame, torch, vampire) = with_torch(true, 800);
+        let mut brain = crate::engine::monster_hurt::tests::wounded(0x42);
+        std::sync::Arc::make_mut(brain.setup.moves.as_mut().expect("moves")).variants[0].vulns.fire = 2;
+        std::sync::Arc::make_mut(brain.setup.moves.as_mut().expect("moves")).variants[0].combat.as_mut().expect("combat").stun_ms = 9000;
+        brain.switch(STUNNED);
+        brain.run_pending_entry();
+        frame.monsters.insert(vampire, brain);
+        frame.queue_input(InputEvent::press(InputButton::Action));
+        frame.queue_input(InputEvent::release(InputButton::Action));
+        tick(&mut frame, 1);
+        assert_eq!(clip_of(&frame), Some(138));
+        for index in 2..60 {
+            tick(&mut frame, index);
+        }
+        assert_eq!(frame.monsters[&vampire].state(), DYING);
+        assert!(!frame.weapons[&torch].lit, "it goes out");
+        assert_eq!(frame.player_held, Some(torch), "and stays in his hand");
+        assert_eq!(frame.player_position().map(|at| at[1]), Some(314), "486 before where it was");
+    }
+
+    #[test]
+    fn he_lights_a_torch_that_went_out_in_a_fire_and_water_puts_it_out() {
+        let (mut frame, torch, place) = with_torch(false, 400);
+        let fire = crate::switch_data::Fire {
+            clip: 2, lights: 2000, stand: 320, reach: 500, below: -640, above: 384, cone: [1365, 1024],
+            gesture: crate::switch_data::tests::clip(40, [0; 3]),
+        };
+        frame.fires.insert(place, std::sync::Arc::new(fire));
+        frame.queue_input(InputEvent::press(InputButton::Action));
+        frame.queue_input(InputEvent::release(InputButton::Action));
+        tick(&mut frame, 1);
+        assert_eq!(frame.player_borrows(), Some("other"), "his clip is the fire's");
+        assert_eq!(frame.player_position().map(|at| at[1]), Some(80));
+        tick(&mut frame, 2);
+        assert!(!frame.weapons[&torch].lit);
+        for index in 3..120 {
+            tick(&mut frame, index);
+        }
+        assert!(frame.weapons[&torch].lit && frame.player_use.is_none());
+        // Lit, the fire is of no use to him.
+        assert!(frame.fire_in_reach([0, 80, 0], 0x800).is_none());
+        frame.world.level.water = Some(5000);
+        tick(&mut frame, 120);
+        assert!(!frame.weapons[&torch].lit);
     }
 
     #[test]

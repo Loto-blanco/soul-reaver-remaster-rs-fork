@@ -40,6 +40,11 @@ pub const STAB_APART: i64 = 520;
 /// clip time the staff leaves his hand for the body.
 const STAB_BLEND: u32 = 6;
 const STAB_IN: i64 = 4500;
+/// The same with a burning torch: how far apart they are, the ticks in which
+/// he gets there (20 frames) and the clip time the fire takes.
+pub const TORCH_APART: i64 = 486;
+const TORCH_BLEND: u32 = 40;
+const TORCH_IN: i64 = 900;
 
 /// A type bit: it can burn; unlit it strikes with its other damage.
 pub const BURNS: u16 = 0x20;
@@ -72,7 +77,7 @@ pub struct Weapon {
     /// How far a throw pushes what it hits, and in how many frames
     /// (`+0x10`, `+0x12`).
     pub push: [i64; 2],
-    /// It carries a light (`+0x18`): a torch.
+    /// It burns. One that carries a light (`+0x18`) starts so: a torch.
     pub lit: bool,
     /// The segments of its throw, left-hand and right-hand spheres
     /// (`+0x15`..`+0x17`).
@@ -85,6 +90,16 @@ impl Weapon {
     /// It can run a vampire through: neither heavy nor a thing that burns.
     pub fn pierces(&self) -> bool {
         self.class != HEAVY && self.kind & BURNS == 0
+    }
+
+    /// A torch that burns sets fire to a vampire.
+    pub fn sets_fire(&self) -> bool {
+        self.class != HEAVY && self.kind & BURNS != 0 && self.lit
+    }
+
+    /// A torch that went out.
+    pub fn spent(&self) -> bool {
+        self.kind & BURNS != 0 && !self.lit
     }
 
     /// A staff: thrown, it stays in a wall or in a body.
@@ -134,7 +149,7 @@ impl Weapon {
     /// The damage of a blow with it: its damage (the other one while a
     /// burning weapon is unlit) scaled by the attack's (`0x1000` = 1).
     pub fn damage(&self, attack: i64) -> i64 {
-        let own = if self.kind & BURNS != 0 { self.alt_damage } else { self.damage };
+        let own = if self.kind & BURNS != 0 && !self.lit { self.alt_damage } else { self.damage };
         own * attack >> 12
     }
 }
@@ -194,6 +209,8 @@ pub struct Stab {
     pub monster: LiveId,
     /// Where he starts and where he ends up while his clip blends in.
     pub path: [[i32; 3]; 2],
+    /// With a burning torch.
+    pub torch: bool,
     ticks: u32,
 }
 
@@ -201,15 +218,15 @@ pub struct Stab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StabTick {
     pub at: [i32; 3],
-    /// The vampire is taken; the staff goes in; his clip is over.
+    /// The vampire is taken; the staff goes in or the fire takes; his clip is over.
     pub takes: bool,
     pub goes_in: bool,
     pub over: bool,
 }
 
 impl Stab {
-    pub fn start(gait: &Gait, monster: LiveId, path: [[i32; 3]; 2], serial: u64) -> Self {
-        Self { play: Play::new(gait.clips[0], &gait.motion, false, serial), monster, path, ticks: 0 }
+    pub fn start(gait: &Gait, monster: LiveId, path: [[i32; 3]; 2], torch: bool, serial: u64) -> Self {
+        Self { play: Play::new(gait.clips[0], &gait.motion, false, serial), monster, path, torch, ticks: 0 }
     }
 
     pub fn tick(&mut self, gait: &Gait) -> StabTick {
@@ -217,11 +234,12 @@ impl Stab {
         self.play.advance(&gait.motion);
         self.ticks += 1;
         let [from, to] = self.path;
-        let part = self.ticks.min(STAB_BLEND) as i32;
+        let (blend, sinks) = if self.torch { (TORCH_BLEND, TORCH_IN) } else { (STAB_BLEND, STAB_IN) };
+        let part = self.ticks.min(blend) as i32;
         StabTick {
-            at: [0, 1, 2].map(|axis| from[axis] + (to[axis] - from[axis]) * part / STAB_BLEND as i32),
-            takes: self.ticks == STAB_BLEND,
-            goes_in: before < STAB_IN && self.play.time() >= STAB_IN,
+            at: [0, 1, 2].map(|axis| from[axis] + (to[axis] - from[axis]) * part / blend as i32),
+            takes: !self.torch && self.ticks == STAB_BLEND,
+            goes_in: before < sinks && self.play.time() >= sinks,
             over: self.play.ended,
         }
     }
@@ -410,6 +428,9 @@ mod tests {
         assert_eq!(staff.damage(0x9C4), 0x1388);
         let torch = Weapon { kind: 0x21, class: 2, ..staff.clone() };
         assert_eq!((torch.combo(0), torch.damage(0x1000)), (2, 0x1000), "an unlit torch strikes with its other damage");
+        assert_eq!((torch.sets_fire(), torch.spent()), (false, true));
+        let burning = Weapon { lit: true, ..torch };
+        assert_eq!((burning.sets_fire(), burning.damage(0x1000)), (true, 0x2000));
         let urn = Weapon { class: 3, ..staff };
         assert_eq!(urn.combo(10), 14);
     }
