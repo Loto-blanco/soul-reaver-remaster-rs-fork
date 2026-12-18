@@ -542,6 +542,8 @@ pub struct FrameState {
     scene_cues: Vec<SceneCue>,
     /// What the scripts asked of the sounds. Only a window takes them.
     sound_orders: Vec<SoundOrder>,
+    /// Effects of their lists that the scripts had objects start.
+    effect_orders: Vec<(LiveId, u8)>,
     music_orders: Vec<(usize, bool)>,
     sound_cues: Vec<Cue>,
     /// What broke and still has pieces in the air.
@@ -735,6 +737,7 @@ impl FrameState {
             shake: Shake::default(),
             scene_cues: Vec::new(),
             sound_orders: Vec::new(),
+            effect_orders: Vec::new(),
             music_orders: Vec::new(),
             sound_cues: Vec::new(),
             happenings: Vec::new(),
@@ -1055,6 +1058,7 @@ impl FrameState {
         std::mem::swap(&mut self.shining, &mut next.shining);
         std::mem::swap(&mut self.event_runtime, &mut next.event_runtime);
         std::mem::swap(&mut self.sound_orders, &mut next.sound_orders);
+        std::mem::swap(&mut self.effect_orders, &mut next.effect_orders);
         std::mem::swap(&mut self.music_orders, &mut next.music_orders);
         std::mem::swap(&mut self.sound_cues, &mut next.sound_cues);
         std::mem::swap(&mut self.happenings, &mut next.happenings);
@@ -1195,6 +1199,7 @@ impl FrameState {
         self.skewers.clear();
         self.missiles.clear();
         self.wrecks.clear();
+        self.effect_orders.clear();
         self.fixtures.clear();
         self.sense_turns = SenseTurns::default();
         self.sense_turn = None;
@@ -1514,6 +1519,10 @@ impl FrameState {
     }
 
     /// What the scripts asked of the sounds since the last call.
+    pub fn take_effect_orders(&mut self) -> Vec<(LiveId, u8)> {
+        std::mem::take(&mut self.effect_orders)
+    }
+
     pub fn take_sound_orders(&mut self) -> Vec<SoundOrder> {
         std::mem::take(&mut self.sound_orders)
     }
@@ -1540,10 +1549,9 @@ impl FrameState {
 
     /// A thrown weapon that breaks is gone; its pieces stay a while.
     fn shatter(&mut self, id: LiveId) {
-        let now = self.ticks();
         let splinters = self.weapons.get(&id).and_then(|weapon| weapon.splinters);
         let (Some(splinters), Ok(object)) = (splinters, self.live.get_mut(id)) else { return };
-        self.wrecks.push(Wreck { id, object: object.clone(), splinters, tick: now });
+        self.wrecks.push(Wreck { id, object: object.clone(), splinters, age: 0 });
         object.visible = false;
         self.missiles.remove(&id);
         self.despawn_queue.push(id);
@@ -1934,6 +1942,11 @@ impl FrameState {
                         // Its own walk takes the place of the clip of a script.
                         self.cast.release(id);
                     }
+                }
+            }
+            CastOrder::Effect(number) => {
+                if self.effect_orders.len() < MAX_SOUND_ORDERS {
+                    self.effect_orders.push((id, number));
                 }
             }
             CastOrder::Take(false) if self.monsters.contains_key(&id) => {
@@ -2548,8 +2561,8 @@ impl FrameState {
     /// The weapons in the air: one that meets a monster or a wall stays in
     /// it or falls.
     fn tick_missiles(&mut self) {
-        let now = self.ticks();
-        self.wrecks.retain(|wreck| wreck.lasts(now));
+        self.wrecks.iter_mut().for_each(|wreck| wreck.age += 1);
+        self.wrecks.retain(Wreck::lasts);
         if self.frozen {
             return;
         }

@@ -33,6 +33,8 @@ pub enum CastOrder {
     Light(u8),
     SpectralLight(u8),
     Floor(bool),
+    /// Start this one of its own list of effects.
+    Effect(u8),
 }
 
 /// A clip an object plays by order.

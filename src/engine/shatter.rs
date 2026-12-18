@@ -50,8 +50,8 @@ pub struct Wreck {
     pub id: LiveId,
     pub object: LiveObject,
     pub splinters: Splinters,
-    /// The tick it broke at.
-    pub tick: u64,
+    /// Ticks since then. Each unit has its own clock, so no moment is kept.
+    pub age: u64,
 }
 
 /// A wreck to draw: in which unit it is, if that is not the player's, where
@@ -62,7 +62,6 @@ pub struct Debris {
     pub unit: Option<String>,
     pub shift: [i32; 3],
     pub part: Option<ScreenPart>,
-    pub tick: u64,
 }
 
 struct Chance(u32);
@@ -77,20 +76,20 @@ impl Chance {
 
 impl Wreck {
     /// Whether its pieces are still there.
-    pub fn lasts(&self, tick: u64) -> bool {
-        tick.saturating_sub(self.tick) < self.splinters.life * TICKS
+    pub fn lasts(&self) -> bool {
+        self.age < self.splinters.life * TICKS
     }
 
-    /// Its mesh, whole and about its own place, as the pieces it is at `tick`.
-    pub fn pieces(&self, mesh: &MeshData, tick: u64) -> MeshData {
+    /// Its mesh, whole and about its own place, as the pieces it is now.
+    pub fn pieces(&self, mesh: &MeshData) -> MeshData {
         let of = self.splinters;
-        let mut chance = Chance(self.id.index.wrapping_mul(0x9E37_79B9) ^ self.tick as u32);
+        let mut chance = Chance(self.id.index.wrapping_mul(0x9E37_79B9) ^ self.object.position.iter().sum::<i32>() as u32);
         // Four groups fly off, along x and y both ways.
         let groups = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(|way: [i32; 2]| {
             let speed = of.speed + chance.about(of.spread);
             [way[0] * speed, way[1] * speed, of.rise + chance.about(of.spread)]
         });
-        let age = tick.saturating_sub(self.tick) as f32 / TICKS as f32;
+        let age = self.age as f32 / TICKS as f32;
         // A frame first adds the fall to the speed and then the speed to the
         // place; between two frames they are halfway.
         let (frames, rest) = (age.floor(), age.fract());
@@ -153,7 +152,7 @@ pub(crate) mod tests {
             anim_index: 0,
             actor: None,
         };
-        let wreck = Wreck { id: LiveId { index: 3, generation: 1 }, object, splinters: URN, tick: 100 };
+        let mut wreck = Wreck { id: LiveId { index: 3, generation: 1 }, object, splinters: URN, age: 0 };
         let side = |x: f32, y: f32| [[x, y, 0.0], [x, y, 30.0], [x + 1.0, y, 0.0]];
         let mesh = MeshData {
             positions: [side(50.0, 0.0), side(-50.0, 0.0), side(0.0, 50.0), side(0.0, -50.0)].concat(),
@@ -162,9 +161,10 @@ pub(crate) mod tests {
             material_indices: vec![1; 4],
             ..MeshData::default()
         };
-        let first = wreck.pieces(&mesh, 100);
+        let first = wreck.pieces(&mesh);
         assert!(first.positions.iter().zip(&mesh.positions).all(|(now, was)| (0..3).all(|axis| (now[axis] - was[axis]).abs() < 0.01)), "whole at first");
-        let later = wreck.pieces(&mesh, 120);
+        wreck.age = 20;
+        let later = wreck.pieces(&mesh);
         assert_eq!((later.indices.len(), later.uvs.len(), later.material_indices.len()), (12, 12, 4));
         for (face, (axis, way)) in [(0, 1.0), (0, -1.0), (1, 1.0), (1, -1.0)].into_iter().enumerate() {
             let [was, now] = [&mesh, &later].map(|mesh| mesh.positions[3 * face]);
@@ -173,6 +173,7 @@ pub(crate) mod tests {
             // Ten frames of falling, 8 + 16 + ... + 80, and up to 14 a frame by chance.
             assert!((now[2] - was[2] + 440.0).abs() <= 145.0, "{now:?}");
         }
-        assert!(wreck.lasts(179) && !wreck.lasts(180));
+        let lasts = |age| Wreck { age, ..wreck.clone() }.lasts();
+        assert!(lasts(79) && !lasts(80));
     }
 }

@@ -809,6 +809,7 @@ impl EventRuntime {
             (0x5B, &Val::Num(group)) if group >= 0 => orders.push(CastOrder::Light(group as u8)),
             (0x5C, &Val::Num(group)) if group >= 0 => orders.push(CastOrder::SpectralLight(group as u8)),
             (0x67, _) => orders.push(CastOrder::Floor(on)),
+            (0x37, &Val::Num(number)) => orders.extend(u8::try_from(number).ok().map(CastOrder::Effect)),
             _ => {}
         }
         self.cast_orders.extend(orders.into_iter().map(|order| (placed.slot, order)));
@@ -1530,7 +1531,8 @@ mod tests {
 
         events.assign_target(&of(Kind::Instance, 0x0A), Val::Num(1), 0, 0, [0; 3]);
         events.assign_target(&of(Kind::Instance, 0x4C), Val::Vec3([1, 2, 3]), 0, 0, [0; 3]);
-        let orders = [CastOrder::Draw(false), CastOrder::Solid(false), CastOrder::Place([1, 2, 3])];
+        events.assign_target(&of(Kind::Instance, 0x37), Val::Num(6), 0, 0, [0; 3]);
+        let orders = [CastOrder::Draw(false), CastOrder::Solid(false), CastOrder::Place([1, 2, 3]), CastOrder::Effect(6)];
         assert_eq!(events.take_cast_orders(), orders.map(|order| (9, order)));
         assert_eq!(events.instance_position(0, 2), Some([1, 2, 3]), "the next script finds it there");
     }

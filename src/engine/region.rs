@@ -53,6 +53,11 @@ impl Region {
         self.units.get_mut(name)
     }
 
+    /// Every unit that is kept, by name.
+    pub fn units_mut(&mut self) -> impl Iterator<Item = (&String, &mut FrameState)> {
+        self.units.iter_mut()
+    }
+
     /// Units kept, visited or near, without the player's.
     pub fn count(&self) -> usize {
         self.units.len()
