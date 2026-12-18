@@ -175,22 +175,43 @@ pub fn weapon_of(bytes: &[u8]) -> Option<Weapon> {
 }
 
 fn weapon_in(data: &[u8]) -> Option<Weapon> {
-    let word = |at: usize| Some(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?));
-    let half = |at: usize| Some(u16::from_le_bytes(data.get(at..at + 2)?.try_into().ok()?));
-    let at = word(TUNING)? as usize;
-    if at == 0 || half(at + 4)? != PHYSICAL || half(at + 2)? != WEAPON_FAMILY {
-        return None;
-    }
+    let at = record_of(data, WEAPON_FAMILY)?;
+    read_weapon(data, half(data, at + 6)?, at + 8)
+}
+
+/// The weapon of the fixture at `at`, once it is out of its wall: its type
+/// (`+0x18`) and, behind a pointer (`+0x28`), the rest of a weapon's record.
+pub fn stuck_weapon(data: &[u8], at: usize) -> Option<Weapon> {
+    read_weapon(data, half(data, at + 0x18)?, word(data, at + 0x28).filter(|&rest| rest != 0)? as usize)
+}
+
+fn word(data: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?))
+}
+
+fn half(data: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(data.get(at..at + 2)?.try_into().ok()?))
+}
+
+/// The record of a physical object of this family.
+fn record_of(data: &[u8], family: u16) -> Option<usize> {
+    let at = word(data, TUNING)? as usize;
+    (at != 0 && half(data, at + 4)? == PHYSICAL && half(data, at + 2)? == family).then_some(at)
+}
+
+/// A weapon of type `kind` from the part of its record after the type.
+fn read_weapon(data: &[u8], kind: u16, at: usize) -> Option<Weapon> {
+    let light = word(data, at + 0x10).filter(|&light| light != 0);
     Some(Weapon {
-        kind: half(at + 6)?,
-        damage: i64::from(word(at + 8)? as i32),
-        alt_damage: i64::from(word(at + 0xC)? as i32),
-        class: *data.get(at + 0x14)?,
-        push: [i64::from(half(at + 0x10)? as i16), i64::from(*data.get(at + 0x12)?)],
-        lit: word(at + 0x18).is_some_and(|light| light != 0),
-        light: word(at + 0x18).filter(|&light| light != 0).and_then(|light| Light::read(data, light as usize)),
+        kind,
+        damage: i64::from(word(data, at)? as i32),
+        alt_damage: i64::from(word(data, at + 4)? as i32),
+        class: *data.get(at + 0xC)?,
+        push: [i64::from(half(data, at + 8)? as i16), i64::from(*data.get(at + 0xA)?)],
+        lit: light.is_some(),
+        light: light.and_then(|light| Light::read(data, light as usize)),
         glow: 0,
-        segments: [0x15, 0x16, 0x17].map(|field| data.get(at + field).map_or(-1, |&byte| byte as i8)),
+        segments: [0xD, 0xE, 0xF].map(|field| data.get(at + field).map_or(-1, |&byte| byte as i8)),
         edges: Vec::new(),
     })
 }
