@@ -96,8 +96,58 @@ water bits, posts the same message.
 This is not reproduced: units such as `nighta1` carry the flag, and the
 condition that keeps placed vampires alive in them has not been found.
 
-## 6. In the engine
+## 6. Impaling markers (CONFIRMED)
 
+The spikes are `marker` records carrying the flag `0x8000` (108 in the
+archive).
+- In every shipped unit their tilt is 0: a spike out of a wall, facing along
+  its rotation.
+- A marker that holds a body loses the flag until the body is gone, so it
+  takes no other.
+
+**The aim.** A throw or a drop of a vampire (not a human) first looks for a
+free marker. It measures from the monster's widest body sphere, using each
+variant's six spike values (file `+0x42`, all monsters alike):
+
+| Value | Shipped |
+|---|---|
+| nearest and farthest | 640 and 3200 |
+| widest turn | 300 |
+| slowest and fastest across | 90 and 500 |
+| fastest up | 200 |
+
+- The marker must be between the nearest and farthest distance.
+- The throw's direction must be within the widest turn of the marker.
+- An upright marker (tilt within `0x80` of a quarter turn back) is fallen on
+  at the slowest speed.
+- Another marker must face the body within the widest turn. Then the fastest
+  speed is used, and less for a marker tilted down.
+- When falling to the marker needs less speed, the speed drops to that.
+- The upward speed is the one that reaches the marker under the throw's
+  gravity (-8 a frame). Past the fastest up, the marker is skipped.
+- The body flies straight at it. An upright marker turns the body to 0;
+  another turns it to face back.
+- With no marker found, the throw is the usual one (`vampire-grab.md`).
+
+**The impaling.** Flying, when the body lands, or hits a face of the level,
+within three radii of its widest body sphere of a free marker:
+- `0x100001C` puts it in state 29.
+- Its bone 3 goes to the marker's point, and it turns as the marker is.
+
+**State 29:**
+- it plays clip `0x20` on a level marker (tilt within `0x2AA`), else `0x1F`,
+  once;
+- when the clip ends it is dead and its soul comes out;
+- without a soul, the body fades for 4096 ms and the marker is freed.
+
+## 7. In the engine
+
+- `MonsterMoves` reads `Spikes` and the bone 3 rest position (`impaled_at`).
+- `grip::aim` is the aim.
+- `FrameState::throw_monster` tries the unit's free markers first.
+- `FrameState::impale_on_marker` runs when a flying body lands or is blocked.
+- `MonsterBrain::impale` is state 29. The body goes 246 ticks after its clip
+  ends, and the marker with it.
 - `MonsterMoves` reads `Vulns` and the bone 1 height.
 - `MonsterBrain::exposed` is the message.
 - `DYING` with a cause runs §3.
@@ -106,6 +156,17 @@ condition that keeps placed vampires alive in them has not been found.
   - `the_water_kills_a_vampire_that_writhes_falls_and_gives_its_soul`;
   - `a_burning_human_falls_over_at_once_and_a_harmless_world_does_nothing`;
   - `in_flight_the_water_does_not_reach_it`.
+- Tests (spikes):
+  - `a_throw_toward_a_spike_is_aimed_to_fall_on_it`;
+  - `a_spike_too_near_far_or_aside_is_not_aimed_at`;
+  - `on_a_spike_it_dies_when_its_clip_ends_and_its_body_goes`.
+- Headless `chapel4`, with a temporary probe that stunned a `morlock` 1500 from
+  a wall marker and threw it at it:
+  - the throw was aimed (147 across, 87 up);
+  - it hit the wall by the marker and hung there with its bone 3 at the
+    marker's point;
+  - clip `0x20` played, its soul came out, and its body went after about
+    4 s.
 - Headless `fill1`, with a temporary probe that put a `morlock` 400 under the
   water:
   - it writhed 3 s, fell over, lay dead after about 6.6 s, and its soul came
@@ -114,8 +175,12 @@ condition that keeps placed vampires alive in them has not been found.
 
 ## Limits
 
-- The sun and fire are not reproduced (§5), nor are spikes, impaling (state 29)
-  or impaling with a held weapon.
+- The sun and fire are not reproduced (§5), nor is impaling with a held
+  weapon (state 7).
+- Not reproduced:
+  - throws aimed at sun, fire or water objects;
+  - a soul that is never born, which fades the body;
+  - the marker's tilt on the body (it only turns).
 - The monster sinks and floats by its own physics in the original. Here it
   stays where it is.
 - Bone 1 is taken at rest, not animated.

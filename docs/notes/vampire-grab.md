@@ -104,11 +104,11 @@ the PC binary. The monster states are the KAIN2 `MonsterState` numbers.
 ## Limits
 
 - Not reproduced:
-  - deaths by sun, fire and spikes (the water kills: `vampire-deaths.md`);
+  - deaths by sun and fire (the water and spikes kill: `vampire-deaths.md`);
   - impaling with a held weapon;
   - throwing objects.
-- Before the throw, the original aims at a nearby hazard or impaling object
-  within reach. That is not reproduced.
+- Before the throw, the original aims at a nearby impaling marker (reproduced,
+  `vampire-deaths.md` §6) or a sun, fire or water object (not reproduced).
 - He holds it 200 in front of him (INFERRED), not from his hand. The hold
   clip plays on two sections; the original keeps section 1 on the grab's
   last frame.

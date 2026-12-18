@@ -98,8 +98,8 @@ of a bar.
 
 ## Limits
 
-- A vampire's soul comes out only when the water kills it
-  (`vampire-deaths.md`). Sun, fire, impaling and the Soul Reaver do not
+- A vampire's soul comes out when the water or a spike kills it
+  (`vampire-deaths.md`). Sun, fire, a held weapon and the Soul Reaver do not
   finish them yet.
 - The soul is born at the body's feet, not at its bone 1. It is his rest
   bone 15 it flies to, not the animated one.

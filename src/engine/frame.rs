@@ -474,6 +474,13 @@ const AQUATIC: u32 = 4;
 
 /// Move a monster by its clip's step: stopped by walls, by the player's body
 /// and at the edge of the floor.
+/// A monster's widest body sphere, in the world, and its radius.
+fn widest_sphere(brain: &MonsterBrain, position: [i32; 3]) -> Option<([i32; 3], i32)> {
+    let moves = brain.setup.moves.as_ref()?;
+    let &(centre, radius) = moves.body.iter().max_by_key(|(_, radius)| *radius)?;
+    Some((crate::engine::perception::body_point(position, centre, brain.facing()), radius))
+}
+
 /// `distance` ahead of `at` along a binary angle, across.
 fn step_ahead(at: [i32; 3], angle: i64, distance: i64) -> [i32; 2] {
     let radians = angle as f64 * std::f64::consts::TAU / 4096.0;
@@ -595,6 +602,9 @@ pub struct FrameState {
     souls: BTreeMap<LiveId, Soul>,
     /// Monsters flying from his throw (`grip.rs`).
     flights: BTreeMap<LiveId, Flight>,
+    /// Monsters on an impaling marker, and the marker's slot: a used marker
+    /// takes no other body until this one is gone.
+    impaled: BTreeMap<LiveId, usize>,
     /// Whose turn it is to refresh its senses, and the monster that took it.
     sense_turns: SenseTurns,
     sense_turn: Option<LiveId>,
@@ -731,6 +741,7 @@ impl FrameState {
             monsters: BTreeMap::new(),
             souls: BTreeMap::new(),
             flights: BTreeMap::new(),
+            impaled: BTreeMap::new(),
             sense_turns: SenseTurns::default(),
             sense_turn: None,
             player_sight_point: [0; 3],
@@ -1107,6 +1118,7 @@ impl FrameState {
         self.monsters.clear();
         self.souls.clear();
         self.flights.clear();
+        self.impaled.clear();
         self.sense_turns = SenseTurns::default();
         self.sense_turn = None;
         self.interaction.enter_unit();
@@ -1940,11 +1952,59 @@ impl FrameState {
 
     /// `0x1000003`: the monster leaves his hand along `angle`.
     fn throw_monster(&mut self, id: LiveId, angle: i64, power: i64) {
+        let markers = self.impalers();
         let Some(brain) = self.monsters.get_mut(&id) else { return };
         brain.throw();
         // It turns back toward him (a monster looks along -y).
         brain.face(angle + 0x400 + 0x800);
+        // A vampire is first aimed at a marker in reach, if there is one.
+        let sphere = self.live.get(id).ok().and_then(|object| widest_sphere(brain, object.position));
+        let spikes = brain.setup.moves.as_ref().and_then(|moves| moves.variants.get(brain.setup.variant_index)).map(|variant| variant.spikes);
+        if let (Some((from, _)), Some(spikes)) = (sphere.filter(|_| brain.setup.model_flags & 8 == 0), spikes) {
+            let throw = (angle + 0x400) & 0xfff;
+            if let Some((_, facing, flight)) = markers.iter().find_map(|(_, marker)| crate::engine::grip::aim(&spikes, from, throw, marker)) {
+                brain.face(facing);
+                self.flights.insert(id, flight);
+                return;
+            }
+        }
         self.flights.insert(id, Flight::thrown(angle, power));
+    }
+
+    /// The unit's impaling markers that hold no body: `marker` records with
+    /// the flag `0x8000`.
+    fn impalers(&self) -> Vec<(usize, crate::engine::grip::Impaler)> {
+        let placed = &self.world.placed;
+        placed
+            .by_name("marker")
+            .iter()
+            .filter(|slot| !self.impaled.values().any(|used| used == *slot))
+            .filter_map(|&slot| placed.record(slot).filter(|record| record.flags & 0x8000 != 0).map(|record| (slot, record)))
+            .map(|(slot, record)| (slot, crate::engine::grip::Impaler { position: record.position.map(i32::from), rotation: record.rotation }))
+            .collect()
+    }
+
+    /// A flying body that lands or hits a wall by a free marker is impaled on
+    /// it: its bone 3 goes to the marker's point, turned as the marker is.
+    fn impale_on_marker(&mut self, id: LiveId) -> bool {
+        let markers = self.impalers();
+        let (Some(brain), Ok(object)) = (self.monsters.get_mut(&id), self.live.get_mut(id)) else { return false };
+        let Some((sphere, radius)) = widest_sphere(brain, object.position) else { return false };
+        let near = |marker: &crate::engine::grip::Impaler| {
+            let gap = [0, 1, 2].map(|axis| i64::from(marker.position[axis] - sphere[axis]));
+            gap.iter().map(|part| part * part).sum::<i64>() < (crate::engine::grip::IMPALE_RADII * i64::from(radius)).pow(2)
+        };
+        let Some((slot, marker)) = markers.into_iter().find(|(_, marker)| near(marker)) else { return false };
+        let facing = i64::from(marker.rotation[2]);
+        let bone = brain.setup.moves.as_ref().map_or([0; 3], |moves| moves.impaled_at);
+        let held = crate::engine::perception::body_point([0; 3], bone, facing);
+        object.position = [0, 1, 2].map(|axis| marker.position[axis] - held[axis]);
+        brain.face(facing);
+        let tilt = i64::from(marker.rotation[0]) & 0xfff;
+        brain.impale(tilt.min(0x1000 - tilt) < 0x2AA);
+        self.flights.remove(&id);
+        self.impaled.insert(id, slot);
+        true
     }
 
     /// Thrown monsters fly: a wall stops them and they drop, the floor
@@ -1966,7 +2026,8 @@ impl FrameState {
             let body = brain.setup.moves.as_ref().and_then(|moves| Body::of(&moves.body)).unwrap_or_default();
             let mut to = self.world.collision.sweep(from, across, body);
             let wanted = [from[0] + travel[0], from[1] + travel[1]];
-            if (to[0] - wanted[0]).abs() + (to[1] - wanted[1]).abs() > 1 {
+            let blocked = (to[0] - wanted[0]).abs() + (to[1] - wanted[1]).abs() > 1;
+            if blocked {
                 brain.hit_wall();
                 flight.stop();
             }
@@ -1976,12 +2037,17 @@ impl FrameState {
             } else {
                 None
             };
-            if travel[UP] < 0 && ground.is_some_and(|ground| ground >= to[UP]) {
+            let landed = travel[UP] < 0 && ground.is_some_and(|ground| ground >= to[UP]);
+            if landed {
                 to[UP] = ground.unwrap_or(to[UP]);
                 brain.land(flight.fall());
                 self.flights.remove(&id);
             }
             object.position = to;
+            // The wall or the ground by a marker: it is impaled instead.
+            if blocked || landed {
+                self.impale_on_marker(id);
+            }
         }
     }
 
@@ -3858,6 +3924,7 @@ impl FrameState {
                 self.monsters.remove(&id);
                 self.souls.remove(&id);
                 self.flights.remove(&id);
+                self.impaled.remove(&id);
                 self.switches.remove(&id);
                 self.movers.remove(&id);
                 self.blocks.remove(&id);

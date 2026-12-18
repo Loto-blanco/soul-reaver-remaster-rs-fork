@@ -11,6 +11,8 @@ pub const REELING: i32 = 8;
 pub const STUNNED: i32 = 9;
 pub const DYING: i32 = 16;
 pub const DEAD: i32 = 23;
+/// Impaled on a marker (`MONSTER_STATE_TERRAINIMPALEDEATH`).
+pub const IMPALED: i32 = 29;
 /// In his grip, thrown, hitting a wall, breaking free, landing
 /// (`docs/notes/vampire-grab.md`).
 pub const GRABBED: i32 = 10;
@@ -40,6 +42,9 @@ const LAND_THROWN: usize = 21;
 const WALL_DAMAGE: i64 = 0x3000;
 /// `MONSTER_ANIM_AGONY`: it writhes while the world kills it.
 const AGONY: usize = 0x1B;
+/// Its clips on a marker: a level one (a spike out of a wall), or a steep one.
+const ON_LEVEL_SPIKE: usize = 0x20;
+const ON_STEEP_SPIKE: usize = 0x1F;
 /// The state of a monster the world only hurts (empty in the original).
 pub const HARMED: i32 = 17;
 
@@ -84,6 +89,9 @@ pub struct Hurt {
     /// What of the world is killing it, and when it falls over.
     cause: Option<Exposure>,
     falls_at: u64,
+    /// On a marker: its clip, and whether it has ended (it is dead then).
+    spike_clip: usize,
+    pinned: bool,
 }
 
 fn ticks(ms: i16) -> u64 {
@@ -106,14 +114,27 @@ impl MonsterBrain {
 
     /// It lies or is falling dead: it no longer blocks or gets hit.
     pub fn defeated(&self) -> bool {
-        matches!(self.state(), DYING | DEAD)
+        matches!(self.state(), DYING | DEAD | IMPALED)
+    }
+
+    /// It lies dead, or hangs dead on a marker.
+    fn lifeless(&self) -> bool {
+        self.state() == DEAD || self.state() == IMPALED && self.hurt.pinned
+    }
+
+    /// `0x100001C`: a marker takes it. `level` when the marker's tilt is
+    /// within `0x2AA` of level.
+    pub fn impale(&mut self, level: bool) {
+        self.hurt.lost = self.combat().map_or(0, |combat| combat.health) << 12;
+        (self.hurt.spike_clip, self.hurt.pinned) = (if level { ON_LEVEL_SPIKE } else { ON_STEEP_SPIKE }, false);
+        self.switch(IMPALED);
     }
 
     /// Once, when it lies dead: what its soul gives (`MON_DeadEntry`, which
     /// calls `MON_BirthSoul`). Humans die of blows, vampires of the world
     /// (`exposed`); both give the default `0x1000`.
     pub fn soul(&mut self) -> Option<i16> {
-        if self.state() != DEAD || self.hurt.souled {
+        if !self.lifeless() || self.hurt.souled {
             return None;
         }
         self.hurt.souled = true;
@@ -231,7 +252,7 @@ impl MonsterBrain {
 
     /// Its body has lain long enough to disappear.
     pub fn gone(&self) -> bool {
-        self.state() == DEAD && self.clock() > self.hurt.dead_since + BODY_TICKS
+        self.lifeless() && self.clock() > self.hurt.dead_since + BODY_TICKS
     }
 
     /// Take a hit: lose health and reel, be stunned without any left, or die.
@@ -312,6 +333,12 @@ impl MonsterBrain {
                 self.react(position, true);
             }
             DYING if self.hurt.cause.is_some() => self.enter_agony(),
+            IMPALED => {
+                self.fight.play = None;
+                if !self.play_action(self.hurt.spike_clip, false) {
+                    self.stand();
+                }
+            }
             _ => self.react(position, false),
         }
     }
@@ -359,6 +386,11 @@ impl MonsterBrain {
                 }
             }
             GRABBED | THROWN | IMPACT | BREAK_HOLD | LANDING => self.tick_grip(),
+            // Its clip on the marker ends: it is dead, and its soul comes out.
+            IMPALED if !playing && !self.hurt.pinned => {
+                self.hurt.pinned = true;
+                self.fall_dead();
+            }
             // The world kills it: it writhes, falls over when its time has
             // passed, and lies dead when that clip ends.
             DYING if self.hurt.cause.is_some() => {
@@ -557,5 +589,25 @@ pub(crate) mod tests {
         brain.land(-20);
         run(&mut brain, &mut position, 1);
         assert!(brain.exposed(Exposure::Water), "it dies once it lands");
+    }
+
+    #[test]
+    fn on_a_spike_it_dies_when_its_clip_ends_and_its_body_goes() {
+        let (mut brain, mut position) = (unhealing(), [0; 3]);
+        brain.take_blow(position, blow(-300, 0x3000));
+        run(&mut brain, &mut position, 1);
+        brain.grab(0);
+        run(&mut brain, &mut position, 2);
+        brain.throw();
+        run(&mut brain, &mut position, 2);
+        brain.impale(true);
+        run(&mut brain, &mut position, 1);
+        assert_eq!((brain.state(), brain.health()), (IMPALED, 0));
+        assert!(brain.defeated() && !brain.take_blow(position, blow(-300, 0x1000)));
+        run(&mut brain, &mut position, 30);
+        assert_eq!(brain.soul(), Some(crate::engine::soul::HUMAN_JUICE), "its clip has ended");
+        assert_eq!(brain.state(), IMPALED, "it stays on the marker");
+        run(&mut brain, &mut position, 250);
+        assert!(brain.gone());
     }
 }

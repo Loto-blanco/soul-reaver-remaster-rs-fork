@@ -20,6 +20,72 @@ pub const THROW_POWER: i64 = 100;
 pub const DROP_POWER: i64 = 10;
 const THROW_LIFT: i64 = 50;
 const GRAVITY: i64 = -8;
+/// An impaling marker takes a thrown body within three radii of its widest
+/// body sphere.
+pub const IMPALE_RADII: i64 = 3;
+
+/// An impaling marker: where it is and how it is turned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Impaler {
+    pub position: [i32; 3],
+    pub rotation: [i16; 3],
+}
+
+/// Fold a binary angle into `-0x7FF..=0x800`.
+fn fold(angle: i64) -> i64 {
+    let angle = angle & 0xfff;
+    if angle <= 0x800 { angle } else { angle - 0x1000 }
+}
+
+/// Whether a marker stands up: its tilt is within `0x80` of a quarter turn
+/// back. Such a marker is fallen on, slowly; another is thrown against.
+pub fn upright(rotation: [i16; 3]) -> bool {
+    fold(i64::from(rotation[0]) + 0x400).abs() < 0x80
+}
+
+/// The aim at a marker (the original's spike aim): from the body sphere at
+/// `from`, thrown along the monster angle `throw`, at `marker`. Returns the
+/// angle the body flies along (monster convention), the one it then faces,
+/// and its flight; `None` when the marker is out of reach, too far aside or
+/// would need too steep a throw.
+pub fn aim(spikes: &crate::monster_moves::Spikes, from: [i32; 3], throw: i64, marker: &Impaler) -> Option<(i64, i64, Flight)> {
+    let gap = [0, 1, 2].map(|axis| i64::from(marker.position[axis]) - i64::from(from[axis]));
+    let squared: i64 = gap.iter().map(|part| part * part).sum();
+    let range = |limit: i16| i64::from(limit).pow(2);
+    if squared >= range(spikes.max_range) || squared <= range(spikes.min_range) {
+        return None;
+    }
+    let toward = crate::engine::perception::facing_toward(from, marker.position);
+    if fold(throw - toward).abs() >= i64::from(spikes.max_angle) {
+        return None;
+    }
+    let (mut speed, facing) = if upright(marker.rotation) {
+        (i64::from(spikes.min_speed), 0)
+    } else {
+        let back = (toward - 0x800) & 0xfff;
+        if fold(i64::from(marker.rotation[2]) - back).abs() >= i64::from(spikes.max_angle) {
+            return None;
+        }
+        let tilt = fold(i64::from(marker.rotation[0]));
+        let fast = i64::from(spikes.max_speed);
+        let speed = if tilt < 1 { fast + (fast - i64::from(spikes.min_speed)) * tilt / 0x380 } else { fast };
+        (speed, back)
+    };
+    let rise = gap[2];
+    if rise != 0 {
+        let reach = (GRAVITY * squared / (rise * 2)).abs();
+        if reach < speed * speed {
+            speed = reach.isqrt();
+        }
+    }
+    let distance = squared.isqrt().max(1);
+    let speed = speed.max(1);
+    let lift = speed * rise / distance - distance * GRAVITY / (speed * 2);
+    if lift.abs() >= i64::from(spikes.max_lift) {
+        return None;
+    }
+    Some((toward, facing, Flight::along(toward - 0x400, speed + 1, lift)))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
@@ -69,9 +135,14 @@ pub struct Flight {
 impl Flight {
     /// Thrown along `angle` (Raziel's facing) at `power`.
     pub fn thrown(angle: i64, power: i64) -> Self {
+        Self::along(angle, power, THROW_LIFT)
+    }
+
+    /// Across along `angle` (0 along +x) at `speed`, up at `lift`, per frame.
+    pub fn along(angle: i64, speed: i64, lift: i64) -> Self {
         let radians = angle as f64 * std::f64::consts::TAU / 4096.0;
-        let across = |part: f64| (power as f64 * part * 4096.0).round() as i64;
-        Self { velocity: [across(radians.cos()), across(radians.sin()), THROW_LIFT << 12] }
+        let across = |part: f64| (speed as f64 * part * 4096.0).round() as i64;
+        Self { velocity: [across(radians.cos()), across(radians.sin()), lift << 12] }
     }
 
     /// One tick of the fall: the travel in whole units.
@@ -112,5 +183,42 @@ mod tests {
         assert!((1100..1400).contains(&at[0]), "{at:?} after {ticks} ticks");
         assert_eq!(at[1], 0);
         assert!(flight.fall() < -40);
+    }
+
+    fn spikes() -> crate::monster_moves::Spikes {
+        crate::monster_moves::Spikes { min_range: 640, max_range: 3200, max_angle: 300, min_speed: 90, max_speed: 500, max_lift: 200 }
+    }
+
+    /// Where a flight from `from` crosses the height `z` coming down.
+    fn lands(from: [i32; 3], mut flight: Flight, z: i32) -> [i32; 3] {
+        let mut at = from;
+        for _ in 0..600 {
+            let step = flight.step();
+            let next = [0, 1, 2].map(|axis| at[axis] + step[axis]);
+            if step[2] < 0 && next[2] <= z {
+                return next;
+            }
+            at = next;
+        }
+        at
+    }
+
+    #[test]
+    fn a_throw_toward_a_spike_is_aimed_to_fall_on_it() {
+        // A marker 1500 along +x (monster angle 0x400), 200 below.
+        let marker = Impaler { position: [1500, 0, -200], rotation: [0xC00, 0, 0] };
+        let (toward, facing, flight) = aim(&spikes(), [0; 3], 0x400 + 100, &marker).expect("in reach");
+        assert_eq!((toward, facing), (0x400, 0));
+        let at = lands([0; 3], flight, -200);
+        assert!((at[0] - 1500).abs() < 120 && at[1].abs() < 5, "{at:?}");
+    }
+
+    #[test]
+    fn a_spike_too_near_far_or_aside_is_not_aimed_at() {
+        let marker = |x: i32, y: i32| Impaler { position: [x, y, 0], rotation: [0xC00, 0, 0] };
+        assert!(aim(&spikes(), [0; 3], 0x400, &marker(500, 0)).is_none(), "nearer than 640");
+        assert!(aim(&spikes(), [0; 3], 0x400, &marker(3300, 0)).is_none(), "farther than 3200");
+        assert!(aim(&spikes(), [0; 3], 0x400, &marker(0, 1500)).is_none(), "a quarter turn aside");
+        assert!(aim(&spikes(), [0; 3], 0x400, &marker(1500, 0)).is_some());
     }
 }
