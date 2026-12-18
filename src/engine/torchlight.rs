@@ -43,15 +43,15 @@ impl Light {
         let radius = ((((to[3] - from[3]) * part >> 12) + from[3]) * strength >> 12).max(1);
         // The colour is not scaled, so a weak light is small, not dim.
         let colour = [0, 1, 2].map(|c| i32::from((((to[c] - from[c]) * part + from[c] * ONE) / radius) as i16));
-        Glow { owner, at, radius, colour }
+        Glow { owner: Some(owner), at, radius, colour }
     }
 }
 
 /// The one light that shines now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Glow {
-    /// The torch, which does not light itself.
-    pub owner: LiveId,
+    /// The torch, which does not light itself, if it is in the player's unit.
+    pub owner: Option<LiveId>,
     pub at: [i32; 3],
     radius: i32,
     /// The colour for each unit of distance inside the radius, of 4096.
@@ -63,6 +63,11 @@ impl Glow {
     pub fn shed(&self, point: [i32; 3]) -> [i32; 3] {
         let far = (0..3).map(|axis| (self.at[axis] - point[axis]).abs()).max().unwrap_or(i32::MAX);
         if far >= self.radius { [0; 3] } else { self.colour.map(|colour| (self.radius - far) * colour >> 12) }
+    }
+
+    /// The light of a unit that lies `shift` away, in the player's.
+    pub fn from_beside(self, shift: [i32; 3]) -> Self {
+        Self { owner: None, at: [0, 1, 2].map(|axis| self.at[axis] + shift[axis]), ..self }
     }
 
     /// The same light in a unit that lies `shift` away.
@@ -108,6 +113,9 @@ mod tests {
         assert_eq!(glow.shed([1100, 0, 0]), [0; 3]);
         assert_eq!(under([250, 10, 0], [39, 19, 0]), [255, 29, 0]);
         assert_eq!(glow.beside([1000, 0, 0]).shed([-900, 0, 0]), glow.shed([100, 0, 0]));
+        let from = glow.from_beside([1000, 0, 0]);
+        assert_eq!((from.owner, from.at), (None, [1100, 0, 0]));
+        assert_eq!(from.beside([1000, 0, 0]).at, glow.at, "there and back");
     }
 
     #[test]

@@ -103,7 +103,19 @@ impl Region {
     /// One tick of every unit around `main`.
     pub fn tick(&mut self, main: &mut FrameState) -> Result<(), FrameError> {
         let names: BTreeSet<String> = self.places.iter().map(|place| place.name.clone()).collect();
-        names.iter().try_for_each(|name| self.tick_unit(main, name))
+        names.iter().try_for_each(|name| self.tick_unit(main, name))?;
+        // One torch shines at a time, and only in a unit that is near.
+        let taken = main.shining().is_some();
+        let dark = self.units.iter_mut().filter(|(name, _)| taken || !names.contains(*name));
+        dark.for_each(|(_, unit)| unit.stop_shining());
+        Ok(())
+    }
+
+    /// The unit around the player's with the torch that shines, if it is not in
+    /// his own, and its nearest place.
+    pub fn shining(&self) -> Option<(&Place, &FrameState)> {
+        let mut near = self.places.iter().filter_map(|place| Some((place, self.units.get(&place.name)?)));
+        near.find(|(_, unit)| unit.shining().is_some())
     }
 
     fn tick_unit(&mut self, main: &mut FrameState, name: &str) -> Result<(), FrameError> {
@@ -270,6 +282,26 @@ mod tests {
             region.places().iter().map(|place| (place.name.as_str(), place.shift, place.doors.len())).collect();
         assert_eq!(found, [("b", [150, 0, 0], 1), ("c", [100, 400, 0], 2)]);
         assert_eq!(region.places()[1].doors[1].corner, [100, 400, 0], "the second doorway, seen from a");
+    }
+
+    #[test]
+    fn one_torch_shines_among_the_units_that_are_near() {
+        use crate::engine::frame::tests::with_light;
+        let lit = || {
+            let mut held = with_light();
+            held.walk_into_unit(&mut unit("b", &[(7, "a", 1, [-50, 0, 0])]), [0; 3]);
+            held
+        };
+        let mut main = unit("A", &[(1, "b", 7, [100, 0, 0])]);
+        let mut region = Region::default();
+        region.units.insert("b".into(), lit());
+        region.units.insert("far".into(), lit());
+        region.join(&main);
+        region.tick(&mut main).expect("a tick");
+        assert_eq!(region.shining().map(|(place, _)| place.shift), Some([150, 0, 0]));
+        assert!(region.units["far"].shining().is_none(), "nobody goes near it");
+        region.tick(&mut with_light()).expect("a tick");
+        assert!(region.shining().is_none(), "he took another one");
     }
 
     #[test]

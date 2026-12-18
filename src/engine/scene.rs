@@ -559,7 +559,7 @@ impl SceneAssets {
             let floor = floor.map(|(corners, weights)| (corners.map(colour), weights));
             let shed = match beside {
                 Some((_, shift)) => self.glow.map(|glow| glow.beside(shift).shed(at)),
-                None => self.glow.filter(|glow| glow.owner != id).map(|glow| glow.shed(at)),
+                None => self.glow.filter(|glow| glow.owner != Some(id)).map(|glow| glow.shed(at)),
             }
             .unwrap_or_default();
             if beside.is_some() { Floors::settled(floor, shed) } else { self.floors.follow(id, floor, shed) }

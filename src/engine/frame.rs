@@ -1017,6 +1017,7 @@ impl FrameState {
     pub fn walk_into_unit(&mut self, next: &mut Self, shift: [i32; 3]) {
         let player = self.player.take().and_then(|id| self.live.despawn(id).ok());
         // The weapon in his hand comes along.
+        let was_held = self.player_held;
         let held = self.player_held.take().and_then(|id| {
             let weapon = self.weapons.remove(&id)?;
             self.anchors.remove(&id);
@@ -1048,7 +1049,10 @@ impl FrameState {
         std::mem::swap(&mut self.impaled, &mut next.impaled);
         std::mem::swap(&mut self.solids, &mut next.solids);
         std::mem::swap(&mut self.blocks, &mut next.blocks);
-        (self.player_rides, self.player_hold, self.shining) = (None, None, None);
+        (self.player_rides, self.player_hold) = (None, None);
+        // A torch he leaves goes on shining there.
+        let carried = self.shining.take_if(|torch| Some(*torch) == was_held).is_some();
+        std::mem::swap(&mut self.shining, &mut next.shining);
         std::mem::swap(&mut self.event_runtime, &mut next.event_runtime);
         std::mem::swap(&mut self.sound_orders, &mut next.sound_orders);
         std::mem::swap(&mut self.music_orders, &mut next.music_orders);
@@ -1078,6 +1082,9 @@ impl FrameState {
             let id = self.live.spawn(object);
             self.weapons.insert(id, weapon);
             self.player_held = Some(id);
+            if carried {
+                (self.shining, next.shining) = (Some(id), None);
+            }
         }
         (self.player_before, self.crossing) = (None, None);
         self.player_stood = None;
@@ -3493,6 +3500,11 @@ impl FrameState {
         self.shining = self.shining.filter(|id| self.live.get(*id).is_ok() && self.weapons.get(id).is_some_and(|torch| torch.glow > 0));
     }
 
+    /// The one light that shines is in another unit, or its unit is gone.
+    pub fn stop_shining(&mut self) {
+        self.shining = None;
+    }
+
     /// The torch that lights what is around it, its light and how much of it.
     pub fn shining(&self) -> Option<(LiveId, &crate::engine::torchlight::Light, i32)> {
         let torch = self.weapons.get(&self.shining?)?;
@@ -4747,7 +4759,7 @@ fn hooks_for_class(class: RenderClass) -> Hooks {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use crate::engine::doorway::Doorway;
     use crate::level::TerrainGroup;
     use super::{
@@ -6551,6 +6563,31 @@ mod tests {
 
     fn torch_weapon(lit: bool) -> crate::engine::weapons::Weapon {
         crate::engine::weapons::Weapon { kind: 0x21, damage: 0x2000, alt_damage: 0x1000, class: 2, push: [200, 4], lit, light: None, glow: 0, segments: [0; 3], splinters: None, edges: Vec::new() }
+    }
+
+    /// Raziel with a torch in his hand that shines.
+    pub(crate) fn with_light() -> FrameState {
+        let (mut frame, torch, _) = with_torch(true, 9000);
+        let keys = [1u8, 0, 0, 4, 8, 0, 0, 0, 80, 0, 40, 0, 0, 0, 0xE8, 3];
+        frame.weapons.get_mut(&torch).expect("torch").light = crate::engine::torchlight::Light::read(&keys, 0);
+        frame.tick_torches();
+        frame
+    }
+
+    #[test]
+    fn a_torch_shines_in_the_unit_it_is_in() {
+        let strength = |frame: &FrameState| frame.shining().map(|(_, _, glow)| glow);
+        let (mut frame, mut other) = (with_light(), FrameState::without_player(world_with_floor(0, 0)));
+        frame.walk_into_unit(&mut other, [0; 3]);
+        assert_eq!((strength(&frame), strength(&other)), (Some(0x45), None), "it comes along in his hand");
+        assert_eq!(frame.shining().map(|(id, ..)| id), frame.player_held);
+        frame.player_held = None;
+        frame.walk_into_unit(&mut other, [0; 3]);
+        assert_eq!((strength(&frame), strength(&other)), (None, Some(0x45)), "left there, it shines there");
+        other.tick_torches();
+        assert_eq!(strength(&other), Some(0x89), "and goes on growing");
+        frame.walk_into_unit(&mut other, [0; 3]);
+        assert_eq!((strength(&frame), strength(&other)), (Some(0x89), None), "he is back");
     }
 
     #[test]

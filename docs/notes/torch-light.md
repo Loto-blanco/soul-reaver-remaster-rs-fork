@@ -36,6 +36,12 @@ There is one light at a time.
   goes out, in a vampire for example, it shrinks as fast and the flame goes on
   until it is over. Water puts both out at once.
 - The strength scales the radius, not the colour.
+- It shines wherever it lies, also in another unit, while that unit is loaded.
+  Once the unit is gone, so is the light.
+
+Scripts have two orders for it: object attribute `0x5E` lights the torch, or puts
+it out with the value 0, and `0x5F` puts it out. No shipped script uses them on a
+torch; the only use is on the boss of `aluka6` (`alukabss`).
 
 ## 4. What it adds
 
@@ -52,12 +58,15 @@ cube. Inside the radius each channel gains `key · (1 − far / radius)`.
 
 `engine::torchlight` reads the record (`Light`) and works out the light at a
 tick (`Glow`). `Weapon::glow` is the strength and `FrameState::shining` the torch
-that has the light. The window puts it at the torch's animated bone, and
+that has the light. A torch left in a unit keeps shining there:
+`Region::shining` finds it, and `Region::tick` lets only one shine and darkens the
+units that are no longer near. The window puts it at the torch's animated bone, and
 `SceneAssets::set_glow` gives it to rooms and bodies.
 
 ## Limits
 
-- The light is lost when he walks into another unit without the torch. The light
-  of a torch left in a unit beside is not drawn.
-- The script commands that light a torch or put it out are not reproduced.
+- A unit is near up to two doorways away. How long the original keeps one loaded
+  was not compared.
+- A torch in a unit that is not in view lights from its pose at rest.
+- Script orders `0x5E` and `0x5F` are not reproduced, as no torch gets them.
 - A room drawn without textures ignores the terrain flag.
