@@ -6,6 +6,7 @@ use crate::engine::live::LiveId;
 use crate::engine::monster_fight::Play;
 use crate::object;
 use crate::pose::{self, PoseMatrix};
+use crate::engine::shatter::Splinters;
 use crate::engine::player_physics::TIME_MULT_PER_TICK as T;
 use crate::player_moves::{Gait, PlayerMoves, TossMoves};
 
@@ -18,6 +19,8 @@ const WEAPON_FAMILY: u16 = 0;
 pub const LIFTABLE: u16 = 1;
 /// A type bit: thrown, it sticks in walls.
 const STICKS: u16 = 0x200;
+/// A type bit: thrown, it breaks on whatever it meets.
+const BREAKS: u16 = 0x1000;
 /// His senses engage a liftable weapon nearer than this, from this far below
 /// his feet to this far above them.
 pub const REACH: i64 = 0x200;
@@ -87,6 +90,8 @@ pub struct Weapon {
     /// The segments of its throw, left-hand and right-hand spheres
     /// (`+0x15`..`+0x17`).
     pub segments: [i8; 3],
+    /// How it breaks when it is thrown (`+0x20`), if it does.
+    pub splinters: Option<Splinters>,
     /// Its striking spheres, once its model is read.
     pub edges: Vec<Edge>,
 }
@@ -217,6 +222,7 @@ fn read_weapon(data: &[u8], kind: u16, at: usize) -> Option<Weapon> {
         light: light.and_then(|light| Light::read(data, light as usize)),
         glow: 0,
         segments: [0xD, 0xE, 0xF].map(|field| data.get(at + field).map_or(-1, |&byte| byte as i8)),
+        splinters: word(data, at + 0x18).filter(|&splinters| splinters != 0 && kind & BREAKS != 0).and_then(|splinters| Splinters::read(data, splinters as usize)),
         edges: Vec::new(),
     })
 }
@@ -466,7 +472,7 @@ mod tests {
 
     #[test]
     fn a_weapon_picks_its_combo_and_damage() {
-        let staff = Weapon { kind: 0x201, damage: 0x2000, alt_damage: 0x1000, class: 1, push: [200, 4], lit: false, light: None, glow: 0, segments: [0, 0, 2], edges: Vec::new() };
+        let staff = Weapon { kind: 0x201, damage: 0x2000, alt_damage: 0x1000, class: 1, push: [200, 4], lit: false, light: None, glow: 0, segments: [0, 0, 2], splinters: None, edges: Vec::new() };
         assert_eq!((staff.combo(0), staff.combo(10)), (1, 11));
         assert_eq!(staff.damage(0x9C4), 0x1388);
         let torch = Weapon { kind: 0x21, class: 2, ..staff.clone() };

@@ -45,6 +45,7 @@ use crate::engine::clock::ObjectTick;
 use crate::engine::cutscene::{self, Cutscene};
 use crate::engine::script_anim::{AnimMode, ScriptAnim};
 use crate::engine::script_camera::ScriptCamera;
+use crate::engine::shatter::Debris;
 use crate::engine::shot::ShotCamera;
 use crate::engine::voice::VoicePlayer;
 use crate::engine::frame::{FrameError, FrameState, PLAYER_NAME};
@@ -4784,6 +4785,17 @@ impl ApplicationHandler for PlayApp {
                         }
                     }
                 }
+                let tick = self.frame.ticks();
+                let debris = |frame: &FrameState, unit: Option<&str>, shift: [i32; 3], part| {
+                    let wrecks = frame.wrecks().to_vec().into_iter();
+                    let unit = unit.map(str::to_string);
+                    wrecks.map(move |wreck| Debris { wreck, unit: unit.clone(), shift, part, tick }).collect::<Vec<_>>()
+                };
+                let mut broken = debris(&self.frame, None, [0; 3], None);
+                for unit in &beside {
+                    broken.extend(self.region.unit(unit.name).into_iter().flat_map(|frame| debris(frame, Some(unit.name), unit.shift, Some(unit.part))));
+                }
+                self.assets.set_debris(broken);
                 let live = self.frame.live();
                 let mut scene = self.assets.build_region(live, camera, &poses, &self.rooms, &beside);
                 let (here, tick) = (&self.frame.world().level.name, self.frame.ticks());

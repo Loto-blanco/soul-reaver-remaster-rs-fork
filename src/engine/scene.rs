@@ -23,6 +23,7 @@ use crate::engine::lighting::{self, Floors, Lights, Shine};
 use crate::engine::live::{LiveArena, LiveId, LiveObject};
 use crate::engine::next_rooms::{Look, NextRooms, ScreenPart};
 use crate::engine::realm::{self, Realm};
+use crate::engine::shatter::Debris;
 use crate::engine::torchlight::{self, Glow};
 use crate::engine::weapons::turned_point;
 use crate::engine::world::World;
@@ -421,6 +422,7 @@ pub struct SceneAssets {
     weight: i32,
     floors: Floors,
     shine: HashMap<LiveId, Shine>,
+    debris: Vec<Debris>,
     glow: Option<Glow>,
 }
 
@@ -469,6 +471,7 @@ impl SceneAssets {
                 weight: 0,
                 floors: Floors::default(),
                 shine: HashMap::new(),
+            debris: Vec::new(),
                 glow: None,
             },
             bank,
@@ -536,6 +539,11 @@ impl SceneAssets {
     /// The light of a torch in the unit, for the next scenes.
     pub fn set_glow(&mut self, glow: Option<Glow>) {
         self.glow = glow;
+    }
+
+    /// What broke and still has pieces, for the next scenes.
+    pub fn set_debris(&mut self, debris: Vec<Debris>) {
+        self.debris = debris;
     }
 
     /// The colours of a level's light on an object, posed and placed as `mesh`
@@ -820,6 +828,26 @@ impl SceneAssets {
             }
         }
 
+        let debris = std::mem::take(&mut self.debris);
+        for Debris { wreck, unit, shift, part, tick } in &debris {
+            let Some(mut mesh) = self.object_mesh(&wreck.object.name) else { continue };
+            crate::pose::turn_placed(mesh.positions.iter_mut(), wreck.object.rotation);
+            let mut whole = remap_mesh(&mesh, &mut material_pages, &mut page_indices);
+            let look = unit.as_ref().and_then(|name| rooms.get(name)).map(|look| (look, *shift));
+            if unit.is_none() || look.is_some() {
+                self.light(wreck.id, wreck.object.class, wreck.object.position, &mut whole, look);
+            }
+            items.push(DrawItem {
+                mesh: MeshHandle(meshes.len() as u32),
+                world: [0, 1, 2].map(|axis| wreck.object.position[axis] + shift[axis]),
+                visible: true,
+                class: wreck.object.class.code(),
+                part: *part,
+            });
+            meshes.push(wreck.pieces(&whole, *tick));
+        }
+        self.debris = debris;
+
         RenderScene {
             camera,
             transform: self.transform,
@@ -899,6 +927,7 @@ impl SceneAssets {
             weight: 0,
             floors: Floors::default(),
             shine: HashMap::new(),
+            debris: Vec::new(),
             glow: None,
         }
     }
