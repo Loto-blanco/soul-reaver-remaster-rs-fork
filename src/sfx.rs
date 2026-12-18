@@ -227,6 +227,15 @@ fn read_wave(path: &Path, tone: &Tone) -> Option<Wave> {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct About(pub u8, pub u8);
 
+/// What can happen to an object that sounds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Happening {
+    Destroyed,
+    /// It falls to the floor, or flies into something.
+    Hit,
+    Thrown,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Manner {
     /// By itself: after `first`, it plays for `on` and is silent for `off`. With
@@ -235,7 +244,7 @@ pub enum Manner {
     /// Only when a script asks.
     Asked,
     /// Once, when something happens to the object or a script asks.
-    Once { wait: About },
+    Once { upon: Happening, wait: About },
 }
 
 /// One of the sounds of an object or a place.
@@ -289,7 +298,9 @@ fn read_noise(data: &[u8], at: &mut usize) -> Option<Noise> {
     let manner = match entry[0] {
         0 => Manner::Always { first: about(12)?, on: about(14)?, off: about(16)? },
         1 => Manner::Asked,
-        _ => Manner::Once { wait: about(12)? },
+        2 => Manner::Once { upon: Happening::Destroyed, wait: about(12)? },
+        3 => Manner::Once { upon: Happening::Hit, wait: about(12)? },
+        _ => Manner::Once { upon: Happening::Thrown, wait: about(12)? },
     };
     let count = usize::from(*entry.get(1)?);
     let sounds = (0..count).map(|index| half(entry, list + 2 * index)).collect::<Option<_>>()?;
@@ -398,7 +409,7 @@ mod tests {
         assert_eq!((found[0].reach, found[0].pitch, found[0].volume, found[0].when), (10000, (-10, 5), (100, 3), 0x40));
         assert_eq!(found[0].sounds, [7, 9]);
         assert_eq!((found[1].manner, found[1].sounds[0]), (Manner::Asked, 11));
-        assert_eq!((found[2].manner, found[2].sounds[0]), (Manner::Once { wait: About(8, 1) }, 12));
+        assert_eq!((found[2].manner, found[2].sounds[0]), (Manner::Once { upon: Happening::Hit, wait: About(8, 1) }, 12));
         assert!(noises(&noise_bytes(), 1).is_empty(), "without its mark it is nothing");
         assert_eq!(noises(&noise_bytes()[..30], 0).len(), 1, "a cut list keeps what is whole");
     }

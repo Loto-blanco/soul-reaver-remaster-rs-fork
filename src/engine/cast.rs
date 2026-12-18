@@ -127,6 +127,11 @@ impl Cast {
         self.roles.get(&slot).copied()
     }
 
+    /// Whether it is the object of some record.
+    pub fn placed(&self, id: LiveId) -> bool {
+        self.roles.values().any(|role| *role == id)
+    }
+
     pub fn part(&self, id: LiveId) -> Option<&Part> {
         self.parts.get(&id)
     }

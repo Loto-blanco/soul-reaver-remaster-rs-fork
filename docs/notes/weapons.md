@@ -20,7 +20,7 @@ leads to the physical-object record:
 | `+0x0C` | i32 | other damage |
 | `+0x10` | i16 | knock-back distance |
 | `+0x12` | i8 | knock-back frames |
-| `+0x13` | i8 | drop sound |
+| `+0x13` | i8 | not read by the game; 3 in `boldasc` to `boldasf`, 0 in the others |
 | `+0x14` | i8 | class: `1` staff or spear, `2` torch or other one-hand weapon, `3` heavy |
 | `+0x15` | i8 | throw sphere |
 | `+0x16` | i8 | left-hand sphere |
@@ -30,8 +30,7 @@ leads to the physical-object record:
 
 An interactive object (family `3`) keeps a weapon record pointer at `+0x28`:
 the staffs and pipes in walls (`lstaff`, `cstaff`, `catpipe`, `pipestk`) and
-the stakes of `nightb3`. Raziel pulls those out with his own animation; that
-is not done yet.
+the stakes of `nightb3`. Raziel pulls those out with his own animation (§9).
 
 `tools/py/weapon_census.py` prints every record. All weapons knock back
 200 units over 4 frames.
@@ -244,6 +243,11 @@ The button works only with nothing in his hand and in the material realm. From
 that frame on it is a staff like any other: he fights with it, drops it, throws
 it and takes it again.
 
+With `0x8000` in its type (`+0x06`) it plays its own clip `+0x10` while stuck. Only
+the stakes do, and theirs is a single pose.
+
+What a weapon sounds like when it falls or flies is in `sounds.md` §3.
+
 `tools/py/wall_weapon_census.py` lists them and their levels.
 
 ## 10. In the engine
@@ -313,7 +317,7 @@ Torches, with a temporary probe that moved him next to the target:
 Weapons in walls, with the script `left:12,action:2` from 230 units away: he ends
 with the weapon in his hand in `chapel4` (`cstaff`), `city2` (`lstaff`),
 `skinnr5` (`pipestk`), `cathy42` (`catpipe`) and `nightb3` (`stake_f`,
-`stake_l`). From most other sides, not facing it, he does not take it.
+`stake_l`, `stake_r`). From most other sides, not facing it, he does not take it.
 
 `tools/py/torch_census.py` lists the weapons that burn, the fires and their
 levels.
@@ -350,5 +354,3 @@ Picking up was checked in `skinnr4` with the script
 - `walbose`, the egg of the boss of `cathy55`, also burns and lights in
   `walfire`. The boss that makes them is not reproduced.
 - Command `0x15` is not read.
-- The stakes always show their clip 0, also in the wall.
-- The drop sound is missing.

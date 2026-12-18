@@ -29,6 +29,7 @@ use crate::engine::monster_fight::Shown;
 use crate::engine::scene::{ActorPose, SceneAssets};
 use crate::monster_anim::MonsterAnim;
 use crate::pose::SlotPose;
+use crate::switch_data::Fixture;
 use crate::sra::{
     ClipLabels, ClipSelector, MotionState, PlaybackLoop, SraAnimation, SraClipInfo,
     units_per_second_for_fps,
@@ -1700,6 +1701,16 @@ impl ActorAnimations {
                 let (clip, time) = switch.shown();
                 (clip, time.max(0) as u64)
             });
+        }
+    }
+
+    /// Show what is stuck in a wall in its own clip, held at its end. After
+    /// [`Self::follow_switches`].
+    pub fn follow_fixtures(&mut self, fixtures: &BTreeMap<LiveId, Arc<Fixture>>) {
+        for actor in &mut self.resolved {
+            if let Some(rest) = fixtures.get(&actor.id).and_then(|fixture| fixture.rest) {
+                actor.held = Some((usize::from(rest), u64::from(u32::MAX)));
+            }
         }
     }
 

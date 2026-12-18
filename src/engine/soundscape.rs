@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::engine::frame::FrameState;
+use crate::engine::live::LiveId;
 use crate::engine::noises::{Change, Ears, Listener, Noises, Source};
 use crate::engine::realm::Plane;
 use crate::engine::region::Region;
@@ -42,6 +43,8 @@ pub enum Maker {
     Placed(usize),
     /// A place with sounds, by its id.
     Spot(u32),
+    /// A weapon that he brought from another unit.
+    Brought(LiveId),
 }
 
 /// What a script asks: whose sound, which one and what of it.
@@ -112,12 +115,13 @@ pub struct Soundscape {
     score: Score,
 }
 
-/// What a clip plays: a sound, its volume, its pitch and from how far.
-fn clip_sound(event: &AnimEvent, player: bool) -> Option<(u16, i32, i32, u16)> {
+/// What a clip plays: a sound, its volume, its pitch and from how far. `unlit`:
+/// it is Raziel's, with no burning torch in his hand.
+fn clip_sound(event: &AnimEvent, unlit: bool) -> Option<(u16, i32, i32, u16)> {
     let half = |at: usize| event.data.get(at..at + 2).map(|pair| i16::from_le_bytes([pair[0], pair[1]]));
     let (sound, volume, pitch, reach) = (half(0)? as u16, half(2)?, half(4)?, half(6)?);
-    let held = player && sound == TORCH;
-    (event.kind == CLIP_SOUND && volume < ONLY_WITH && !held).then_some((sound, volume.into(), pitch.into(), reach as u16))
+    let silent = unlit && sound == TORCH;
+    (event.kind == CLIP_SOUND && volume < ONLY_WITH && !silent).then_some((sound, volume.into(), pitch.into(), reach as u16))
 }
 
 impl Soundscape {
@@ -202,6 +206,7 @@ impl Soundscape {
     fn unit(&mut self, name: &str, frame: &mut FrameState, shift: [i32; 3], due: u64) {
         self.learn(name, frame);
         let raziel = self.voice("raziel");
+        let brought = frame.brought_weapons().into_iter().map(|(id, name)| (id, self.voice(&name))).collect::<Vec<_>>();
         let Some(unit) = self.units.get(name) else { return };
         for cue in frame.take_sound_cues() {
             let at = std::array::from_fn(|axis| cue.at[axis] + shift[axis]);
@@ -212,29 +217,37 @@ impl Soundscape {
         for (maker, number, change) in frame.take_sound_orders() {
             self.noises.ask((unit.number, maker), number, change, &mut self.speakers);
         }
+        for (id, what) in frame.take_happenings() {
+            let placed = unit.objects.iter().find(|(slot, _)| frame.cast().who(*slot) == Some(id));
+            let placed = placed.map(|(slot, voice)| (Maker::Placed(*slot), voice));
+            let own = placed.or_else(|| brought.iter().find(|(other, _)| *other == id).map(|(_, voice)| (Maker::Brought(id), voice)));
+            if let Some((maker, voice)) = own {
+                self.noises.happens((unit.number, maker), &voice.noises, what, &mut self.speakers);
+            }
+        }
         for (modifier, on) in frame.take_music_orders() {
             self.score.modifier(modifier, on);
         }
         let moved = |at: [i32; 3]| std::array::from_fn(|axis| at[axis] + shift[axis]);
-        let live = |slot: usize| {
-            let id = frame.cast().who(slot)?;
+        let live = |id: LiveId| {
             let object = frame.live().get(id).ok()?;
             let spectral = frame.monsters().any(|(monster, brain)| *monster == id && brain.setup.spectral);
-            Some((object.position, object.visible && !frame.cast().undrawn(id), spectral))
+            Some((object.position, object.visible && !frame.cast().undrawn(id), spectral, frame.burns(id)))
         };
         let mut sources = Vec::new();
-        for (slot, voice) in &unit.objects {
-            if let Some((at, drawn, spectral)) = live(*slot) {
+        let placed = unit.objects.iter().filter_map(|(slot, voice)| Some((Maker::Placed(*slot), frame.cast().who(*slot)?, voice)));
+        for (maker, id, voice) in placed.chain(brought.iter().map(|(id, voice)| (Maker::Brought(*id), *id, voice))) {
+            if let Some((at, drawn, spectral, burns)) = live(id) {
                 let realm = voice.one_realm.then_some(spectral || voice.spectral);
-                sources.push((Maker::Placed(*slot), Source { noises: &voice.noises, at: moved(at), realm, drawn }));
+                sources.push((maker, Source { noises: &voice.noises, at: moved(at), realm, drawn, burns }));
             }
         }
         for spot in &unit.spots {
             let realm = spot.one_realm.then_some(spot.spectral);
-            sources.push((Maker::Spot(spot.id), Source { noises: &spot.noises, at: moved(spot.position), realm, drawn: true }));
+            sources.push((Maker::Spot(spot.id), Source { noises: &spot.noises, at: moved(spot.position), realm, drawn: true, burns: false }));
         }
         if let Some(at) = frame.player_position() {
-            sources.push((Maker::Player, Source { noises: &raziel.noises, at: moved(at), realm: None, drawn: true }));
+            sources.push((Maker::Player, Source { noises: &raziel.noises, at: moved(at), realm: None, drawn: true, burns: false }));
         }
         for _ in 0..due {
             for (maker, source) in &sources {
@@ -249,8 +262,8 @@ impl Soundscape {
             let Ok(object) = frame.live().get(pose.actor) else { continue };
             let at = pose.position.unwrap_or(object.position);
             let at = std::array::from_fn(|axis| at[axis] + shift[axis]);
-            let player = frame.player() == Some(pose.actor);
-            for (sound, volume, pitch, reach) in pose.events.iter().filter_map(|event| clip_sound(event, player)) {
+            let unlit = frame.player() == Some(pose.actor) && !frame.torch_in_hand();
+            for (sound, volume, pitch, reach) in pose.events.iter().filter_map(|event| clip_sound(event, unlit)) {
                 if let Some(heard) = self.listener.hears(at, reach, volume, pitch) {
                     self.speakers.play(sound, heard);
                 }

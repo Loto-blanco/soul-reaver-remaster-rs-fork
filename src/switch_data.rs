@@ -24,6 +24,8 @@ const TAKES_UNLIT: u16 = 0x400;
 const LIGHTS: u16 = 2;
 const TAKES_NOTHING: u16 = 0x800;
 const PULLS: u16 = 1;
+/// `+0x06`: it plays clips of its own.
+const OWN_CLIPS: u16 = 0x8000;
 /// `+0x1C`: he lines up with how it is turned.
 const SQUARED: u16 = 1;
 const RECORD_SIZE: usize = 0x20;
@@ -131,6 +133,8 @@ pub struct Fixture {
     pub cone: [i64; 2],
     /// He stands where its front is, not where he comes from.
     pub squared: bool,
+    /// `+0x10`: its own clip until then.
+    pub rest: Option<u8>,
     /// What he pulls out.
     pub weapon: Option<Weapon>,
     pub gesture: MonsterClip,
@@ -173,6 +177,7 @@ impl Fixture {
             above: i64::from(word(0x22) as i16),
             cone: [degrees(0x24), degrees(0x25)],
             squared: word(0x1C) == SQUARED,
+            rest: (word(6) & OWN_CLIPS != 0 && record[0x10] != NO_CLIP).then_some(record[0x10]),
             weapon,
             gesture: MonsterClip { speed: 0x1000, blend: 0, start: 0, key_time: 0, tail: 0, root: Vec::new() },
         })
@@ -274,6 +279,9 @@ pub(crate) mod tests {
         assert_eq!((stuck.clip, stuck.acts, stuck.stand, stuck.reach, stuck.squared), (1, 2400, 208, 320, true));
         let staff = stuck.weapon.expect("a staff");
         assert_eq!((staff.kind, staff.damage, staff.alt_damage, staff.class, staff.segments), (0x201, 0x2000, 0x1000, 1, [0, 0, 2]));
+        assert_eq!(stuck.rest, None);
+        (data[0x46], data[0x47], data[0x50]) = (0x80, 0x80, 1);
+        assert_eq!(Fixture::read(&data).and_then(|stake| stake.rest), Some(1), "a stake has its own");
         data[0x49] = 0;
         assert_eq!(Fixture::read(&data), None, "decoration");
     }

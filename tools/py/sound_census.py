@@ -22,7 +22,7 @@ from level_params import placed, units
 
 PACKED = ['PCM', 'CRM', 'TIM', 'SMP', 'SND', 'SMF', 'SNF']
 MARK = b'\xbe\xef'
-KINDS = ['always', 'asked', 'destroyed', 'hit', 'lit']
+KINDS = ['always', 'asked', 'destroyed', 'hit', 'thrown']
 
 
 def u16(d, at):
