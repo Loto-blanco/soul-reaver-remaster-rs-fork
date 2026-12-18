@@ -49,7 +49,7 @@ const LEDGE_GRAB: usize = 7;
 const LEDGE_HOLD: usize = 6;
 const LEDGE_PULL: usize = 8;
 
-/// The swim tuning: twelve words from `+0x44` of the player data block
+/// The swim tuning: the words from `+0x44` of the player data block
 /// (`docs/notes/swimming.md`).
 const SWIM_TUNING: usize = 0x44;
 /// The clips that turn him on the spot, to his left and to his right, with
@@ -173,9 +173,17 @@ pub struct SwimTuning {
     pub under_kick_accel: i64,
     pub under_velocity: i64,
     pub under_kick_decel: i64,
+    pub coil_velocity: i64,
+    pub coil_deceleration_in: i64,
+    pub coil_deceleration_out: i64,
+    pub shot_velocity: i64,
+    pub shot_acceleration_in: i64,
+    pub shot_acceleration_out: i64,
     pub surf_velocity: i64,
     pub surf_acceleration_in: i64,
     pub surf_acceleration_out: i64,
+    pub surf_kick_velocity: i64,
+    pub surf_kick_accel: i64,
     pub surf_min_rotation: i64,
     pub surf_max_rotation: i64,
     pub surf_kick_decel: i64,
@@ -195,6 +203,11 @@ pub struct Swims {
     pub tread: Gait,
     pub surf_kick: Gait,
     pub surf_stroke: Gait,
+    /// The dive from the surface (64, once), the coil (65) and the dart out
+    /// of it (67, once).
+    pub dive: Gait,
+    pub coil: Gait,
+    pub dart: Gait,
 }
 
 fn swims(data: &[u8], block: usize, animation: &SraAnimation) -> Option<Swims> {
@@ -202,7 +215,6 @@ fn swims(data: &[u8], block: usize, animation: &SraAnimation) -> Option<Swims> {
         let at = block + SWIM_TUNING + 4 * index;
         Some(i64::from(i32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?)))
     };
-    // Words 9 to 14 (the coil and the shot) belong to the dives.
     let tuning = SwimTuning {
         fall_damping: word(0)?,
         under_deceleration: word(3)?,
@@ -210,14 +222,23 @@ fn swims(data: &[u8], block: usize, animation: &SraAnimation) -> Option<Swims> {
         under_kick_accel: word(5)?,
         under_velocity: word(6)?,
         under_kick_decel: word(7)?,
+        coil_velocity: word(9)?,
+        coil_deceleration_in: word(10)?,
+        coil_deceleration_out: word(11)?,
+        shot_velocity: word(12)?,
+        shot_acceleration_in: word(13)?,
+        shot_acceleration_out: word(14)?,
         surf_velocity: word(15)?,
         surf_acceleration_in: word(16)?,
         surf_acceleration_out: word(17)?,
+        surf_kick_velocity: word(18)?,
+        surf_kick_accel: word(19)?,
         surf_min_rotation: word(20)?,
         surf_max_rotation: word(21)?,
         surf_kick_decel: word(22)?,
     };
     let gait = |clips: [usize; 3], blend: u8| Some(Gait { looping: true, ..Gait::of(clips, blend, animation)? });
+    let once = |clips: [usize; 3], blend: u8| Gait::of(clips, blend, animation);
     Some(Swims {
         tuning,
         float: gait([63, 63, 61], 16)?,
@@ -227,6 +248,9 @@ fn swims(data: &[u8], block: usize, animation: &SraAnimation) -> Option<Swims> {
         tread: gait([61; 3], 9)?,
         surf_kick: gait([66; 3], 5)?,
         surf_stroke: gait([62; 3], 3)?,
+        dive: once([64; 3], 3)?,
+        coil: gait([65; 3], 9)?,
+        dart: once([67; 3], 3)?,
     })
 }
 
