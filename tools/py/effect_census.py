@@ -2,11 +2,11 @@
 
 Usage (inside tools/py, because it imports the other scripts):
     python effect_census.py <BIGFILE.DAT>            every object and its effects
-    python effect_census.py <BIGFILE.DAT> <object>   also its emitters and glows, decoded
+    python effect_census.py <BIGFILE.DAT> <object>   also decoded: emitters, glows, rings, bolts, flashes
 
 An object header has a count at +0x36 and a pointer at +0x38 to 4-byte effects:
-a type and three arguments. Types 5 and 7 are entries of the tables in the
-`particle` object (docs/notes/particles.md): emitters and glows. Read-only.
+a type and three arguments. Types 5, 7, 14, 15, 16 and 18 are entries of the
+tables in the `particle` object (docs/notes/particles.md). Read-only.
 """
 import struct
 import sys
@@ -50,6 +50,26 @@ def glow(common, index):
             f'colours={",".join(colours)} cycle={half(0x08)} lasts={half(0x10)} fades={half(0x14)},{half(0x16)}')
 
 
+def light(common, kind, index):
+    """A ring, a bolt or a flash."""
+    tables = struct.unpack_from('<8I', common, struct.unpack_from('<I', common, 0x1C)[0])
+    table, size = {14: (3, 0x28), 15: (4, 0x30), 18: (4, 0x30), 16: (5, 0x0C)}[kind]
+    record = common[tables[table] + size * index:][:size]
+    halves = lambda at, count=3: list(struct.unpack_from(f'<{count}h', record, at))
+    colour = lambda at: record[at:at + 3].hex()
+    if kind == 16:
+        return f'flash comes={halves(2, 1)[0]} stays={halves(8, 1)[0]} goes={halves(10, 1)[0]} colour={colour(4)} strong={record[7]}'
+    if kind == 14:
+        winds = struct.unpack_from('<b', record, 0x16)[0]
+        return (f'bolt bone={record[0x0E]}->{record[0x0F]} held={record[1]} winds={winds} lasts={halves(2, 1)[0]} steps={record[0x17]} '
+                f'from={halves(8)} to={halves(0x10)} phase={halves(4, 1)[0]}+{halves(6, 1)[0]} sway={halves(0x1C, 1)[0]} '
+                f'jitter={halves(0x1E, 1)[0]} half={halves(0x18, 1)[0]},{halves(0x1A, 1)[0]} colours={colour(0x24)},{colour(0x20)}')
+    speed, gain = struct.unpack_from('<2i', record, 0x18)
+    return (f'ring bone={record[0x0C]} follows={halves(0x0A, 1)[0]} held={record[1]} lasts={halves(2, 1)[0]} offset={halves(4)} '
+            f'radius={halves(0x0E, 1)[0]}->{halves(0x14, 1)[0]} speed={speed} gain={gain / 4096:g} widths={halves(0x10, 2)} '
+            f'heights={halves(0x20)} colours={colour(0x28)},{colour(0x2C)} from={halves(0x16, 1)[0]} flickers={record[0x26]}')
+
+
 def main(path, wanted=None):
     objects, common = {}, None
     for _, data in containers(path):
@@ -71,6 +91,8 @@ def main(path, wanted=None):
                 print(f'  {effect[1]:3} {describe(common[table + 0x30 * effect[1]:][:0x30], data, common)}')
             elif effect[0] == 7:
                 print(f'  {effect[1]:3} {glow(common, effect[1])}')
+            elif effect[0] in (14, 15, 16, 18):
+                print(f'  {effect[1]:3} {light(common, *effect[:2])}')
 
 
 if __name__ == '__main__':

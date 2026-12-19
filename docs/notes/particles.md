@@ -16,6 +16,10 @@ work this way. Read from the PC game and its data.
 | 1 | a torch (§4) | bone |
 | 5 | an emitter of the shared table (§2) | entry, bone if not 0, frames it works if not 0 |
 | 7 | a glow of the shared table (§5) | entry, bone, second bone |
+| 14 | a bolt of the shared table (§7) | entry, first bone if not 0, second bone if not 0 |
+| 15 | a ring of the shared table (§6), only when something starts it | entry, bone if not 0, bone it follows if not 0 |
+| 18 | the same ring, also from the start | as 15 |
+| 16 | a flash of the whole screen (§8), only when something starts it | entry |
 | 2 | a glow of 50 by 100 about a bone, for ever | bone, colour |
 | 3 | a glow of 65 along bones that follow each other, for ever | first bone, how many, colour |
 
@@ -27,9 +31,6 @@ The other types, read only as far as how they start:
 | Type | Effect |
 |---:|---|
 | 6 | an entry of table 1 of `particle`; what it draws was not read |
-| 14 | a bolt between two bones, table 3 |
-| 15, 18 | a ring that grows or shrinks, table 4; 15 only works when something starts it |
-| 16 | a flash of the whole screen, table 5 |
 | 12 | an emitter of the table, its box taken from the object's placement |
 | 17 | the object breaks into pieces (`weapons.md` §10) |
 | 4, 9 | nothing |
@@ -155,6 +156,73 @@ colour in the middle and black at the rim.
 An effect of `n` frames is in the picture `n` times: the original removes it at the
 start of the next frame.
 
+## 6. Rings (CONFIRMED)
+
+Table 4, `0x30` bytes each:
+
+| Offset | Type | Meaning |
+|---|---|---|
+| `+0x01` | i8 | not 0: it hangs from the object that holds this one |
+| `+0x02` | i16 | frames it lasts; −1 until its size reaches the end, −99 for ever |
+| `+0x04` | i16×3 | offset from the bone, only when it follows none |
+| `+0x0A` | i16 | bone it follows, −1 none |
+| `+0x0C` | i8 | bone where it starts |
+| `+0x0E`, `+0x14` | i16 | radius at the start and at the end |
+| `+0x10`, `+0x12` | i16 | added to the radius for the middle circle and for the outer one |
+| `+0x16` | i16 | radius from which its colour changes |
+| `+0x18` | i32 | added to the radius every frame |
+| `+0x1C` | i32 | added to that speed every frame, 4096 to the unit |
+| `+0x20`, `+0x22`, `+0x24` | i16 | heights of the inner, the middle and the outer circle |
+| `+0x26` | i8 | not 0: it flickers |
+| `+0x27` | i8 | kept by the original, which does not use it |
+| `+0x28`, `+0x2C` | colour | at the start, and what it turns into |
+
+It is two bands of 32 parts, from the inner circle to the middle one and on to the
+outer one. The middle circle has the colour and the others are black. It fades in the
+fog. One that follows a bone also turns with it; any other stays level where the bone
+was when it started, 11 units higher.
+
+Past the radius of `+0x16` the colour goes to the second one, which it has at the end
+radius, or at the start radius when it shrinks. Beyond that it is black.
+
+One that flickers has its middle circle at the outer width and height, and each of
+its colours goes from 1/8 to 3/8 of itself and back, at its own pace: 256 steps, of
+which red does 11/16, green 7/16 and blue 5/16 in a frame.
+
+## 7. Bolts (CONFIRMED)
+
+Table 3, `0x28` bytes each:
+
+| Offset | Type | Meaning |
+|---|---|---|
+| `+0x00` | i8 | 1: red and blue may change places (36 to 38 only) |
+| `+0x01` | i8 | not 0: it hangs from the object that holds this one |
+| `+0x02` | i16 | frames it lasts |
+| `+0x04`, `+0x06` | i16 | phase of its wave, and what each frame adds |
+| `+0x08`, `+0x10` | i16×3 | offsets of its ends, turned as their bones |
+| `+0x0E`, `+0x0F` | u8 | bones of its ends, when the effect names none |
+| `+0x16` | i8 | bone in whose space it winds, −1 none (48 and 50 only) |
+| `+0x17` | u8 | steps |
+| `+0x18`, `+0x24` | i16, colour | half of the width of its wide light, and its colour |
+| `+0x1A`, `+0x20` | i16, colour | the same of its narrow light |
+| `+0x1C` | i16 | height of its wave |
+| `+0x1E` | i16 | jitter |
+
+Its points are evenly along the line between its ends. Each is moved up by a wave that
+is 0 at both ends, and by chance on the three axes up to half of the jitter. The moves
+in x and y also follow a wave, four to the length. One that winds is a spiral along z
+of the bone instead, an eighth of a turn for each step.
+
+The chances are new in every frame, and the half frame between two has the middle of
+both. Each light is a band that faces the camera, with twice its colour along the
+middle and black at both edges. It starts as a point. The fog does not change it.
+
+## 8. Flashes (CONFIRMED)
+
+Table 5, `0x0C` bytes each: i16 `+0x02`, `+0x08` and `+0x0A` are the frames it comes,
+stays and goes. `+0x04` is its colour, with twice the light when `+0x07` is 1. It is
+added to the whole picture.
+
 ## In the engine
 
 `engine::flames` reads the effects and moves the particles, `scene::Sprite` is
@@ -167,6 +235,9 @@ fire already done.
 `engine::glows` reads the glows and turns them and the streaks into triangles for the
 camera (`scene.beams`). A glow follows its bone in every tick.
 
+`engine::spells` reads the rings, the bolts and the flashes. `SceneAssets::bone_places`
+gives them how the bones are turned, and `scene.flash` is the light over the whole picture.
+
 The events of the clips come with the poses (`ActorPose::events`), and the orders
 of the scripts as `CastOrder::Effect`. `Burning::started` keeps what they started,
 also while its unit is out of sight.
@@ -175,12 +246,16 @@ also while its unit is out of sight.
 
 Rendered without a window: the fires of `stone10` and `tomb1`, the campfire of
 `out1` with its smoke and the souls of `oracle10`. Also glows and streaks of the
-table on Raziel in `nightb3`.
+table on Raziel in `nightb3`, with rings and bolts. The flashes were only tested by
+their numbers.
 
 ## Limits
 
-- Effects that a blow starts and the types other than 1, 2, 3, 5, 7 and 17 are
-  missing. 17 only works for weapons.
+- Effects that a blow starts and types 6, 8, 10 to 13 and 19 to 21 are missing. 17
+  only works for weapons.
+- Rings and bolts that hang from the object that holds this one are missing: bolts 36
+  to 39, 41 and 42. Three of Raziel's are among them.
+- The chances of the bolts are not the original's numbers.
 - Not compared with a capture of the original. A glow along bones is drawn as near as
   its nearer end; that it is the nearer one was not confirmed.
 - The original's fog on particles was not read. Here they fade with it.

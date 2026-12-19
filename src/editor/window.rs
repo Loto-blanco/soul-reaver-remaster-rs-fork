@@ -99,6 +99,7 @@ impl App {
             fog: None,
             sprites: Vec::new(),
             beams: Vec::new(),
+            flash: [0.0; 3],
         };
         let scene = match &mut self.editor.open {
             None => &empty,

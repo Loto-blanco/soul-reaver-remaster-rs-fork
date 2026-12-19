@@ -12,6 +12,7 @@ use crate::engine::glows::{self, Beam, Glow, Shape};
 use crate::engine::live::LiveId;
 use crate::engine::next_rooms::ScreenPart;
 use crate::engine::realm;
+use crate::engine::spells::{self, Bolt, Flash, Ring};
 use crate::engine::scene::{ActorPose, SceneAssets, Sprite};
 use crate::object;
 
@@ -198,20 +199,27 @@ fn torch(data: &[u8], common: &[u8], bone: u8) -> Option<[Emitter; 3]> {
 }
 
 /// What one effect does.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Work {
     Throws(Emitter),
     Glows(Glow),
+    Rings(Ring),
+    Bolts(Bolt),
+    Flashes(Flash),
 }
 
 impl Work {
     /// Whether it still works after this many frames.
     fn works(&self, age: i32) -> bool {
-        match self {
-            Work::Throws(emitter) => emitter.lasts.is_none_or(|lasts| age < lasts),
-            // The picture still has it at the end of its last frame.
-            Work::Glows(glow) => glow.lasts.is_none_or(|lasts| age <= lasts),
-        }
+        let lasts = match self {
+            Work::Throws(emitter) => return emitter.lasts.is_none_or(|lasts| age < lasts),
+            Work::Glows(glow) => glow.lasts,
+            Work::Rings(ring) => ring.lasts,
+            Work::Bolts(bolt) => bolt.lasts,
+            Work::Flashes(flash) => Some(flash.lasts()),
+        };
+        // The picture still has light at the end of its last frame.
+        lasts.is_none_or(|lasts| age <= lasts)
     }
 }
 
@@ -232,7 +240,13 @@ fn works_of(data: &[u8], common: &[u8], effect: [u8; 4], asked: bool) -> Vec<Wor
     match effect {
         [TORCH, bone, ..] => torch(data, common, bone).into_iter().flatten().map(Work::Throws).collect(),
         [TABLE, ..] => entry(data, common, effect, asked).into_iter().map(Work::Throws).collect(),
-        _ => glows::glow(common, effect, asked).into_iter().map(Work::Glows).collect(),
+        _ => {
+            let glow = glows::glow(common, effect, asked).map(Work::Glows);
+            let ring = || spells::ring(common, effect, asked).map(Work::Rings);
+            let bolt = || spells::bolt(common, effect).map(Work::Bolts);
+            let flash = || spells::flash(common, effect, asked).map(Work::Flashes);
+            glow.or_else(ring).or_else(bolt).or_else(flash).into_iter().collect()
+        }
     }
 }
 
@@ -307,8 +321,9 @@ struct Burning {
     particles: Vec<Particle>,
     /// What a clip or a script started, and how long ago.
     started: Vec<(LiveId, Work, i32)>,
-    /// The glows as they are now.
-    glows: Vec<Shape>,
+    /// The light of the glows, the rings and the bolts, and of the flashes, now.
+    lights: Vec<Shape>,
+    flash: [f32; 3],
 }
 
 /// An object that burns now, with its bones in the world.
@@ -341,36 +356,53 @@ impl Flames {
         if self.units.get(name).is_none_or(|burning| burning.frame != frame) {
             self.burn(assets, name, unit, poses, frame);
         }
-        self.glow(assets, name, unit, poses, tick);
+        self.shine(assets, name, unit, poses, tick);
     }
 
-    /// Put the glows of a unit where its bones are in this tick.
-    fn glow(&mut self, assets: &mut SceneAssets, name: &str, unit: &FrameState, poses: &[ActorPose], tick: u64) {
-        let mut glows = Vec::new();
+    /// Put the light of a unit where its bones are in this tick.
+    fn shine(&mut self, assets: &mut SceneAssets, name: &str, unit: &FrameState, poses: &[ActorPose], tick: u64) {
+        let (mut lights, mut flash) = (Vec::new(), [0.0; 3]);
+        // The even tick of a frame is halfway through it.
+        let (frame, way) = (tick / 2, if tick % 2 == 0 { 0.5 } else { 1.0 });
         for (id, object) in unit.live().iter().filter(|(_, object)| object.visible) {
             let works = if unit.is_spent(id) { [].into() } else { self.known(assets, &object.name).0 };
-            let Some(burning) = self.units.get(name) else { return };
+            let Some(burning) = self.units.get_mut(name) else { return };
             let age = burning.sources.get(&id).map_or(0, |(_, age)| *age);
-            let started = burning.started.iter().filter(|(asked, ..)| *asked == id).map(|(_, work, age)| (work, *age));
-            let shining: Vec<_> = (works.iter().map(|work| (work, age)).chain(started))
-                .filter_map(|(work, age)| match work {
-                    Work::Glows(glow) if work.works(age) => Some((glow, age)),
-                    _ => None,
-                })
-                .collect();
-            if shining.is_empty() {
+            let shines = |work: &Work, age: i32| !matches!(work, Work::Throws(_)) && work.works(age);
+            let mut started: Vec<_> = burning.started.iter_mut().filter(|(asked, work, age)| *asked == id && shines(work, *age)).collect();
+            if started.is_empty() && !works.iter().any(|work| shines(work, age)) {
                 continue;
             }
             let pose = poses.iter().find(|pose| pose.actor == id);
-            let Some(bones) = assets.bones_in_world(object, pose) else { continue };
-            for (glow, age) in shining {
-                // The even tick of a frame is halfway through it.
-                let time = age.saturating_mul(glows::FRAME) - if tick % 2 == 0 { glows::FRAME / 2 } else { 0 };
-                glows.extend(glow.shapes(&bones, time.max(0)));
+            let Some(places) = assets.bone_places(object, pose) else { continue };
+            for (_, work, _) in &mut started {
+                if let Work::Rings(ring) = work {
+                    ring.start(&places);
+                }
+            }
+            let bones: Vec<_> = places.iter().map(|place| place.at).collect();
+            let own = works.iter().filter(|work| shines(work, age)).map(|work| (work, age));
+            for (work, age) in own.chain(started.iter().map(|(_, work, age)| (work, *age))) {
+                let frames = (age as f32 - 1.0 + way).max(0.0);
+                match work {
+                    Work::Throws(_) => {}
+                    Work::Glows(glow) => lights.extend(glow.shapes(&bones, (frames * glows::FRAME as f32) as i32)),
+                    Work::Rings(ring) => lights.extend(ring.shape(&places, frames, frame)),
+                    Work::Bolts(bolt) => {
+                        // Each bolt has its own chance in every frame.
+                        let chance = |frame: u64| (frame as u32).wrapping_mul(0x9E37_79B1).wrapping_add(lights.len() as u32 * 0x2_4C7B) >> 8;
+                        let chance = [frame.saturating_sub(1), frame].map(chance);
+                        lights.extend(bolt.shapes(&places, age, way, chance));
+                    }
+                    Work::Flashes(one) => {
+                        let light = one.light(frames);
+                        flash = [0, 1, 2].map(|part| flash[part] + light[part]);
+                    }
+                }
             }
         }
         if let Some(burning) = self.units.get_mut(name) {
-            burning.glows = glows;
+            (burning.lights, burning.flash) = (lights, flash);
         }
     }
 
@@ -531,6 +563,11 @@ impl Flames {
         self.chance >> 16 & 0x7FFF
     }
 
+    /// The light over the whole picture that a unit makes; 1 is white.
+    pub fn flash(&self, name: &str) -> [f32; 3] {
+        self.units.get(name).map_or([0.0; 3], |burning| burning.flash)
+    }
+
     /// The light without a texture of a unit in the picture of `tick`.
     pub fn beams(&self, name: &str, tick: u64, shift: [i32; 3], part: Option<ScreenPart>) -> impl Iterator<Item = Beam> + '_ {
         let burning = || self.units.get(name).into_iter();
@@ -539,8 +576,8 @@ impl Flames {
             let to = particle.streak.map(|way| [0, 1, 2].map(|axis| from[axis] + way[axis] as f32))?;
             Some(Shape::Line { ends: [from, to], colours: particle.colours })
         });
-        let glows = burning().flat_map(|burning| &burning.glows).copied();
-        streaks.chain(glows).map(move |shape| Beam { shape: shape.moved(shift), part })
+        let lights = burning().flat_map(|burning| &burning.lights).copied();
+        streaks.chain(lights).map(move |shape| Beam { shape: shape.moved(shift), part })
     }
 
     /// The particles of a unit as the picture of `tick` shows them.
@@ -635,7 +672,7 @@ mod tests {
     fn throws(works: Vec<Work>) -> Vec<Emitter> {
         let emitter = |work| match work {
             Work::Throws(emitter) => Some(emitter),
-            Work::Glows(_) => None,
+            _ => None,
         };
         works.into_iter().filter_map(emitter).collect()
     }

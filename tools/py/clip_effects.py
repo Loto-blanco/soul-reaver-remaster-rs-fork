@@ -13,7 +13,7 @@ import os
 import struct
 import sys
 
-from effect_census import describe
+from effect_census import describe, glow, light
 from monster_variants import containers
 
 BORROWED = 0x0FACE0FF
@@ -70,6 +70,10 @@ def main(folder, wanted=None):
                 shared = common['particle']
                 table = struct.unpack_from('<I', shared, struct.unpack_from('<I', shared, 0x1C)[0])[0]
                 print('    ' + describe(shared[table + 0x30 * effect[1]:][:0x30], common.get(wanted.lower(), shared), shared))
+            elif effect[0] == 7:
+                print('    ' + glow(common['particle'], effect[1]))
+            elif effect[0] in (14, 15, 16, 18):
+                print('    ' + light(common['particle'], *effect[:2]))
 
 
 if __name__ == '__main__':
