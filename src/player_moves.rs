@@ -78,6 +78,8 @@ pub struct PlayerAttack {
     pub push_distance: i64,
     /// `+0x22`: the damage in `0x1000` units.
     pub damage: i64,
+    /// `+0x08`: the hands that draw blood when it lands, a bit each.
+    pub hands: u8,
     /// `+0x0B` to `+0x0E`, `+0x12` to `+0x1B`: the light its blow leaves.
     pub trail: TrailRecord,
 }
@@ -499,6 +501,7 @@ impl PlayerAttack {
             push_frames: i64::from(record[0x0F]),
             push_distance: i64::from(i16::from_le_bytes([record[0x20], record[0x21]])),
             damage: i64::from(u16::from_le_bytes([record[0x22], record[0x23]])),
+            hands: record[8],
             trail: TrailRecord {
                 bones: [usize::from(record[0x0B]), usize::from(record[0x0C])],
                 lasts: Some(i32::from(record[0x0D])),

@@ -193,6 +193,7 @@ finish it.
 - **States 16 and 23**: the clip of the blow, action `0x24`, and the body
   disappears 4096 ms after it fell.
 - A hit also tells the monster where the attacker is.
+- It draws blood (`particles.md` §11).
 
 | Monster | Health (variant 0 / others) | Stunned | No healing |
 |---|---|---|---|

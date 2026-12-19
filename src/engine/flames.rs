@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::engine::blood::{Bleeding, Blood, Wound, GUSH_DROPS};
 use crate::engine::frame::FrameState;
 use crate::engine::glows::{self, Beam, Glow, Shape};
 use crate::engine::live::LiveId;
@@ -316,6 +317,26 @@ impl Particle {
     }
 }
 
+/// A free particle that fades out in `life` frames.
+fn mote(look: Look, at: [i32; 3], speed: [i32; 3], size: i32, life: i32, colour: [u8; 3]) -> Particle {
+    Particle {
+        at,
+        was: at,
+        speed,
+        gain: [0; 3],
+        rides: None,
+        look,
+        streak: None,
+        size,
+        scale: ONE,
+        shrink: 0,
+        colours: [colour, [0; 3]],
+        fade: 0,
+        fades: ONE / life,
+        life,
+    }
+}
+
 fn blend(from: u8, to: u8, weight: i32) -> u8 {
     ((i32::from(from) * (ONE - weight) + i32::from(to) * weight) >> 12) as u8
 }
@@ -331,6 +352,10 @@ struct Burning {
     sweeps: Vec<Sweep>,
     /// What a clip or a script started, and how long ago.
     started: Vec<(LiveId, Work, i32)>,
+    /// The wounds that wait for the next frame, and where the bones of what
+    /// strikes were in the last one.
+    wounds: Vec<Wound>,
+    strikers: HashMap<LiveId, Vec<[i32; 3]>>,
     /// The light of the glows, the rings and the bolts, and of the flashes, now.
     lights: Vec<Shape>,
     flash: [f32; 3],
@@ -443,7 +468,68 @@ impl Flames {
                 burners.push(Burner { id, works, bones });
             }
         }
+        let passed = frame.saturating_sub(self.units.get(name).map_or(0, |burning| burning.frame));
         self.advance(name, frame, unit.realm().vertex_weight(), &burners);
+        self.bleed(assets, name, unit, poses, passed);
+    }
+
+    /// Wounds of a unit, to show from the next frame on.
+    pub fn wound(&mut self, name: &str, wounds: Vec<Wound>) {
+        if !wounds.is_empty() {
+            self.units.entry(name.to_string()).or_default().wounds.extend(wounds);
+        }
+    }
+
+    /// The blood of this frame, `passed` frames after the last one.
+    fn bleed(&mut self, assets: &mut SceneAssets, name: &str, unit: &FrameState, poses: &[ActorPose], passed: u64) {
+        let mut bones = |id: LiveId| {
+            let object = unit.live().get(id).ok()?;
+            assets.bones_in_world(object, poses.iter().find(|pose| pose.actor == id))
+        };
+        let Some(burning) = self.units.get_mut(name) else { return };
+        let wounds = std::mem::take(&mut burning.wounds);
+        let now = unit.strikers_in_sight().into_iter().filter_map(|id| Some((id, bones(id)?))).collect();
+        let was = std::mem::replace(&mut burning.strikers, now);
+        let Some(Some(common)) = self.common.clone() else { return };
+        let mut spilt = Vec::new();
+        for wound in wounds {
+            let Some(at) = bones(wound.by).and_then(|bones| bones.get(wound.bone).copied()) else { continue };
+            let was = was.get(&wound.by).and_then(|bones| bones.get(wound.bone)).filter(|_| !wound.still && (1..STALE).contains(&passed));
+            let way = was.map_or([0; 3], |was| [0, 1, 2].map(|axis| (at[axis] - was[axis]) / passed as i32));
+            if wound.blood.flashes() {
+                spilt.extend(look(&common, 0, 0).map(|look| mote(look, at, [0; 3], 0x60, 8, [0xFF; 3])));
+            }
+            self.spill(&common, at, way, wound.drops, wound.blood, &mut spilt);
+        }
+        for (id, bleeding) in unit.bleeding() {
+            let Some(bones) = bones(id).filter(|bones| !bones.is_empty()) else { continue };
+            match bleeding {
+                Bleeding::Gush(bone, blood) => {
+                    if let Some(&at) = bones.get(bone) {
+                        self.spill(&common, at, [0; 3], GUSH_DROPS, blood, &mut spilt);
+                    }
+                }
+                Bleeding::Sparks => {
+                    let at = bones[self.roll() as usize % bones.len()];
+                    let speed = [4 - (self.roll() & 7) as i32, 4 - (self.roll() & 7) as i32, 0];
+                    let spark = look(&common, 0, 2).map(|look| mote(look, at, speed, 0x18, 0x10, [0x28, 0x28, 0xFF]));
+                    spilt.extend(spark.map(|spark| Particle { gain: [0, 0, 1], ..spark }));
+                }
+            }
+        }
+        if let Some(burning) = self.units.get_mut(name) {
+            burning.particles.extend(spilt);
+        }
+    }
+
+    /// The drops of one wound: each goes a smaller part of `way`, how far the
+    /// blow moves in a frame.
+    fn spill(&mut self, common: &[u8], at: [i32; 3], way: [i32; 3], drops: i32, blood: Blood, spilt: &mut Vec<Particle>) {
+        let Some(((colour, size, gain), look)) = blood.drops().zip(look(common, 0, 1)) else { return };
+        for part in (1..=drops).rev() {
+            let speed = way.map(|way| way * part / 0x80 - 4 + (self.roll() & 7) as i32);
+            spilt.push(Particle { gain, ..mote(look, at, speed, size, 0x10, colour) });
+        }
     }
 
     /// Start effect `number` of an object's own list.
@@ -747,6 +833,26 @@ mod tests {
         // In the spectral realm it burns blue.
         flames.advance("a", 300, ONE, std::slice::from_ref(&fire));
         assert!(flames.sprites("a", 600, [0; 3], None).all(|sprite| sprite.colour[0] == 0 && sprite.colour[2] > 0));
+    }
+
+    #[test]
+    fn blood_goes_the_way_of_the_blow_and_falls() {
+        let mut flames = Flames::default();
+        let mut spilt = Vec::new();
+        flames.spill(&common(), [100, 0, 500], [1280, 0, 0], 0x20, Blood::Red, &mut spilt);
+        let along: Vec<_> = spilt.iter().map(|drop| drop.speed[0]).collect();
+        assert_eq!(along.len(), 0x20);
+        // The first takes a quarter of the blow's speed, the last almost none.
+        assert!((316..=323).contains(&along[0]) && (6..=13).contains(&along[31]), "{along:?}");
+        assert!(spilt.iter().all(|drop| (-4..=3).contains(&drop.speed[1]) && drop.colours == [[0xD0, 0, 0x18], [0; 3]]));
+        let mut drop = spilt[31];
+        for _ in 0..15 {
+            assert!(drop.step(None));
+        }
+        assert!(drop.at[2] < 500 - 2 * 60 && !drop.step(None));
+        spilt.clear();
+        flames.spill(&common(), [0; 3], [0; 3], 0x20, Blood::Dry, &mut spilt);
+        assert!(spilt.is_empty());
     }
 
     #[test]

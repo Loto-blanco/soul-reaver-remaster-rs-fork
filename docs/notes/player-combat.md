@@ -17,7 +17,7 @@ records, ended by `0`; an unused combo is `0`.
 | `+0x03` u8 | interpolation frames into the idle clip after it |
 | `+0x04` u8 | frame a queued next attack starts at |
 | `+0x05` u8 | first frame a press counts for the next attack |
-| `+0x08` u8 | hands that send the hit monster an extra effect (bits 0, 1) |
+| `+0x08` u8 | hands that draw blood from what they hit (bits 0, 1; `particles.md` §11) |
 | `+0x0B`, `+0x0C` u8 | bones of the trail of light that the blow leaves (`particles.md` §9) |
 | `+0x0D`, `+0x0E` u8 | frames it is made for, and frames each piece of it stays |
 | `+0x12` i16 | how much of its light is gone from the start, of `0x1000` |
