@@ -19,8 +19,9 @@ pub const FRAME: i32 = 33;
 /// The colours that types 2 and 3 name, from 1, and the one without a name.
 const NAMED: [[u8; 3]; 5] = [[16, 200, 16], [16, 16, 200], [160, 0, 24], [228, 147, 0], [16, 16, 160]];
 const UNNAMED: [u8; 3] = [0x80, 0x40, 0];
-/// The sides of an oval.
+/// The sides of an oval and of a ring.
 const SIDES: usize = 16;
+const RING_SIDES: usize = 32;
 
 /// A glow about one bone or along several.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,6 +135,11 @@ pub enum Shape {
     Oval { at: [f32; 3], half: [f32; 2], turn: f32, colour: [u8; 3] },
     /// The same, along two points and half as far again past each.
     Long { from: [f32; 3], to: [f32; 3], half: f32, colour: [u8; 3] },
+    /// Two bands about a place, bright between them and black at both rims.
+    Ring { at: [f32; 3], turn: [[f32; 3]; 3], radii: [f32; 3], heights: [f32; 3], colour: [u8; 3] },
+    /// A piece of a band that faces the camera, bright along its middle. `ways`
+    /// is where the band goes at each end.
+    Ribbon { ends: [[f32; 3]; 2], ways: [[f32; 3]; 2], halves: [f32; 2], colours: [[u8; 3]; 2] },
     /// A line two units wide, with a colour at each end.
     Line { ends: [[f32; 3]; 2], colours: [[u8; 3]; 2] },
 }
@@ -145,12 +151,14 @@ pub struct Beam {
     pub part: Option<ScreenPart>,
 }
 
-/// A corner of a triangle of light. Only some shapes fade in the fog.
+/// A corner of a triangle of light. Only some shapes fade in the fog, and some
+/// have twice the light of their colour.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Corner {
     pub at: [f32; 3],
     pub colour: [u8; 3],
     pub fog: bool,
+    pub twice: bool,
 }
 
 fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -159,8 +167,8 @@ fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
 
 /// The triangles of an oval, with its rim at each angle.
 fn oval(middle: [f32; 3], colour: [u8; 3], fog: bool, rim: impl Fn(f32) -> [f32; 3]) -> Vec<Corner> {
-    let rim = |side: usize| Corner { at: rim(side as f32 / SIDES as f32 * std::f32::consts::TAU), colour: [0; 3], fog };
-    (0..SIDES).flat_map(|side| [Corner { at: middle, colour, fog }, rim(side), rim(side + 1)]).collect()
+    let rim = |side: usize| Corner { at: rim(side as f32 / SIDES as f32 * std::f32::consts::TAU), colour: [0; 3], fog, twice: false };
+    (0..SIDES).flat_map(|side| [Corner { at: middle, colour, fog, twice: false }, rim(side), rim(side + 1)]).collect()
 }
 
 impl Shape {
@@ -169,6 +177,8 @@ impl Shape {
         match self {
             Shape::Oval { at, half, turn, colour } => Shape::Oval { at: moved(at), half, turn, colour },
             Shape::Long { from, to, half, colour } => Shape::Long { from: moved(from), to: moved(to), half, colour },
+            Shape::Ring { at, turn, radii, heights, colour } => Shape::Ring { at: moved(at), turn, radii, heights, colour },
+            Shape::Ribbon { ends, ways, halves, colours } => Shape::Ribbon { ends: ends.map(moved), ways, halves, colours },
             Shape::Line { ends, colours } => Shape::Line { ends: ends.map(moved), colours },
         }
     }
@@ -194,11 +204,29 @@ impl Shape {
                     off(middle, [x * along + y * aside, y * along - x * aside], 0.0)
                 })
             }
+            Shape::Ring { at, turn, radii, heights, colour } => {
+                let corner = |circle: usize, side: usize| {
+                    let (sin, cos) = (side as f32 / RING_SIDES as f32 * std::f32::consts::TAU).sin_cos();
+                    let point = [radii[circle] * cos, radii[circle] * sin, heights[circle]];
+                    Corner { at: [0, 1, 2].map(|row| at[row] + dot(turn[row], point)), colour: if circle == 1 { colour } else { [0; 3] }, fog: true, twice: false }
+                };
+                let band = |inner: usize, side: usize| [(inner, side), (inner, side + 1), (inner + 1, side), (inner + 1, side), (inner, side + 1), (inner + 1, side + 1)];
+                (0..RING_SIDES).flat_map(|side| [band(0, side), band(1, side)]).flatten().map(|(circle, side)| corner(circle, side)).collect()
+            }
+            Shape::Ribbon { ends, ways, halves, colours } => {
+                let corner = |end: usize, side: f32| {
+                    let [x, y] = [dot(ways[end], right), dot(ways[end], up)];
+                    let wide = halves[end] * side / x.hypot(y).max(f32::EPSILON);
+                    Corner { at: off(ends[end], [-y * wide, x * wide], 0.0), colour: if side == 0.0 { colours[end] } else { [0; 3] }, fog: false, twice: true }
+                };
+                let band = |side: f32| [(0, side), (1, side), (0, 0.0), (0, 0.0), (1, side), (1, 0.0)];
+                [band(-1.0), band(1.0)].into_iter().flatten().map(|(end, side)| corner(end, side)).collect()
+            }
             Shape::Line { ends, colours } => {
                 let way = [0, 1, 2].map(|axis| ends[1][axis] - ends[0][axis]);
                 let [x, y] = [dot(way, right), dot(way, up)];
                 let long = x.hypot(y).max(f32::EPSILON);
-                let corner = |end: usize, side: f32| Corner { at: off(ends[end], [-y / long * side, x / long * side], 0.0), colour: colours[end], fog: false };
+                let corner = |end: usize, side: f32| Corner { at: off(ends[end], [-y / long * side, x / long * side], 0.0), colour: colours[end], fog: false, twice: false };
                 vec![corner(0, -1.0), corner(1, -1.0), corner(0, 1.0), corner(0, 1.0), corner(1, -1.0), corner(1, 1.0)]
             }
         }
@@ -260,6 +288,11 @@ mod tests {
         let long = Shape::Long { from: [0.0; 3], to: [10.0, 6.0, 0.0], half: 50.0, colour: [9; 3] }.corners(AXES);
         assert_eq!((long[0].at, long[1].at), ([5.0, -3.0, 0.0], [15.0, -3.0, 0.0]));
         assert!((long[13].at[2].abs() - 10.0).abs() < 0.01, "no wider than long: {:?}", long[13].at);
+        let turn = [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+        let ring = Shape::Ring { at: [1.0, 2.0, 3.0], turn, radii: [10.0, 20.0, 30.0], heights: [5.0, 6.0, 7.0], colour: [9; 3] }.corners(AXES);
+        assert_eq!((ring.len(), ring[0].at, ring[0].colour, ring[2].at, ring[2].colour), (32 * 12, [1.0, 12.0, 8.0], [0; 3], [1.0, 22.0, 9.0], [9; 3]));
+        let ribbon = Shape::Ribbon { ends: [[0.0; 3], [10.0, 0.0, 0.0]], ways: [[2.0, 0.0, 0.0]; 2], halves: [1.0, 4.0], colours: [[1; 3], [2; 3]] }.corners(AXES);
+        assert_eq!((ribbon.len(), ribbon[1].at, ribbon[1].colour, ribbon[5].at, ribbon[5].colour), (12, [10.0, 0.0, -4.0], [0; 3], [10.0, 0.0, 0.0], [2; 3]));
         let line = Shape::Line { ends: [[0.0; 3], [10.0, 0.0, 0.0]], colours: [[1; 3], [2; 3]] }.corners(AXES);
         assert_eq!(line.iter().map(|corner| (corner.at[0], corner.at[2], corner.colour[0])).collect::<Vec<_>>()[..3], [(0.0, -1.0, 1), (10.0, -1.0, 2), (0.0, 1.0, 1)]);
         assert_eq!(Shape::Line { ends: [[0.0; 3]; 2], colours: [[1; 3]; 2] }.moved([1, 2, 3]), Shape::Line { ends: [[1.0, 2.0, 3.0]; 2], colours: [[1; 3]; 2] });

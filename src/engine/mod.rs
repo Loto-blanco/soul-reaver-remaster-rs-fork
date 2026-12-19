@@ -65,6 +65,7 @@ pub mod subtitles;
 pub mod follow_camera;
 pub mod flames;
 pub mod glows;
+pub mod spells;
 #[allow(dead_code)]
 pub mod frame;
 #[allow(dead_code)]

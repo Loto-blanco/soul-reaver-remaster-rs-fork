@@ -25,6 +25,7 @@ use crate::engine::next_rooms::{Look, NextRooms, ScreenPart};
 use crate::engine::realm::{self, Realm};
 use crate::engine::shatter::Debris;
 use crate::engine::torchlight::{self, Glow};
+use crate::engine::spells::Place;
 use crate::engine::weapons::turned_point;
 use crate::engine::world::World;
 use crate::level::{self, LevelError, TerrainGroup};
@@ -269,6 +270,8 @@ pub struct RenderScene {
     pub sprites: Vec<Sprite>,
     /// Light without a texture.
     pub beams: Vec<crate::engine::glows::Beam>,
+    /// Light over the whole picture; 1 is white.
+    pub flash: [f32; 3],
 }
 
 impl RenderScene {
@@ -860,6 +863,7 @@ impl SceneAssets {
             fog: self.fog,
             sprites: Vec::new(),
             beams: Vec::new(),
+            flash: [0.0; 3],
         }
     }
 
@@ -887,6 +891,11 @@ impl SceneAssets {
 
     /// Where the bones of an object are in its level, in this pose.
     pub fn bones_in_world(&mut self, object: &LiveObject, pose: Option<&ActorPose>) -> Option<Vec<[i32; 3]>> {
+        Some(self.bone_places(object, pose)?.iter().map(|bone| bone.at).collect())
+    }
+
+    /// The same, with how they are turned.
+    pub fn bone_places(&mut self, object: &LiveObject, pose: Option<&ActorPose>) -> Option<Vec<Place>> {
         let slots = pose.and_then(|pose| pose.animation.as_deref()).unwrap_or_default();
         let (bones, _) = self.bones_of(&object.name, slots, 0)?;
         let at = pose.and_then(|pose| pose.position).unwrap_or(object.position);
@@ -894,7 +903,12 @@ impl SceneAssets {
             Some(pose) if matches!(object.class, RenderClass::Raziel | RenderClass::Monster) => [0, 0, pose.yaw_binary as i16],
             pose => pose.and_then(|pose| pose.rotation).unwrap_or(object.rotation),
         };
-        Some(bones.iter().map(|bone| turned_point(at, turn, bone.translation.map(|side| side.round() as i32))).collect())
+        let body = crate::pose::placed_turn(turn);
+        let place = |bone: &crate::pose::PoseMatrix| Place {
+            at: turned_point(at, turn, bone.translation.map(|side| side.round() as i32)),
+            turn: [0, 1, 2].map(|row| [0, 1, 2].map(|column| (0..3).map(|axis: usize| body[row][axis] * bone.rotation[axis][column]).sum::<f32>())),
+        };
+        Some(bones.iter().map(place).collect())
     }
 
     fn object_mesh(&mut self, name: &str) -> Option<SourceMesh> {

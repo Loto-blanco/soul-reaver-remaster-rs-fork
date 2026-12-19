@@ -147,8 +147,9 @@ fn merge_beams(scene: &RenderScene, vertices: &mut Vec<render::TVertex>, indices
         let (base, start) = (vertices.len() as u32, indices.len() as u32);
         vertices.extend(beam.shape.corners(axes).into_iter().map(|corner| {
             let [r, g, b] = corner.colour;
-            // The shader takes from the first coordinate whether the fog counts.
-            render::TVertex { pos: scene.transform.apply(corner.at), uv: [f32::from(u8::from(corner.fog)), 0.0], color: u32::from_le_bytes([r, g, b, 0]) }
+            // The shader takes from the coordinates whether the fog counts and
+            // whether there is twice the light.
+            render::TVertex { pos: scene.transform.apply(corner.at), uv: [corner.fog, corner.twice].map(|yes| f32::from(u8::from(yes))), color: u32::from_le_bytes([r, g, b, 0]) }
         }));
         let count = vertices.len() as u32 - base;
         indices.extend(base..base + count);
@@ -293,7 +294,7 @@ fn fs(in: Out) -> @location(0) vec4<f32> {
 const BEAM_PAINT: &str = r#"
 @fragment
 fn fs(in: Out) -> @location(0) vec4<f32> {
-    return vec4<f32>(in.color.rgb * mix(1.0, clear_of_fog(in.depth), in.uv.x), 0.0);
+    return vec4<f32>(in.color.rgb * (1.0 + in.uv.y) * mix(1.0, clear_of_fog(in.depth), in.uv.x), 0.0);
 }
 "#;
 
@@ -335,8 +336,9 @@ fn shown_format(config: &wgpu::SurfaceConfiguration) -> wgpu::TextureFormat {
     config.view_formats.first().copied().unwrap_or(config.format)
 }
 
-/// A triangle over the whole picture whose blend constant is taken from it.
-fn black_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+/// A triangle over the whole picture whose blend constant is added to it or,
+/// with a reverse subtraction, taken from it.
+fn whole_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat, operation: wgpu::BlendOperation) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("engine fade"),
         source: wgpu::ShaderSource::Wgsl(
@@ -350,7 +352,7 @@ fn black_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::R
     let take = wgpu::BlendComponent {
         src_factor: wgpu::BlendFactor::Constant,
         dst_factor: wgpu::BlendFactor::One,
-        operation: wgpu::BlendOperation::ReverseSubtract,
+        operation,
     };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("engine fade"),
@@ -481,6 +483,8 @@ pub struct WgpuBackend {
     mixed_pipelines: [wgpu::RenderPipeline; 3],
     /// Takes `black` from the whole picture, for fades.
     black_pipeline: wgpu::RenderPipeline,
+    /// Adds light to it.
+    flash_pipeline: wgpu::RenderPipeline,
     sprite_pipeline: wgpu::RenderPipeline,
     beam_pipeline: wgpu::RenderPipeline,
     black: f32,
@@ -543,7 +547,8 @@ impl WgpuBackend {
         let faces = |faces, label| render::build_face_pipeline(&device, shown, layouts, faces, shown != config.format, label);
         let pipeline = faces(Faces::Solid, "engine play");
         let holes_pipeline = faces(Faces::Holes, "engine holes");
-        let black_pipeline = black_pipeline(&device, shown);
+        let black_pipeline = whole_pipeline(&device, shown, wgpu::BlendOperation::ReverseSubtract);
+        let flash_pipeline = whole_pipeline(&device, shown, wgpu::BlendOperation::Add);
         let mixed_pipelines = [Paint::Half, Paint::Added, Paint::HalfAdded].map(|paint| {
             let (light, cover) = mixing(paint);
             faces(Faces::Mixed { light, cover }, "engine mixed faces")
@@ -582,6 +587,7 @@ impl WgpuBackend {
             holes_pipeline,
             mixed_pipelines,
             black_pipeline,
+            flash_pipeline,
             sprite_pipeline,
             beam_pipeline,
             black: 0.0,
@@ -901,7 +907,10 @@ impl WgpuBackend {
                 pass.draw_indexed(*start..*start + *count, 0, 0..1);
             }
         }
-        if self.black > 0.0 {
+        for (part, pipeline) in [(scene.flash, &self.flash_pipeline), ([self.black; 3], &self.black_pipeline)] {
+            if part.iter().all(|part| *part <= 0.0) {
+                continue;
+            }
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("engine fade"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -915,9 +924,9 @@ impl WgpuBackend {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            let black = linear_channel((self.black * 255.0).round() as u8, format);
-            pass.set_pipeline(&self.black_pipeline);
-            pass.set_blend_constant(wgpu::Color { r: black, g: black, b: black, a: 0.0 });
+            let [r, g, b] = part.map(|part| linear_channel((part * 255.0).round() as u8, format));
+            pass.set_pipeline(pipeline);
+            pass.set_blend_constant(wgpu::Color { r, g, b, a: 0.0 });
             pass.draw(0..3, 0..1);
         }
         if let Some((_, overlay)) = overlay {
@@ -989,6 +998,7 @@ mod tests {
             fog: None,
             sprites: Vec::new(),
             beams: Vec::new(),
+            flash: [0.0; 3],
         }
     }
 
