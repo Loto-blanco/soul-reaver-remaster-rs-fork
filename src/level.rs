@@ -647,6 +647,15 @@ impl TerrainGroup {
     pub const OPEN: u16 = 2;
     /// The light of a torch does not reach it.
     pub const UNLIT: u16 = 0x40;
+    /// What it does to a monster that stands on it or hits it: shade keeps the
+    /// sun of its unit away, and the others burn or drown
+    /// (`docs/notes/vampire-deaths.md`).
+    pub const SHADE: u16 = 8;
+    pub const FIRE: u16 = 0x20;
+    pub const SUN: u16 = 0x50;
+    pub const WATER: u16 = 0x80;
+    /// What changes how bodies meet its faces.
+    pub const TOUCH: u16 = Self::OPEN | Self::SHADE | Self::FIRE | Self::SUN | Self::WATER;
 }
 
 impl RoomTriangles {
@@ -661,6 +670,12 @@ impl RoomTriangles {
     /// The faces that stand in the way.
     pub fn solid_faces(&self) -> Vec<[u32; 3]> {
         self.faces_without(TerrainGroup::OPEN).map(|(_, face)| face).collect()
+    }
+
+    /// The [`TerrainGroup::TOUCH`] flags of the group of each of [`Self::solid_faces`].
+    pub fn solid_flags(&self) -> Vec<u16> {
+        let flags = |face: usize| self.groups.get(usize::from(*self.face_groups.get(face)?)).map(|group| group.flags & TerrainGroup::TOUCH);
+        self.faces_without(TerrainGroup::OPEN).map(|(face, _)| flags(face).unwrap_or_default()).collect()
     }
 }
 

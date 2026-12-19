@@ -2,8 +2,8 @@
 
 A vampire with no health is only stunned (`monster-combat.md` §8). It dies when
 the world reaches it, usually after Raziel throws it (`vampire-grab.md`). This
-note covers what each monster fears, the death that follows, and the water,
-which is reproduced. Read from the PC binary; the names are those of KAIN2
+note covers what each monster fears, the death that follows, and the water, the
+sun and the fire that bring it. Read from the PC binary; the names are those of KAIN2
 (`MON_CheckEnvironment`, `MON_DefaultMessageHandler`, `MON_GeneralDeath`).
 
 ## 1. What each monster fears (CONFIRMED)
@@ -21,11 +21,8 @@ The census prints them (`vulns=sun/fire/water/impale`).
 
 | Monster | Sun | Fire | Water | Impaling |
 |---|---|---|---|---|
-| `skinner` (variant 0) | 2 | 2 | 3 | 2 |
-| `skinner` (variants 1, 2) | 0 | 2 | 3 | 2 |
-| `morlock` (variant 0) | 2 | 2 | 3 | 2 |
-| `morlock` (variants 1, 2) | 0 | 2 | 3 | 2 |
-| `ronin`, `wallcr` | 2 | 2 | 3 | 2 |
+| `skinner`, `morlock`, `ronin`, `wallcr` (variant 0, the fledglings) | 2 | 2 | 3 | 2 |
+| the same (variants 1 and 2, the adults) | 0 | 2 | 3 | 2 |
 | `aluka` | 2 | 2 | 0 | 2 |
 | `hunter`, `vlgra`/`b`/`c`, `wrshp` (humans) | 0 | 2 | 2 | 0 |
 | `sluagh`, `vwraith`, `soul`, the bosses, `kain` | 0 | 0 | 0 | 0 |
@@ -34,8 +31,9 @@ The census prints them (`vulns=sun/fire/water/impale`).
 
 The world posts `0x100000C` with `0x10` (water), `0x20` (fire) or `0x40` (sun).
 
-- A thrown monster (state 11) carrying a flag ignores it. Here every thrown
-  monster ignores it (INFERRED). Fire is also ignored under another flag.
+- A thrown monster (state 11) ignores it only until the entry of that state has
+  run. After that the world reaches it in flight (§3b).
+- Fire is ignored in the water.
 - By the monster's byte for that cause:
   - 0: nothing;
   - 1: state 17, whose entry and state are empty;
@@ -55,8 +53,32 @@ State 16's entry, for the world's causes:
 - A vampire's soul carries the default `0x1000`.
 - The entry also does these, which are not reproduced:
   - a sound (35) in water;
-  - a glow and five flames when burning;
   - unlinking from Raziel's hand.
+
+## 3b. Flames, steam and the burnt body (CONFIRMED)
+
+**In the air.** Fire or sun that reaches a body while it falls, flies, hits a wall or
+lands sets it alight and leaves it in that state. It flies on in flames. When it has
+landed, the general death starts.
+
+**The flames** last 10000 ms, counted again from the general death's entry. The bones
+are bytes of the monster's own record:
+
+| What | Bones | Values |
+|---|---|---|
+| five glows, each along two bones (`particles.md` §5) | `+0x1D` to `+0x20`, `+0x1D` to `+0x21`, `+0x1B` to `+0x23`, `+0x1C` to `+0x24`, `+0x19` to `+0x1D` | colour `60 49 00`; half width 160, 160, 128, 128, 192 |
+| five bursts of flame in every frame | `+0x1B` to `+0x1F` | two particles in each of two frames, the colour of the glow, size 48, spread 50, 4 frames |
+
+When the time is over, the glows fade in 64 frames. Water puts the flames out.
+
+**The steam.** A vampire that the water kills gives off steam for 12000 ms from the
+death's entry: in every frame one particle (sprite 0 of `particle`, `04 04 04`, size 80,
+32 frames) at each bone but the first, up to 64 away on each axis. It goes up 24 a frame
+and grows by a sixteenth of its size in each one.
+
+**The burnt body.** Once it lies dead, the body of what fire, sun or water killed is
+drawn with its colours times 16/255, so it is nearly black. Of a human, only fire does
+that.
 
 ## 4. The water (CONFIRMED, the point INFERRED)
 
@@ -75,10 +97,11 @@ The engine reads bone 1's rest height from the model (`MonsterMoves.pelvis`).
 It checks material monsters while the world is not morphing, like Raziel's
 deep water (`water.md`).
 
-## 5. Sun and fire (CONFIRMED, not reproduced)
+## 5. Sun and fire (CONFIRMED)
 
-Out of the water, the check reads the flags of the terrain group under the
-monster:
+Out of the water, and while nobody holds it, the check reads the flags of the
+terrain group of the ground under the monster. It looks 100 down, and 400 for a
+monster in the air:
 - `0x80`: water;
 - `0x20`: fire;
 - `0x40` or `0x10`: sun;
@@ -90,11 +113,30 @@ The sun also needs:
 - and a time of day other than night (1900). With a global flag clear, the
   time of day is always 725.
 
-Touching a face of such a group, or an object whose data has fire, sun or
-water bits, posts the same message.
+A thrown body that hits a face of such a group gets the same message.
 
-This is not reproduced: units such as `nighta1` carry the flag, and the
-condition that keeps placed vampires alive in them has not been found.
+**Objects.** A physical object of class 3 (`physical-objects.md`) does the same to
+every monster by it. Its record says what, in the low byte of `+0x08`: `0x40` fire, `8`
+sun, `0x10` water. It reaches half of `+0x1E` across, between the heights `+0x20` and
+`+0x22` of the object over the monster.
+
+| Object | Does | Placed in |
+|---|---|---|
+| `blaze`, `flameq`, `flamed`, `walfire`, `flamblk` | fire | 26 units, 1 to 5 in each |
+| `mlight` | sun | `skinnr1` |
+| `mwater` | water | `tower1` |
+
+The flames of a wall torch (`flameh`) have none of the bits. They burn nobody.
+
+**Who is in the sun.** No shipped terrain group has the fire or the water bit: the
+ground only gives sun. `tools/py/deadly_ground.py` lists it, with what is under each
+placed monster. The vampires placed in the sun are adults, which do not fear it
+(§1). The `aluka` fear it in every variant, but they are in the water, where the
+ground does not count. So only a fledgling burns: one that Raziel throws into the
+light.
+
+**Walking.** A monster does not walk onto ground whose flags it fears. It treats it as
+an edge.
 
 ## 6. Impaling markers (CONFIRMED)
 
@@ -151,11 +193,22 @@ within three radii of its widest body sphere of a free marker:
 - `MonsterMoves` reads `Vulns` and the bone 1 height.
 - `MonsterBrain::exposed` is the message.
 - `DYING` with a cause runs §3.
-- `FrameState::tick_monsters` checks the water after each monster's step.
+- `FrameState::tick_monsters` checks the water, the ground and the objects after each
+  monster's step, and `tick_flights` the faces that a thrown body hits.
+- `CollisionMesh::ground` and `line_flags` give the flags of the terrain group, and
+  `Exposure::of_ground` what they do. `LevelData::sunny` is the unit's flag.
+- `switch_data::Hazard` is what an object does to the monsters by it.
+- `MonsterBrain::bleeding` says that a body burns or steams, `engine::flames` shows it,
+  and `Shine::charred` makes the body black.
 - Tests:
   - `the_water_kills_a_vampire_that_writhes_falls_and_gives_its_soul`;
   - `a_burning_human_falls_over_at_once_and_a_harmless_world_does_nothing`;
-  - `in_flight_the_water_does_not_reach_it`.
+  - `in_flight_the_water_does_not_reach_it`;
+  - `a_body_caught_by_the_sun_in_flight_burns_on_and_dies_where_it_lands`;
+  - `shade_keeps_the_sun_of_a_unit_away`;
+  - `the_sun_and_the_fires_of_a_level_kill_its_vampires`.
+- Headless, the 375 units for 20 s each with a temporary trace: the sun reached
+  monsters in many units and no placed monster died of sun, fire or water.
 - Tests (spikes):
   - `a_throw_toward_a_spike_is_aimed_to_fall_on_it`;
   - `a_spike_too_near_far_or_aside_is_not_aimed_at`;
@@ -175,8 +228,14 @@ within three radii of its widest body sphere of a free marker:
 
 ## Limits
 
-- The sun and fire are not reproduced (§5). Impaling with a held weapon
-  (state 7) is in `weapons.md` §6.
+- Impaling with a held weapon (state 7) is in `weapons.md` §6.
+- Water does not reach a body in flight here, because nothing sinks yet: it dies
+  when it lands on the bottom.
+- A monster that walks and brushes a wall in the sun is not burnt: only the ground,
+  and what a thrown body hits.
+- The time of day is always day, as in the original with its default settings.
+- The marks that the fire leaves on the skin while it burns are missing. In a unit seen
+  through a doorway the dead body is not black.
 - Not reproduced:
   - throws aimed at sun, fire or water objects;
   - a soul that is never born, which fades the body;

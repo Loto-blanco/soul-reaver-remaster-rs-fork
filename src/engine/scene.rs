@@ -574,6 +574,7 @@ impl SceneAssets {
         mesh.colors = lighting::vertex_normals(&mesh.positions, &mesh.indices)
             .into_iter()
             .map(|normal| group.shade(normal, back))
+            .map(|colour| if shine.charred { lighting::char(colour) } else { colour })
             .collect();
         mesh.lit = true;
     }

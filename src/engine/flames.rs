@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::engine::blood::{Bleeding, Blood, Wound, GUSH_DROPS};
 use crate::engine::frame::FrameState;
-use crate::engine::glows::{self, Beam, Glow, Shape};
+use crate::engine::glows::{self, Beam, Glow, Shape, FIRELIGHT};
 use crate::engine::live::LiveId;
 use crate::engine::next_rooms::ScreenPart;
 use crate::engine::realm;
@@ -40,6 +40,9 @@ const POOL: usize = 0x1000;
 const STALE: u64 = 32;
 /// A torch that moves this far in a frame loses some of its flame.
 const SWUNG: i32 = 0x29;
+
+/// How thick the light along each pair of bones of a burning body is.
+const BURNING_HALVES: [i32; 5] = [0xA0, 0xA0, 0x80, 0x80, 0xC0];
 
 /// Where a particle comes from and whether it goes along.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,6 +203,30 @@ fn torch(data: &[u8], common: &[u8], bone: u8) -> Option<[Emitter; 3]> {
     Some([flame(0, 0x10, -5, [0x30, 0x20, 0x38])?, core, sparks])
 }
 
+/// What a burning body throws from one bone in a frame: two bursts of two
+/// flames, the one that starts now and the one of the last frame.
+fn burst(look: Look, bone: usize) -> Emitter {
+    Emitter {
+        look,
+        source: Source::Free,
+        bone,
+        size: 0x30,
+        spread: 0x32,
+        offset: [0; 3],
+        speed: [0x80, 0x80, 0xA0],
+        exact: false,
+        gain: [0, 0, 1],
+        colours: [FIRELIGHT, [0; 3]],
+        swaps: false,
+        life: 4,
+        lasts: None,
+        count: 4,
+        wave: 0,
+        scale: ONE,
+        shrink: 0,
+    }
+}
+
 /// What one effect does.
 #[derive(Debug, Clone, PartialEq)]
 enum Work {
@@ -356,6 +383,8 @@ struct Burning {
     /// strikes were in the last one.
     wounds: Vec<Wound>,
     strikers: HashMap<LiveId, Vec<[i32; 3]>>,
+    /// The bodies that burned in the last frame.
+    alight: HashSet<LiveId>,
     /// The light of the glows, the rings and the bolts, and of the flashes, now.
     lights: Vec<Shape>,
     flash: [f32; 3],
@@ -483,13 +512,14 @@ impl Flames {
     /// The blood of this frame, `passed` frames after the last one.
     fn bleed(&mut self, assets: &mut SceneAssets, name: &str, unit: &FrameState, poses: &[ActorPose], passed: u64) {
         let mut bones = |id: LiveId| {
-            let object = unit.live().get(id).ok()?;
+            let object = unit.live().get(id).ok().filter(|object| object.visible)?;
             assets.bones_in_world(object, poses.iter().find(|pose| pose.actor == id))
         };
         let Some(burning) = self.units.get_mut(name) else { return };
         let wounds = std::mem::take(&mut burning.wounds);
         let now = unit.strikers_in_sight().into_iter().filter_map(|id| Some((id, bones(id)?))).collect();
         let was = std::mem::replace(&mut burning.strikers, now);
+        let burned = std::mem::take(&mut burning.alight);
         let Some(Some(common)) = self.common.clone() else { return };
         let mut spilt = Vec::new();
         for wound in wounds {
@@ -501,6 +531,7 @@ impl Flames {
             }
             self.spill(&common, at, way, wound.drops, wound.blood, &mut spilt);
         }
+        let (mut alight, mut kindled) = (HashSet::new(), Vec::new());
         for (id, bleeding) in unit.bleeding() {
             let Some(bones) = bones(id).filter(|bones| !bones.is_empty()) else { continue };
             match bleeding {
@@ -515,10 +546,38 @@ impl Flames {
                     let spark = look(&common, 0, 2).map(|look| mote(look, at, speed, 0x18, 0x10, [0x28, 0x28, 0xFF]));
                     spilt.extend(spark.map(|spark| Particle { gain: [0, 0, 1], ..spark }));
                 }
+                Bleeding::Fire(fire) => {
+                    alight.insert(id);
+                    if !burned.contains(&id) {
+                        let glows = fire.glows.into_iter().zip(BURNING_HALVES);
+                        kindled.extend(glows.map(|(bones, half)| (id, Work::Glows(Glow::along(bones, half)), 0)));
+                    }
+                    let Some(look) = look(&common, 0, 0) else { continue };
+                    let burner = Burner { id, works: [].into(), bones };
+                    for bone in fire.flames {
+                        self.emit(&Work::Throws(burst(look, bone)), &burner, 0, 0, &mut spilt);
+                    }
+                }
+                Bleeding::Steam => {
+                    for at in &bones[1..] {
+                        let at = at.map(|side| side - 64 + (self.roll() & 0x7F) as i32);
+                        let steam = look(&common, 0, 0).map(|look| mote(look, at, [0, 0, 0x18], 0x50, 0x20, [4; 3]));
+                        spilt.extend(steam.map(|steam| Particle { shrink: -0x100, ..steam }));
+                    }
+                }
             }
         }
         if let Some(burning) = self.units.get_mut(name) {
             burning.particles.extend(spilt);
+            for (id, work, age) in &mut burning.started {
+                if let Work::Glows(glow) = work {
+                    if burned.contains(id) && !alight.contains(id) {
+                        glow.put_out(*age);
+                    }
+                }
+            }
+            burning.started.extend(kindled);
+            burning.alight = alight;
         }
     }
 

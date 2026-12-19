@@ -19,6 +19,10 @@ pub const FRAME: i32 = 33;
 /// The colours that types 2 and 3 name, from 1, and the one without a name.
 const NAMED: [[u8; 3]; 5] = [[16, 200, 16], [16, 16, 200], [160, 0, 24], [228, 147, 0], [16, 16, 160]];
 const UNNAMED: [u8; 3] = [0x80, 0x40, 0];
+/// The colour of what burns on a body, and the frames that its light takes to
+/// fade once the fire is out.
+pub const FIRELIGHT: [u8; 3] = [0x60, 0x49, 0];
+const AFTERGLOW: i32 = 0x40;
 /// The sides of an oval and of a ring.
 const SIDES: usize = 16;
 const RING_SIDES: usize = 32;
@@ -90,6 +94,28 @@ pub fn glow(common: &[u8], [kind, a, b, c]: [u8; 4], asked: bool) -> Option<Glow
 }
 
 impl Glow {
+    /// The light of a fire that goes along two bones until it is put out.
+    pub fn along([from, to]: [usize; 2], half: i32) -> Self {
+        Self {
+            bone: from.min(to),
+            count: 2,
+            skip: from.abs_diff(to),
+            half: [half; 2],
+            colours: vec![FIRELIGHT],
+            turn: 0,
+            lasts: None,
+            fades: [0; 2],
+        }
+    }
+
+    /// Put out the light of a fire `age` frames old: it fades. Other glows go on.
+    pub fn put_out(&mut self, age: i32) {
+        if self.lasts.is_none() && self.colours == [FIRELIGHT] {
+            self.lasts = Some(age.saturating_add(AFTERGLOW));
+            self.fades[1] = AFTERGLOW * FRAME;
+        }
+    }
+
     /// What it looks like after `time` milliseconds, with the bones of its object.
     pub fn shapes(&self, bones: &[[i32; 3]], time: i32) -> Vec<Shape> {
         let colour = self.colour(time).map(|part| (i32::from(part) * self.strength(time) / ONE) as u8);
@@ -263,6 +289,20 @@ mod tests {
         put(0x80 + RECORD, &[starts, 7, 9, manner, 5, 0, 3, 0, 20, 0, 0, 0, 100, 0, 50, 0, 10, 0, 0, 0, 2, 0, 5, 0]);
         put(0x114, &[200, 0, 0, 0, 0, 100, 0, 0, 0, 0, 40, 0]);
         data
+    }
+
+    #[test]
+    fn the_light_of_a_fire_stays_until_it_is_put_out_and_then_fades() {
+        let mut fire = Glow::along([9, 4], 160);
+        let bones = [[0; 3]; 10];
+        let colour = |fire: &Glow, frame: i32| match fire.shapes(&bones, frame * FRAME)[..] {
+            [Shape::Long { half: 160.0, colour, .. }] => colour,
+            ref other => panic!("{other:?}"),
+        };
+        assert_eq!((fire.bone, fire.skip, colour(&fire, 9000)), (4, 5, FIRELIGHT));
+        fire.put_out(300);
+        fire.put_out(900);
+        assert_eq!((fire.lasts, colour(&fire, 300), colour(&fire, 332)), (Some(364), FIRELIGHT, [0x30, 0x24, 0]));
     }
 
     #[test]
