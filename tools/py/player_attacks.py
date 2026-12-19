@@ -38,9 +38,11 @@ def main(argv):
                 clip, blend, alpha, leave, follow, accept = region[at:at + 6]
                 distance, damage = struct.unpack_from('<hH', region, at + 0x20)
                 print('combo %2d step %d: clip=%3d blend=%d,%d leave=%d accept=%d next=%d hands=%d '
-                      'knock_back=%d in %d frames damage=0x%x  raw=%s' % (
+                      'knock_back=%d in %d frames damage=0x%x '
+                      'trail=%d->%d lasts=%d stays=%d gone=0x%x colours=%s,%s  raw=%s' % (
                           index, step, clip, blend, alpha, leave, accept, follow, region[at + 8],
-                          distance, region[at + 15], damage, region[at:at + 0x24].hex()))
+                          distance, region[at + 15], damage, *region[at + 11:at + 15],
+                          *struct.unpack_from('<h', region, at + 18), region[at + 20:at + 23].hex(), region[at + 24:at + 27].hex(), region[at:at + 0x24].hex()))
                 step += 1
     return 0
 

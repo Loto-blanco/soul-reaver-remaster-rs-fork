@@ -13,6 +13,7 @@ use crate::engine::live::LiveId;
 use crate::engine::next_rooms::ScreenPart;
 use crate::engine::realm;
 use crate::engine::spells::{self, Bolt, Flash, Ring};
+use crate::engine::trails::{self, Cone, Sweep, Trail};
 use crate::engine::scene::{ActorPose, SceneAssets, Sprite};
 use crate::object;
 
@@ -206,6 +207,8 @@ enum Work {
     Rings(Ring),
     Bolts(Bolt),
     Flashes(Flash),
+    Trails(Trail),
+    Cones(Cone),
 }
 
 impl Work {
@@ -217,6 +220,9 @@ impl Work {
             Work::Rings(ring) => ring.lasts,
             Work::Bolts(bolt) => bolt.lasts,
             Work::Flashes(flash) => Some(flash.lasts()),
+            // It only looks at the bones in its first frame.
+            Work::Trails(trail) => trail.lasts(),
+            Work::Cones(_) => None,
         };
         // The picture still has light at the end of its last frame.
         lasts.is_none_or(|lasts| age <= lasts)
@@ -245,7 +251,9 @@ fn works_of(data: &[u8], common: &[u8], effect: [u8; 4], asked: bool) -> Vec<Wor
             let ring = || spells::ring(common, effect, asked).map(Work::Rings);
             let bolt = || spells::bolt(common, effect).map(Work::Bolts);
             let flash = || spells::flash(common, effect, asked).map(Work::Flashes);
-            glow.or_else(ring).or_else(bolt).or_else(flash).into_iter().collect()
+            let trail = || trails::trail(common, effect, asked).map(Work::Trails);
+            let cone = || trails::cone(common, effect).map(Work::Cones);
+            glow.or_else(ring).or_else(bolt).or_else(flash).or_else(trail).or_else(cone).into_iter().collect()
         }
     }
 }
@@ -319,6 +327,8 @@ struct Burning {
     /// Where the bones of each object were, and how long it has burned.
     sources: HashMap<LiveId, (Vec<[i32; 3]>, i32)>,
     particles: Vec<Particle>,
+    /// What the trails have left.
+    sweeps: Vec<Sweep>,
     /// What a clip or a script started, and how long ago.
     started: Vec<(LiveId, Work, i32)>,
     /// The light of the glows, the rings and the bolts, and of the flashes, now.
@@ -339,6 +349,8 @@ pub struct Flames {
     common: Option<Option<Arc<[u8]>>>,
     known: BTreeMap<String, (Arc<[Work]>, Option<Arc<[u8]>>)>,
     units: BTreeMap<String, Burning>,
+    /// The last attack of the player whose trail was started.
+    attack: u64,
     chance: u32,
 }
 
@@ -351,6 +363,12 @@ impl Flames {
                     self.start(assets, name, &object.name, pose.actor, |_| Some(effect));
                 }
             }
+        }
+        // Only the unit he is in has an attack of his.
+        if let Some((attack, id, record)) = unit.player_trail().filter(|(attack, ..)| *attack != self.attack) {
+            self.attack = attack;
+            let trail = Trail::of(record).map(|trail| (id, Work::Trails(trail), 0));
+            self.units.entry(name.to_string()).or_default().started.extend(trail);
         }
         let frame = tick / 2;
         if self.units.get(name).is_none_or(|burning| burning.frame != frame) {
@@ -368,7 +386,7 @@ impl Flames {
             let works = if unit.is_spent(id) { [].into() } else { self.known(assets, &object.name).0 };
             let Some(burning) = self.units.get_mut(name) else { return };
             let age = burning.sources.get(&id).map_or(0, |(_, age)| *age);
-            let shines = |work: &Work, age: i32| !matches!(work, Work::Throws(_)) && work.works(age);
+            let shines = |work: &Work, age: i32| !matches!(work, Work::Throws(_) | Work::Trails(_)) && work.works(age);
             let mut started: Vec<_> = burning.started.iter_mut().filter(|(asked, work, age)| *asked == id && shines(work, *age)).collect();
             if started.is_empty() && !works.iter().any(|work| shines(work, age)) {
                 continue;
@@ -385,7 +403,8 @@ impl Flames {
             for (work, age) in own.chain(started.iter().map(|(_, work, age)| (work, *age))) {
                 let frames = (age as f32 - 1.0 + way).max(0.0);
                 match work {
-                    Work::Throws(_) => {}
+                    Work::Throws(_) | Work::Trails(_) => {}
+                    Work::Cones(cone) => lights.extend(cone.shapes(&bones)),
                     Work::Glows(glow) => lights.extend(glow.shapes(&bones, (frames * glows::FRAME as f32) as i32)),
                     Work::Rings(ring) => lights.extend(ring.shape(&places, frames, frame)),
                     Work::Bolts(bolt) => {
@@ -468,6 +487,7 @@ impl Flames {
                     burning.started.iter_mut().for_each(|(_, _, age)| *age = age.saturating_add(unseen));
                 }
                 burning.particles.clear();
+                burning.sweeps.clear();
                 burning.sources.clear();
                 STALE
             }
@@ -485,6 +505,7 @@ impl Flames {
                 let moved = particle.rides.and_then(|(id, bone, _)| moved(id, bone));
                 particle.step(moved)
             });
+            burning.sweeps.retain_mut(Sweep::step);
             for burner in burners {
                 let age = burning.sources.entry(burner.id).or_default();
                 for work in burner.works.iter().filter(|work| work.works(age.1)) {
@@ -496,7 +517,10 @@ impl Flames {
             for (id, work, age) in &mut burning.started {
                 // Hidden, it throws nothing, but its time goes on.
                 if let Some(burner) = burners.iter().find(|burner| burner.id == *id) {
-                    self.emit(work, burner, frame - (steps - 1 - step).min(frame), spectral, &mut burning.particles);
+                    match work {
+                        Work::Trails(trail) => burning.sweeps.extend(trail.step(&burner.bones)),
+                        _ => self.emit(work, burner, frame - (steps - 1 - step).min(frame), spectral, &mut burning.particles),
+                    }
                 }
                 *age = age.saturating_add(1);
             }
@@ -577,7 +601,8 @@ impl Flames {
             Some(Shape::Line { ends: [from, to], colours: particle.colours })
         });
         let lights = burning().flat_map(|burning| &burning.lights).copied();
-        streaks.chain(lights).map(move |shape| Beam { shape: shape.moved(shift), part })
+        let sweeps = burning().flat_map(|burning| &burning.sweeps).map(move |sweep| sweep.shape(tick));
+        streaks.chain(lights).chain(sweeps).map(move |shape| Beam { shape: shape.moved(shift), part })
     }
 
     /// The particles of a unit as the picture of `tick` shows them.

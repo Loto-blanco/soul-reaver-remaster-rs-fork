@@ -78,6 +78,22 @@ pub struct PlayerAttack {
     pub push_distance: i64,
     /// `+0x22`: the damage in `0x1000` units.
     pub damage: i64,
+    /// `+0x0B` to `+0x0E`, `+0x12` to `+0x1B`: the light its blow leaves.
+    pub trail: TrailRecord,
+}
+
+/// The light that a blow or an effect leaves between two bones
+/// (`docs/notes/particles.md` §9). Times are in 1/30 s.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TrailRecord {
+    pub bones: [usize; 2],
+    /// How long it is made, if it ends, and how long each piece stays.
+    pub lasts: Option<i32>,
+    pub stays: i32,
+    /// How much of its light is gone from the start, of `0x1000`.
+    pub gone: i32,
+    /// What it starts with and what it turns into.
+    pub colours: [[u8; 3]; 2],
 }
 
 /// What the hands do during a clip.
@@ -137,6 +153,8 @@ impl AttackClip {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PlayerMoves {
     pub combos: Vec<Vec<PlayerAttack>>,
+    /// The colours of the trail of a weapon that burns (`+0x04`, `+0x08`).
+    pub fire_trail: [[u8; 3]; 2],
     pub clips: BTreeMap<usize, AttackClip>,
     /// The radius of each hand's sphere.
     pub hand_radius: [i32; 2],
@@ -481,6 +499,13 @@ impl PlayerAttack {
             push_frames: i64::from(record[0x0F]),
             push_distance: i64::from(i16::from_le_bytes([record[0x20], record[0x21]])),
             damage: i64::from(u16::from_le_bytes([record[0x22], record[0x23]])),
+            trail: TrailRecord {
+                bones: [usize::from(record[0x0B]), usize::from(record[0x0C])],
+                lasts: Some(i32::from(record[0x0D])),
+                stays: i32::from(record[0x0E]),
+                gone: i32::from(i16::from_le_bytes([record[0x12], record[0x13]])),
+                colours: [0x14, 0x18].map(|at| [record[at], record[at + 1], record[at + 2]]),
+            },
         })
     }
 }
@@ -499,6 +524,7 @@ impl PlayerMoves {
                 (0..steps).map_while(step).map(|at| PlayerAttack::parse(data, at)).collect::<Option<Vec<_>>>()
             })
             .collect::<Option<Vec<_>>>()?;
+        let fire_trail = [block + 4, block + 8].map(|at| data.get(at..at + 3).map_or([0; 3], |part| [part[0], part[1], part[2]]));
         let spheres = object::spheres(bytes);
         let hands = HAND_BONES.map(|bone| spheres.iter().find(|sphere| sphere.bone == bone).copied());
         let mut clips = BTreeMap::new();
@@ -536,7 +562,7 @@ impl PlayerMoves {
         let torch = Gait::of([TORCH; 3], 0, animation).map(|gait| Gait { clips: [TORCH, TORCH, 0], ..gait });
         let tosses = (1..=3).map(|class| toss(data, block, class, model, animation)).collect();
         let hand = crate::object::bone_rest_position(model, HAND).unwrap_or_default();
-        Some(Self { combos, clips, hand_radius, fidget_ticks, grab_ticks, flip_ticks, gaits, climbs, ledges, swims, devours, grips, lifts, drops, stab, torch, tosses, hand, pelvis })
+        Some(Self { combos, fire_trail, clips, hand_radius, fidget_ticks, grab_ticks, flip_ticks, gaits, climbs, ledges, swims, devours, grips, lifts, drops, stab, torch, tosses, hand, pelvis })
     }
 
     /// Read the player's `.SRA` from the `OBJECT` folder beside the archive.

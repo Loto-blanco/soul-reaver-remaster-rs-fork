@@ -18,12 +18,15 @@ records, ended by `0`; an unused combo is `0`.
 | `+0x04` u8 | frame a queued next attack starts at |
 | `+0x05` u8 | first frame a press counts for the next attack |
 | `+0x08` u8 | hands that send the hit monster an extra effect (bits 0, 1) |
-| `+0x0B` to `+0x1F` | glow of the hands, except `+0x0F` |
+| `+0x0B`, `+0x0C` u8 | bones of the trail of light that the blow leaves (`particles.md` §9) |
+| `+0x0D`, `+0x0E` u8 | frames it is made for, and frames each piece of it stays |
+| `+0x12` i16 | how much of its light is gone from the start, of `0x1000` |
+| `+0x14`, `+0x18` | its first and last colour |
 | `+0x0F` u8 | frames the push back takes |
 | `+0x20` i16 | distance of the push back |
 | `+0x22` u16 | damage, `0x1000` = 1 |
 
-`+0x06`, `+0x07`, `+0x09` and `+0x0A` are UNKNOWN. A frame is 100 time units of
+`+0x06`, `+0x07`, `+0x09`, `+0x0A`, `+0x10`, `+0x11` and `+0x1C` are UNKNOWN. A frame is 100 time units of
 the clip, 1/30 s.
 
 Which combo plays: `0` standing, `10` on the run, plus 1, 2, 4 or 3 with a held

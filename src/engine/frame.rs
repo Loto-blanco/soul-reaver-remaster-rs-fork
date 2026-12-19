@@ -209,7 +209,7 @@ use crate::engine::realm::{self, Realm, RealmAnchor, TICK_TIME_MULT};
 use crate::engine::synthetic_locomotion::{self, SyntheticPatrol};
 use crate::engine::tracker::{ObjectTracker, TrackerError};
 use crate::engine::world::World;
-use crate::player_moves::{FIDGET_BLEND, FIDGET_CLIP, PlayerMoves, RUNNING, STANDING};
+use crate::player_moves::{FIDGET_BLEND, FIDGET_CLIP, PlayerMoves, TrailRecord, RUNNING, STANDING};
 use crate::pose;
 
 /// The player's authored placed name. The spawn policy binds this record.
@@ -1966,6 +1966,14 @@ impl FrameState {
     /// What Raziel's attacks do. Without them the attack button does nothing.
     pub fn set_player_moves(&mut self, moves: PlayerMoves) {
         self.player_moves = Arc::new(moves);
+    }
+
+    /// The attack in progress, by its number, what leaves its trail (he or the
+    /// weapon in his hand) and the trail.
+    pub fn player_trail(&self) -> Option<(u64, LiveId, TrailRecord)> {
+        let swing = self.player_swing.as_ref()?;
+        let trail = swing.trail(&self.player_moves, self.held_weapon())?;
+        Some((swing.serial(), self.player_held.or(self.player)?, trail))
     }
 
     /// Attacks Raziel has started, every record of a combo counted.
@@ -6039,8 +6047,12 @@ pub(crate) mod tests {
 
     #[test]
     fn the_attack_button_plays_the_combo_and_its_clips_carry_him() {
+        let (_, frame) = attack_run(None, 1000, 8);
+        let trail = frame.player_trail().map(|(attack, id, trail)| (attack, Some(id), trail.bones));
+        assert_eq!(trail, Some((1, frame.player, [30, 33])), "his own hand leaves it");
         let (shown, frame) = attack_run(None, 1000, 60);
         assert_eq!(shown, vec![None, Some(132), None], "one press");
+        assert_eq!(frame.player_trail(), None);
         assert_eq!(frame.player_position().map(|at| at[1]), Some(0), "the first clip stays in place");
         let (shown, frame) = attack_run(None, 6, 55);
         assert_eq!(shown[..4], [None, Some(132), Some(133), Some(134)]);

@@ -2,11 +2,11 @@
 //! record of a combo he plays, when the next one starts and how far the clip
 //! carries him.
 
-use crate::engine::weapons::Weapon;
+use crate::engine::weapons::{Weapon, BURNS};
 use crate::engine::frame::PlayerClip;
 use crate::engine::monster_fight::Play;
 use crate::engine::monster_hurt::Blow;
-use crate::player_moves::{AttackClip, PlayerAttack, PlayerMoves, RUNNING};
+use crate::player_moves::{AttackClip, PlayerAttack, PlayerMoves, TrailRecord, RUNNING};
 
 /// One attack in progress.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,6 +125,16 @@ impl Swing {
         Some(Blow { from, damage, push_distance: attack.push_distance, push_frames: attack.push_frames })
     }
 
+    /// The light that this attack leaves. A weapon that burns gives it the
+    /// colours of fire.
+    pub fn trail(&self, moves: &PlayerMoves, weapon: Option<&Weapon>) -> Option<TrailRecord> {
+        let mut trail = self.record(moves)?.0.trail;
+        if weapon.is_some_and(|weapon| weapon.kind & BURNS != 0 && weapon.lit) {
+            trail.colours = moves.fire_trail;
+        }
+        Some(trail)
+    }
+
     /// The clip to show.
     pub fn clip(&self, moves: &PlayerMoves) -> Option<PlayerClip> {
         let (attack, _) = self.record(moves)?;
@@ -148,14 +158,27 @@ fn play(moves: &PlayerMoves, combo: usize, step: usize, serial: u64) -> Option<P
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_burning_torch_leaves_a_trail_of_its_own_colours() {
+        let moves = moves();
+        let swing = Swing::start(&moves, STANDING, 1).unwrap();
+        let bare = swing.trail(&moves, None).unwrap();
+        assert_eq!((bare.bones, bare.colours), ([30, 33], [[0x10, 0x80, 0xFF]; 2]));
+        let torch = |lit| Weapon {
+            kind: 0x21, damage: 0, alt_damage: 0, class: 2, push: [0; 2], lit, light: None, glow: 0, segments: [0; 3], splinters: None, edges: Vec::new(),
+        };
+        assert_eq!(swing.trail(&moves, Some(&torch(false))), Some(bare));
+        assert_eq!(swing.trail(&moves, Some(&torch(true))).unwrap().colours, [[0x32; 3]; 2]);
+    }
     use crate::monster_moves::MonsterClip;
-    use crate::player_moves::STANDING;
+    use crate::player_moves::{TrailRecord, STANDING};
 
     /// Two combos of 10-frame clips: three standing records and, on the run,
     /// two that alternate. The second standing clip lunges 100 ahead.
     pub(crate) fn moves() -> PlayerMoves {
         let attack = |clip, accept, follow| PlayerAttack {
-            clip, blend: 0, leave: 3, follow, accept, push_frames: 10, push_distance: 200, damage: 0x1000,
+            clip, blend: 0, leave: 3, follow, accept, push_frames: 10, push_distance: 200, damage: 0x1000, trail: TrailRecord { bones: [30, 33], lasts: Some(7), stays: 4, gone: 0x800, colours: [[0x10, 0x80, 0xFF]; 2] },
         };
         let clip = |travel: i32| AttackClip {
             motion: MonsterClip {
@@ -172,6 +195,7 @@ pub(crate) mod tests {
         let clips = [(132, 0), (133, 100), (134, 0), (139, 0), (223, 0)];
         PlayerMoves {
             combos,
+            fire_trail: [[0x32; 3]; 2],
             clips: clips.map(|(index, travel)| (index, clip(travel))).into(),
             hand_radius: [47; 2],
             fidget_ticks: 0,

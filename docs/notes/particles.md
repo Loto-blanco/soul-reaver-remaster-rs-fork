@@ -20,6 +20,8 @@ work this way. Read from the PC game and its data.
 | 15 | a ring of the shared table (§6), only when something starts it | entry, bone if not 0, bone it follows if not 0 |
 | 18 | the same ring, also from the start | as 15 |
 | 16 | a flash of the whole screen (§8), only when something starts it | entry |
+| 6 | a trail of the shared table (§9) | entry |
+| 13 | a cone of light between two bones (§10), for ever | first bone, second bone, colour of table 6 |
 | 2 | a glow of 50 by 100 about a bone, for ever | bone, colour |
 | 3 | a glow of 65 along bones that follow each other, for ever | first bone, how many, colour |
 
@@ -30,12 +32,11 @@ The other types, read only as far as how they start:
 
 | Type | Effect |
 |---:|---|
-| 6 | an entry of table 1 of `particle`; what it draws was not read |
-| 12 | an emitter of the table, its box taken from the object's placement |
+| 12 | an emitter of the table, its box taken from the object's placement. No object or clip uses it |
 | 17 | the object breaks into pieces (`weapons.md` §10) |
 | 4, 9 | nothing |
 
-Types 8, 10, 11, 13 and 19–21 were not followed.
+Types 8, 10, 11 and 19–21 were not followed.
 
 A weapon that burns starts its effects when it is lit and ends them when it
 goes out. `tools/py/effect_census.py` lists the effects of every object, and with
@@ -223,6 +224,49 @@ Table 5, `0x0C` bytes each: i16 `+0x02`, `+0x08` and `+0x0A` are the frames it c
 stays and goes. `+0x04` is its colour, with twice the light when `+0x07` is 1. It is
 added to the whole picture.
 
+## 9. Trails (CONFIRMED)
+
+Table 1, 16 entries of `0x14` bytes:
+
+| Offset | Type | Meaning |
+|---|---|---|
+| `+0x01` | i8 | 1: it works from the start |
+| `+0x02`, `+0x03` | i8 | bones; the second has to be the higher number |
+| `+0x04` | i8 | 1: along all the bones from one to the other. Only 2 and 7 have it, with bones that follow each other, where it is the same |
+| `+0x05` | i8 | not 0: it hangs from the object that holds this one |
+| `+0x06` | i16 | frames it is made for, −1 for ever |
+| `+0x08` | i16 | frames that each piece stays |
+| `+0x0A` | i16 | how much of its light is gone from the start, of `0x1000` |
+| `+0x0C`, `+0x10` | colour | first and last |
+
+Every frame it leaves the piece that the line between its bones swept since the last
+one. The middle of the line has the colour and both bones are black. A piece loses its
+light evenly until its time is over, its older edge one frame ahead, and goes from the
+first colour to the last. It is added to the picture and fades in the fog.
+
+Only two of Raziel's clips start entries, 12 to 15. Most trails are those of **his
+blows**: each attack record has its own bones, times and colours (`player-combat.md`
+§1). The bones are his, or those of the weapon in his hand. One that burns takes its
+two colours from `+0x04` and `+0x08` of his data block. The records:
+
+| Combo | Bones | Colours |
+|---|---|---|
+| bare hands | 30 → 33 and 40 → 43 | `10 80 FF` |
+| staff | 0 → 1 and 4 → 5 | `25 28 2F` |
+| torch | 4 → 5 | `FF C8 4B` |
+| Soul Reaver | 0 → 1 | `10 80 FF` |
+| heavy | 0 → 3 | `64 64 64` |
+
+The Soul Reaver takes its own colour instead, and ends in black.
+
+## 10. Cones of light (CONFIRMED)
+
+Two objects start with two each, `lbfill` (`fill1`) and `lbintv` (`intvaly1`). A cone
+is a band of 32 parts that faces the camera, with the colour along its middle and
+black edges. Half of its width is 96 at the first bone and 0.129 of its length more at
+the second. Its light grows from nothing to its middle and goes again. It fades in the
+fog.
+
 ## In the engine
 
 `engine::flames` reads the effects and moves the particles, `scene::Sprite` is
@@ -234,6 +278,9 @@ fire already done.
 
 `engine::glows` reads the glows and turns them and the streaks into triangles for the
 camera (`scene.beams`). A glow follows its bone in every tick.
+
+`engine::trails` reads the trails and the cones. `FrameState::player_trail` is the trail
+of the attack in progress, and each new attack starts its own.
 
 `engine::spells` reads the rings, the bolts and the flashes. `SceneAssets::bone_places`
 gives them how the bones are turned, and `scene.flash` is the light over the whole picture.
@@ -251,7 +298,7 @@ their numbers.
 
 ## Limits
 
-- Effects that a blow starts and types 6, 8, 10 to 13 and 19 to 21 are missing. 17
+- What a blow does to its victim and types 8, 10 to 12 and 19 to 21 are missing. 17
   only works for weapons.
 - Rings and bolts that hang from the object that holds this one are missing: bolts 36
   to 39, 41 and 42. Three of Raziel's are among them.
