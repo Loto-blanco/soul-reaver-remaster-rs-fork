@@ -171,6 +171,8 @@ impl Body {
 struct FloorTriangle {
     vertices: [[i32; 3]; 3],
     normal: [i64; 3],
+    /// Those of its terrain group.
+    flags: u16,
 }
 
 impl FloorTriangle {
@@ -290,6 +292,8 @@ pub struct CollisionMesh {
     skipped_faces: usize,
     /// Every face with an area, whatever its slope: what blocks a line of sight.
     sight: Vec<[[i32; 3]; 3]>,
+    /// The flags of the terrain group of each of them.
+    sight_flags: Vec<u16>,
     /// Outer geometry fence, or `None` when the mesh was built without faces.
     bounds: Option<Bounds>,
 }
@@ -302,13 +306,20 @@ impl CollisionMesh {
     /// degenerate faces are skipped. The grid is filled in
     /// ascending wall index, so each cell's `Vec<u32>` is in source order.
     pub fn from_room_triangles(vertices: &[[i32; 3]], faces: &[[u32; 3]]) -> Self {
+        Self::of_room(vertices, faces, &[])
+    }
+
+    /// The same, with the flags of the terrain group of each face. Faces past
+    /// their end have none.
+    pub fn of_room(vertices: &[[i32; 3]], faces: &[[u32; 3]], flags: &[u16]) -> Self {
         let mut walls = Vec::new();
         let mut surfaces = Vec::new();
         let mut up_facing = 0usize;
         let mut down_facing = 0usize;
         let mut skipped_faces = 0usize;
-        let mut sight = Vec::new();
-        for face in faces {
+        let (mut sight, mut sight_flags) = (Vec::new(), Vec::new());
+        for (number, face) in faces.iter().enumerate() {
+            let flags = flags.get(number).copied().unwrap_or_default();
             let (Some(a), Some(b), Some(c)) = (
                 vertices.get(face[0] as usize),
                 vertices.get(face[1] as usize),
@@ -319,6 +330,7 @@ impl CollisionMesh {
             };
             if face_normal(*a, *b, *c) != [0; 3] {
                 sight.push([*a, *b, *c]);
+                sight_flags.push(flags);
             }
             match classify_face(*a, *b, *c) {
                 FaceClass::Wall => {
@@ -353,6 +365,7 @@ impl CollisionMesh {
                     surfaces.push(FloorTriangle {
                         vertices: [*a, *b, *c],
                         normal: face_normal(*a, *b, *c),
+                        flags,
                     });
                     skipped_faces += 1;
                 }
@@ -361,6 +374,7 @@ impl CollisionMesh {
                     surfaces.push(FloorTriangle {
                         vertices: [*a, *b, *c],
                         normal: face_normal(*a, *b, *c),
+                        flags,
                     });
                     skipped_faces += 1;
                 }
@@ -406,6 +420,7 @@ impl CollisionMesh {
             grid,
             skipped_faces,
             sight,
+            sight_flags,
             bounds: any_vertex.then_some(Bounds { min, max }),
         }
     }
@@ -488,6 +503,7 @@ impl CollisionMesh {
         }
         CollisionMesh {
             sight: self.sight.iter().chain(&other.sight).copied().collect(),
+            sight_flags: self.sight_flags.iter().chain(&other.sight_flags).copied().collect(),
             walls,
             surfaces: self.surfaces.clone(),
             up_facing: self.up_facing,
@@ -566,6 +582,12 @@ impl CollisionMesh {
                 (off(from) / (off(from) - off(to)), normal)
             })
             .min_by(|one, other| one.0.total_cmp(&other.0))
+    }
+
+    /// The flags of the terrain groups of the faces that the line crosses.
+    pub fn line_flags(&self, from: [i32; 3], to: [i32; 3]) -> impl Iterator<Item = u16> + '_ {
+        let crossed = self.sight.iter().zip(&self.sight_flags).filter(move |(triangle, _)| crosses(from, to, triangle));
+        crossed.map(|(_, flags)| *flags)
     }
 
     /// How far along the line from `from` to `to` the first face is, as a part
@@ -700,22 +722,27 @@ impl CollisionMesh {
     /// a maximum, so iteration order cannot change it. A point outside every
     /// projected surface returns `None`, which is a ledge or a hole.
     pub fn ground_height(&self, h0: i32, h1: i32, max_up: i32) -> Option<i32> {
+        self.ground(h0, h1, max_up).map(|(height, _)| height)
+    }
+
+    /// The same, with the flags of its terrain group.
+    pub fn ground(&self, h0: i32, h1: i32, max_up: i32) -> Option<(i32, u16)> {
         self.highest_surface(h0, h1, max_up, false)
     }
 
     /// [`Self::ground_height`] over the upward-facing triangles only: a probe
     /// that starts above the feet must not stop on a ceiling.
     fn highest_floor(&self, h0: i32, h1: i32, max_up: i32) -> Option<i32> {
-        self.highest_surface(h0, h1, max_up, true)
+        self.highest_surface(h0, h1, max_up, true).map(|(height, _)| height)
     }
 
-    fn highest_surface(&self, h0: i32, h1: i32, max_up: i32, only_floors: bool) -> Option<i32> {
+    fn highest_surface(&self, h0: i32, h1: i32, max_up: i32, only_floors: bool) -> Option<(i32, u16)> {
         if self.surfaces.is_empty() {
             return None;
         }
         let pa = i64::from(h0) * SUBUNITS;
         let pb = i64::from(h1) * SUBUNITS;
-        let mut best: Option<i32> = None;
+        let mut best: Option<(i32, u16)> = None;
         for floor in &self.surfaces {
             if only_floors && floor.normal[UP] * i64::from(UP_SIGN) <= 0 {
                 continue;
@@ -724,8 +751,8 @@ impl CollisionMesh {
                 continue;
             };
             let world = to_world(height);
-            if world <= max_up && best.is_none_or(|current| world > current) {
-                best = Some(world);
+            if world <= max_up && best.is_none_or(|current| world > current.0) {
+                best = Some((world, floor.flags));
             }
         }
         best
@@ -1225,6 +1252,17 @@ fn fixed_horizontal(vertex: [i32; 3]) -> [i64; 2] {
 #[cfg(test)]
 mod tests {
     use super::{Body, CELL_UNITS, CollisionMesh, GroundProbe, MAX_STEP_UP_UNITS, PLAYER_PROBE_DOWN};
+
+    #[test]
+    fn a_face_keeps_the_flags_of_its_terrain_group() {
+        let vertices = [[-100, -100, 0], [100, -100, 0], [0, 100, 0], [-100, 50, -100], [100, 50, -100], [0, 50, 500]];
+        let room = CollisionMesh::of_room(&vertices, &[[0, 1, 2], [3, 4, 5]], &[0x40, 0x20]);
+        assert_eq!((room.ground(0, 0, 10), room.ground(0, 0, -10)), (Some((0, 0x40)), None));
+        assert_eq!(room.line_flags([0, 0, 100], [0, 99, 100]).collect::<Vec<_>>(), [0x20]);
+        assert_eq!(room.line_flags([0, 0, 100], [0, 40, 100]).count(), 0);
+        assert_eq!(room.union_walls(&CollisionMesh::default()).line_flags([0, 0, 100], [0, 99, 100]).count(), 1);
+        assert_eq!(CollisionMesh::of_room(&vertices, &[[0, 1, 2]], &[]).ground(0, 0, 10), Some((0, 0)));
+    }
 
     const SMALL: Body = Body { radius: 16, from: 0, to: 48 };
 

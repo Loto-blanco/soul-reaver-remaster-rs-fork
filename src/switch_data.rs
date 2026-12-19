@@ -4,6 +4,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use crate::engine::monster_hurt::Exposure;
+use crate::engine::player_health::approx_distance;
 use crate::engine::weapons::{self, Weapon};
 use crate::monster_moves::MonsterClip;
 use crate::object::{self, ObjectModel};
@@ -115,6 +117,49 @@ impl SwitchRecord {
     }
 }
 
+/// What an object does to the monsters by it: a fire, a ray of sun or falling
+/// water (`docs/notes/vampire-deaths.md` §5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hazard {
+    /// The bits of `+0x08` in [`HARMS`].
+    harms: u16,
+    /// Half of `+0x1E`: how near it reaches, and `+0x20` and `+0x22`: between
+    /// which heights over the monster.
+    reach: i64,
+    below: i64,
+    above: i64,
+}
+
+/// `+0x08`: what harms a monster, and how.
+const HARMS: [(u16, Exposure); 3] = [(0x40, Exposure::Fire), (8, Exposure::Sun), (0x10, Exposure::Water)];
+
+impl Hazard {
+    pub fn parse(bytes: &[u8]) -> Option<Self> {
+        Self::read(object::object_view(bytes)?.0)
+    }
+
+    fn read(data: &[u8]) -> Option<Self> {
+        let at = u32::from_le_bytes(data.get(TUNING..TUNING + 4)?.try_into().ok()?) as usize;
+        let record = data.get(at..at.checked_add(FIXTURE_SIZE)?).filter(|_| at != 0)?;
+        let word = |at: usize| u16::from_le_bytes([record[at], record[at + 1]]);
+        let harms = word(8) & HARMS.iter().fold(0, |all, (bit, _)| all | bit);
+        (word(4) == PHYSICAL && word(2) == FIXTURE_CLASS && harms != 0).then(|| Self {
+            harms,
+            reach: i64::from(word(0x1E) / 2),
+            below: i64::from(word(0x20) as i16),
+            above: i64::from(word(0x22) as i16),
+        })
+    }
+
+    /// What reaches a monster from this one, so far from it along the axes.
+    pub fn reaches(&self, away: [i32; 3]) -> impl Iterator<Item = Exposure> {
+        let Self { harms, reach, below, above } = *self;
+        let [x, y, up] = away.map(i64::from);
+        let within = approx_distance(x, y) < reach && (below + 1..above).contains(&up);
+        HARMS.into_iter().filter(move |(bit, _)| within && harms & bit != 0).map(|(_, exposure)| exposure)
+    }
+}
+
 /// A fire that lights a torch or a weapon stuck in a wall
 /// (`docs/notes/weapons.md` §8 and §9), with his clip.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -213,6 +258,11 @@ impl SwitchModel {
 pub(crate) mod tests {
     use super::*;
 
+    /// A fire that burns what is less than 250 from it.
+    pub(crate) fn fire() -> Hazard {
+        Hazard { harms: 0x40, reach: 250, below: -640, above: 384 }
+    }
+
     /// A clip of `keys` keys, 100 units apart, that walks `travel` in all.
     pub(crate) fn clip(keys: i32, travel: [i32; 3]) -> MonsterClip {
         let root = (0..=keys).map(|key| travel.map(|axis| axis * key / keys)).collect();
@@ -257,9 +307,15 @@ pub(crate) mod tests {
         data[0x48..0x66].copy_from_slice(&[
             0x40, 0, 0, 4, 6, 0, 2, 0, 0xFF, 0xFF, 1, 2, 0x14, 0, 0x40, 1, 0x80, 0, 0, 0, 0, 0, 0xF4, 1, 0x80, 0xFD, 0x80, 1, 0x78, 0x5A,
         ]);
-        let fire = Fixture::read(&data).expect("a fire");
-        assert_eq!((fire.clip, fire.acts, fire.stand, fire.reach), (2, 2000, 320, 500));
-        assert_eq!((fire.below, fire.above, fire.cone), (-640, 384, [1365, 1024]));
+        let lit = Fixture::read(&data).expect("a fire");
+        assert_eq!((lit.clip, lit.acts, lit.stand, lit.reach), (2, 2000, 320, 500));
+        assert_eq!((lit.below, lit.above, lit.cone), (-640, 384, [1365, 1024]));
+        // It also burns the monsters by it.
+        let hazard = Hazard::read(&data).expect("it burns");
+        assert_eq!(hazard, fire());
+        let reaches = |away: [i32; 3]| hazard.reaches(away).collect::<Vec<_>>();
+        assert_eq!(reaches([249, 0, 383]), [Exposure::Fire]);
+        assert!([[270, 0, 0], [0, 0, 384], [0, 0, -640]].into_iter().all(|away| reaches(away).is_empty()));
         // Decoration: it takes nothing.
         data[0x4B] = 0;
         assert_eq!(Fixture::read(&data), None);
@@ -284,6 +340,7 @@ pub(crate) mod tests {
         assert_eq!(Fixture::read(&data).and_then(|stake| stake.rest), Some(1), "a stake has its own");
         data[0x49] = 0;
         assert_eq!(Fixture::read(&data), None, "decoration");
+        assert_eq!(Hazard::read(&data), None, "it harms nobody");
     }
 
     #[test]

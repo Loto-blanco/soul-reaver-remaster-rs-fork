@@ -18,6 +18,9 @@ use crate::level::{self, GroupWorldRoom, LevelError, RoomMorph, RoomTriangles};
 use crate::level_edit::{self, Experience, UnitSource};
 use crate::object_path::ObjectPath;
 
+/// The level header's flag of a unit in the sun.
+const SUNNY: u32 = 2;
+
 /// Loaded unit identity. `rooms` is 1 for a single unit and the number of
 /// family members for a `--group` load.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -33,6 +36,8 @@ pub struct LevelData {
     pub experience: Option<Arc<Experience>>,
     /// The height of the unit's water surface; `None` without water.
     pub water: Option<i32>,
+    /// Its ground is in the sun, where no shade covers it.
+    pub sunny: bool,
 }
 
 /// The authored world: level identity, the placed-object database and the
@@ -109,15 +114,15 @@ impl World {
         let mut world = Self::from_report(unit_name, source.entry, &report);
         (world.level.source, world.level.experience) = (source, experience);
         world.collision =
-            CollisionMesh::from_room_triangles(&triangles.vertices, &triangles.solid_faces());
+            CollisionMesh::of_room(&triangles.vertices, &triangles.solid_faces(), &triangles.solid_flags());
         world.climbable = CollisionMesh::from_room_triangles(&triangles.vertices, &triangles.climbable);
         world.room = triangles;
         world.morph = morph;
         world.doorways = doorways;
         world.paths = level::object_paths(&bytes, &report);
-        world.level.water = level::parse_pcm_bytes(&bytes)
-            .ok()
-            .and_then(|unit| bytes.get(unit.structure.data_base..).and_then(level::water_level));
+        let data = level::parse_pcm_bytes(&bytes).ok().and_then(|unit| bytes.get(unit.structure.data_base..));
+        world.level.water = data.and_then(level::water_level);
+        world.level.sunny = data.is_some_and(|data| crate::engine::score::level_flags(data) & SUNNY != 0);
         Ok(world)
     }
 

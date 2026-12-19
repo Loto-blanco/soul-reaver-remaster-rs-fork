@@ -133,11 +133,21 @@ impl Lights {
 pub struct Shine {
     pub groups: [u8; 2],
     pub floor: bool,
+    /// The world killed it: its skin is nearly black.
+    pub charred: bool,
+}
+
+/// What is left of each colour of a charred body, of 255.
+const CHARRED: u16 = 0x10;
+
+/// A colour of a charred body.
+pub fn char(colour: [u8; 3]) -> [u8; 3] {
+    colour.map(|part| (u16::from(part) * CHARRED / 255) as u8)
 }
 
 impl Default for Shine {
     fn default() -> Self {
-        Self { groups: [0; 2], floor: true }
+        Self { groups: [0; 2], floor: true, charred: false }
     }
 }
 

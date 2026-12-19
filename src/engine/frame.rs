@@ -212,6 +212,7 @@ use crate::engine::tracker::{ObjectTracker, TrackerError};
 use crate::engine::world::World;
 use crate::player_moves::{FIDGET_BLEND, FIDGET_CLIP, PlayerMoves, TrailRecord, RUNNING, STANDING};
 use crate::pose;
+use crate::switch_data::Hazard;
 
 /// The player's authored placed name. The spawn policy binds this record.
 pub const PLAYER_NAME: &str = "raziel";
@@ -438,6 +439,8 @@ pub struct DeferredSpawn {
     pub weapon: Option<crate::engine::weapons::Weapon>,
     /// The fire it is, or the place a weapon is stuck in.
     pub fixture: Option<Arc<crate::switch_data::Fixture>>,
+    /// What it does to the monsters by it.
+    pub hazard: Option<Hazard>,
     /// The actor profile the loaded model carried, if any. It is copied from
     /// `ModelAsset::actor` and initialised here, **after** the class was
     /// captured; the class never comes from this profile.
@@ -486,6 +489,17 @@ fn widest_sphere(brain: &MonsterBrain, position: [i32; 3]) -> Option<([i32; 3], 
     let moves = brain.setup.moves.as_ref()?;
     let &(centre, radius) = moves.body.iter().max_by_key(|(_, radius)| *radius)?;
     Some((crate::engine::perception::body_point(position, centre, brain.facing()), radius))
+}
+
+/// How far under a body its ground counts: on its feet, and in the air.
+const ON_FEET: i32 = 100;
+const FLYING_OVER: i32 = 400;
+
+/// What the ground `depth` or less under `at` does to a body.
+fn ground_exposures(ground: &CollisionMesh, sunny: bool, at: [i32; 3], depth: i32) -> impl Iterator<Item = Exposure> {
+    let under = ground.ground(at[HORIZONTAL_A], at[HORIZONTAL_B], at[UP].saturating_add(ON_FEET));
+    let under = under.filter(|(height, _)| *height >= at[UP].saturating_sub(depth));
+    under.into_iter().flat_map(move |(_, flags)| Exposure::of_ground(flags, sunny))
 }
 
 /// `distance` ahead of `at` along a binary angle, across.
@@ -674,6 +688,8 @@ pub struct FrameState {
     missiles: BTreeMap<LiveId, crate::engine::weapons::Missile>,
     /// The fires that light a torch and the weapons stuck in walls.
     fixtures: BTreeMap<LiveId, Arc<crate::switch_data::Fixture>>,
+    /// The fires, the sun and the water that kill the monsters by them.
+    hazards: BTreeMap<LiveId, Hazard>,
     /// The action press of this tick went to a pick-up.
     action_taken: bool,
     climb_plays: u64,
@@ -807,6 +823,7 @@ impl FrameState {
             player_toss: None,
             missiles: BTreeMap::new(),
             fixtures: BTreeMap::new(),
+            hazards: BTreeMap::new(),
             action_taken: false,
             climb_plays: 0,
             let_go_of_wall: false,
@@ -1049,6 +1066,7 @@ impl FrameState {
         std::mem::swap(&mut self.movers, &mut next.movers);
         std::mem::swap(&mut self.weapons, &mut next.weapons);
         std::mem::swap(&mut self.fixtures, &mut next.fixtures);
+        std::mem::swap(&mut self.hazards, &mut next.hazards);
         std::mem::swap(&mut self.skewers, &mut next.skewers);
         std::mem::swap(&mut self.missiles, &mut next.missiles);
         std::mem::swap(&mut self.souls, &mut next.souls);
@@ -1214,6 +1232,7 @@ impl FrameState {
         self.effect_orders.clear();
         self.wounds.clear();
         self.fixtures.clear();
+        self.hazards.clear();
         self.sense_turns = SenseTurns::default();
         self.sense_turn = None;
         self.interaction.enter_unit();
@@ -1291,7 +1310,7 @@ impl FrameState {
                 *vertex = realm::morph_position(record, weight).map(i32::from);
             }
         }
-        self.world.collision = CollisionMesh::from_room_triangles(&vertices, &self.world.room.solid_faces());
+        self.world.collision = CollisionMesh::of_room(&vertices, &self.world.room.solid_faces(), &self.world.room.solid_flags());
         self.interaction.room_changed();
     }
 
@@ -1300,8 +1319,8 @@ impl FrameState {
         if self.world.room.groups == groups {
             return;
         }
-        let open = |groups: &[TerrainGroup]| groups.iter().map(|group| group.flags & TerrainGroup::OPEN).collect::<Vec<_>>();
-        let moved = open(&self.world.room.groups) != open(groups);
+        let touch = |groups: &[TerrainGroup]| groups.iter().map(|group| group.flags & TerrainGroup::TOUCH).collect::<Vec<_>>();
+        let moved = touch(&self.world.room.groups) != touch(groups);
         self.world.room.groups = groups.to_vec();
         if moved {
             self.rebuild_collision();
@@ -1633,7 +1652,8 @@ impl FrameState {
         if Some(id) == self.player {
             return self.player_shine;
         }
-        self.cast.part(id).map(|part| part.shine).unwrap_or_default()
+        let charred = self.monsters.get(&id).is_some_and(MonsterBrain::charred);
+        Shine { charred, ..self.cast.part(id).map(|part| part.shine).unwrap_or_default() }
     }
 
     /// Take the player out of a script's hands.
@@ -1829,6 +1849,7 @@ impl FrameState {
             block: None,
             weapon: None,
             fixture: None,
+            hazard: None,
             actor,
             anchor: None,
             monster: None,
@@ -1875,6 +1896,7 @@ impl FrameState {
             block: None,
             weapon: None,
             fixture: None,
+            hazard: None,
             actor,
             anchor: RealmAnchor::new(position, spectral_offset),
             monster,
@@ -1898,10 +1920,10 @@ impl FrameState {
     }
 
     /// Make the spawn queued last a fire that lights torches, or a weapon stuck
-    /// in a wall.
-    pub fn furnish_fixture(&mut self, fixture: Option<Arc<crate::switch_data::Fixture>>) {
+    /// in a wall, and what it does to the monsters by it.
+    pub fn furnish_fixture(&mut self, fixture: Option<Arc<crate::switch_data::Fixture>>, hazard: Option<Hazard>) {
         if let Some(spawn) = self.spawn_queue.last_mut() {
-            spawn.fixture = fixture;
+            (spawn.fixture, spawn.hazard) = (fixture, hazard);
         }
     }
 
@@ -2089,6 +2111,9 @@ impl FrameState {
         let mut drops = Vec::new();
         // The water reaches material monsters while the world is not morphing.
         let water = self.world.level.water.filter(|_| !spectral && self.realm.morph_time() == crate::engine::realm::MORPH_DONE);
+        let sunny = self.world.level.sunny;
+        let hazards = self.hazards.iter().filter_map(|(&id, hazard)| self.live.get(id).ok().filter(|object| object.visible).map(|object| (*hazard, object.position)));
+        let hazards: Vec<_> = hazards.collect();
         let awake: Vec<LiveId> = self
             .monsters
             .iter()
@@ -2116,16 +2141,27 @@ impl FrameState {
             if act.step != [0; 2] {
                 let spheres = brain.setup.moves.as_ref().map(|moves| Body::of(&moves.body));
                 let body = spheres.flatten().unwrap_or_default();
-                object.position = monster_step(&self.world.collision, object.position, act.step, prey.position, body);
+                let to = monster_step(&self.world.collision, object.position, act.step, prey.position, body);
+                // It does not walk onto ground that hurts it, unless something
+                // makes it.
+                let led = brain.duty() || brain.state() == crate::engine::monster_hurt::REELING;
+                if led || !ground_exposures(&self.world.collision, sunny, to, ON_FEET).any(|what| brain.fears(what) != 0) {
+                    object.position = to;
+                }
             }
             // `MON_CheckEnvironment`: its bone 1 at or under the surface is in
             // the water (`vampire-deaths.md`).
-            if let Some(water) = water {
-                let pelvis = brain.setup.moves.as_ref().map_or(0, |moves| moves.pelvis);
-                if brain.setup.model_flags & AQUATIC == 0 && object.position[UP] + pelvis <= water {
-                    if brain.exposed(Exposure::Water) {
-                        wounds.extend(brain.own_wound(*id, WORLD_DROPS));
-                    }
+            let pelvis = brain.setup.moves.as_ref().map_or(0, |moves| moves.pelvis);
+            let dry = brain.setup.model_flags & AQUATIC != 0;
+            let wet = !dry && water.is_some_and(|water| object.position[UP] + pelvis <= water);
+            // Out of the water the ground under it counts, if nobody holds it.
+            let depth = if brain.flying() { FLYING_OVER } else { ON_FEET };
+            let ground = (!dry && !wet && !brain.held()).then(|| ground_exposures(&self.world.collision, sunny, object.position, depth));
+            let near = hazards.iter().flat_map(|(hazard, at)| hazard.reaches([0, 1, 2].map(|axis| at[axis] - object.position[axis])));
+            let near = near.filter(|&what| !wet || what != Exposure::Fire);
+            for what in wet.then_some(Exposure::Water).into_iter().chain(ground.into_iter().flatten()).chain(near) {
+                if brain.exposed(what) {
+                    wounds.extend(brain.own_wound(*id, WORLD_DROPS));
                 }
             }
             if let Some(damage) = act.damage {
@@ -2253,6 +2289,18 @@ impl FrameState {
             if blocked {
                 if brain.hit_wall() {
                     wound = brain.own_wound(id, 0);
+                }
+                // The face it hits may burn it.
+                if let Some((centre, radius)) = widest_sphere(brain, from) {
+                    let length = f64::from(travel[0]).hypot(f64::from(travel[1])).max(1.0);
+                    let past = (length + 2.0 * f64::from(radius)) / length;
+                    let end = [0, 1, 2].map(|axis| centre[axis] + (f64::from(across[axis]) * past) as i32);
+                    let sunny = self.world.level.sunny;
+                    for what in self.world.collision.line_flags(centre, end).flat_map(|flags| Exposure::of_ground(flags, sunny)) {
+                        if brain.exposed(what) {
+                            wound = brain.own_wound(id, WORLD_DROPS);
+                        }
+                    }
                 }
                 flight.stop();
             }
@@ -2785,6 +2833,7 @@ impl FrameState {
             block: None,
             weapon: None,
             fixture: None,
+            hazard: None,
             actor: None,
             anchor: None,
             monster: None,
@@ -4720,6 +4769,7 @@ impl FrameState {
                 }
                 self.switches.remove(&id);
                 self.fixtures.remove(&id);
+                self.hazards.remove(&id);
                 self.movers.remove(&id);
                 self.blocks.remove(&id);
                 self.solids.remove(&id);
@@ -4757,6 +4807,9 @@ impl FrameState {
             }
             if let Some(switch) = spawn.switch {
                 self.switches.insert(id, switch);
+            }
+            if let Some(hazard) = spawn.hazard {
+                self.hazards.insert(id, hazard);
             }
             if let Some(fixture) = spawn.fixture {
                 self.fixtures.insert(id, fixture);
@@ -5098,7 +5151,7 @@ pub(crate) mod tests {
         assert_eq!(frame.shine(player), Shine::default());
         frame.obey_scene(PlayerOrder::Light(3));
         frame.obey_scene(PlayerOrder::Floor(false));
-        assert_eq!(frame.shine(player), Shine { groups: [3, 0], floor: false });
+        assert_eq!(frame.shine(player), Shine { groups: [3, 0], floor: false, charred: false });
     }
 
     #[test]
@@ -6867,6 +6920,54 @@ pub(crate) mod tests {
             tick(&mut frame, index);
         }
         assert!(frame.monsters[&vampire].state() != DEAD, "it got up");
+    }
+
+    /// A vampire that fears sun and fire, at `at` on ground of the group flags
+    /// `flags`, some ticks after `set`. Returns its state.
+    fn state_on(flags: u16, at: [i32; 3], set: impl FnOnce(&mut FrameState)) -> i32 {
+        let mut world = world_with_floor(0, 0);
+        world.room.vertices = vec![[-5000, -5000, 0], [5000, -5000, 0], [5000, 5000, 0], [-5000, 5000, 0]];
+        world.room.faces = vec![[0, 1, 2], [0, 2, 3]];
+        let group = |flags| TerrainGroup { id: 0, flags };
+        (world.room.groups, world.room.face_groups) = (vec![group(TerrainGroup::OPEN)], vec![0, 0]);
+        let mut frame = FrameState::new(world);
+        frame.set_terrain(&[group(flags)]);
+        tick(&mut frame, 0);
+        let mut object = frame.live.get(frame.player.expect("player")).expect("live").clone();
+        (object.name, object.position, object.class) = ("skinner".to_string(), at, crate::engine::class::RenderClass::Monster);
+        let vampire = frame.live.spawn(object);
+        let mut brain = crate::engine::monster_hurt::tests::wounded(0x42);
+        let moves = std::sync::Arc::make_mut(brain.setup.moves.as_mut().expect("moves"));
+        moves.variants[0].vulns = crate::monster_moves::Vulns { sun: 2, fire: 2, water: 3, impale: 2 };
+        frame.monsters.insert(vampire, brain);
+        set(&mut frame);
+        for index in 1..4 {
+            tick(&mut frame, index);
+        }
+        frame.monsters[&vampire].state()
+    }
+
+    #[test]
+    fn the_sun_and_the_fires_of_a_level_kill_its_vampires() {
+        use crate::engine::monster_hurt::DYING;
+        let sunny = |frame: &mut FrameState| frame.world.level.sunny = true;
+        let at = [0, 2000, 0];
+        assert_ne!(state_on(0, at, |_| ()), DYING);
+        assert_eq!(state_on(0, at, sunny), DYING);
+        assert_eq!(state_on(TerrainGroup::SUN, at, |_| ()), DYING);
+        assert_ne!(state_on(TerrainGroup::SHADE, at, sunny), DYING);
+        assert_ne!(state_on(0, [0, 2000, 900], sunny), DYING, "the ground is too far down");
+        // A fire 200 away reaches it, one 300 away does not.
+        let fire = |away: i32| {
+            move |frame: &mut FrameState| {
+                let mut object = frame.live.get(frame.player.expect("player")).expect("live").clone();
+                (object.name, object.position) = ("blaze".to_string(), [away, 2000, 0]);
+                let id = frame.live.spawn(object);
+                frame.hazards.insert(id, crate::switch_data::tests::fire());
+            }
+        };
+        assert_eq!(state_on(0, at, fire(200)), DYING);
+        assert_ne!(state_on(0, at, fire(300)), DYING);
     }
 
     /// Raziel at the origin looking along +y throws a staff at a monster

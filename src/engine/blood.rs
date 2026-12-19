@@ -1,6 +1,7 @@
 //! What a blow draws from the body it meets (`docs/notes/particles.md` §11).
 
 use crate::engine::live::LiveId;
+use crate::monster_moves::BurningBones;
 
 /// The drops that each hand, a weapon and a monster's blow draw.
 pub const HAND_DROPS: i32 = 0x20;
@@ -73,6 +74,10 @@ pub enum Bleeding {
     Gush(usize, Blood),
     /// Blue sparks from any of its bones.
     Sparks,
+    /// Flames and light: it burns.
+    Fire(BurningBones),
+    /// Steam from all its bones: water killed it.
+    Steam,
 }
 
 #[cfg(test)]

@@ -429,7 +429,10 @@ impl MonsterBrain {
             }
             self.tick_hurt();
             self.heal();
-            self.run_pending_entry();
+            // The entries of these same states wait for the next tick.
+            if !matches!(self.state, 3 | 7..=12 | 14..=17 | 29) {
+                self.run_pending_entry();
+            }
             return act;
         }
         self.heal();

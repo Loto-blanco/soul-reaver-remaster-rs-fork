@@ -6,6 +6,7 @@ use crate::engine::live::LiveId;
 use crate::engine::monster::MonsterBrain;
 use crate::engine::perception::{self, Sensed};
 use crate::engine::player_physics::TIME_MULT_PER_TICK;
+use crate::level::TerrainGroup;
 use crate::monster_moves::MonsterCombat;
 
 /// Reeling, stunned, dying and dead.
@@ -68,12 +69,24 @@ pub const HARMED: i32 = 17;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exposure {
     Water = 0x10,
-    // Posted by the fire and sunlight checks, which are not reproduced yet.
-    #[cfg_attr(not(test), allow(dead_code))]
     Fire = 0x20,
-    #[cfg_attr(not(test), allow(dead_code))]
     Sun = 0x40,
 }
+
+impl Exposure {
+    /// What a face of the level does, by the flags of its terrain group, in a
+    /// unit that is `sunny` or not.
+    pub fn of_ground(flags: u16, sunny: bool) -> impl Iterator<Item = Self> {
+        let sun = flags & TerrainGroup::SHADE == 0 && (sunny || flags & TerrainGroup::SUN != 0);
+        let (water, fire) = (flags & TerrainGroup::WATER != 0, flags & TerrainGroup::FIRE != 0);
+        [(water, Self::Water), (fire, Self::Fire), (sun, Self::Sun)].into_iter().filter_map(|(does, what)| does.then_some(what))
+    }
+}
+
+/// How long a body burns (10000 ms), and how long one that the water killed
+/// steams (12000 ms).
+const BURNING: u64 = 600;
+const STEAMING: u64 = 720;
 
 /// One hit on a monster.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,6 +120,9 @@ pub struct Hurt {
     /// What of the world is killing it, and when it falls over.
     cause: Option<Exposure>,
     falls_at: u64,
+    /// It is in flames until its clock passes this.
+    burns_until: u64,
+    steams_until: u64,
     /// On a marker: its clip, and whether it has ended (it is dead then).
     spike_clip: usize,
     pinned: bool,
@@ -235,32 +251,51 @@ impl MonsterBrain {
     }
 
     /// `0x100000C`: the world reaches it. Its byte for that says whether it is
-    /// hurt (state 17) or dies (state 16). Returns whether it dies.
+    /// hurt (state 17) or dies (state 16). Returns whether it is killed.
     pub fn exposed(&mut self, exposure: Exposure) -> bool {
-        // In flight the world does not reach it (INFERRED: the original skips
-        // a thrown monster that carries a flag).
-        if self.defeated() || matches!(self.state(), THROWN | HARMED) {
+        let burns = exposure != Exposure::Water;
+        if !burns {
+            self.hurt.burns_until = 0;
+        }
+        // A body just thrown is not reached yet. In the air the water has to
+        // wait until it lands, because here nothing sinks.
+        let leaving = self.state() == THROWN && (!burns || self.entry_pending());
+        if self.defeated() || self.state() == HARMED || self.hurt.cause.is_some() || leaving {
             return false;
         }
-        let Some(vulns) = self.setup.moves.as_ref().and_then(|moves| moves.variants.get(self.setup.variant_index)).map(|variant| variant.vulns) else {
-            return false;
-        };
-        let vuln = match exposure {
-            Exposure::Water => vulns.water,
-            Exposure::Fire => vulns.fire,
-            Exposure::Sun => vulns.sun,
-        };
-        match vuln {
+        match self.fears(exposure) {
             1 => self.switch(HARMED),
             2 | 3 => {
                 self.hurt.lost = self.combat().map_or(0, |combat| combat.health) << 12;
                 self.hurt.cause = Some(exposure);
-                self.switch(DYING);
+                if burns {
+                    self.hurt.burns_until = self.clock() + BURNING;
+                }
+                // In flames it flies on, and dies after it lands.
+                if !burns || !matches!(self.state(), THROWN | IMPACT | LANDING) {
+                    self.switch(DYING);
+                }
                 return true;
             }
             _ => {}
         }
         false
+    }
+
+    /// Its byte for what the world does: 0 is nothing.
+    pub fn fears(&self, exposure: Exposure) -> u8 {
+        let variant = self.setup.moves.as_ref().and_then(|moves| moves.variants.get(self.setup.variant_index));
+        variant.map_or(0, |variant| match exposure {
+            Exposure::Water => variant.vulns.water,
+            Exposure::Fire => variant.vulns.fire,
+            Exposure::Sun => variant.vulns.sun,
+        })
+    }
+
+    /// The fire or the water left its dead body black. Of a human, only fire.
+    pub fn charred(&self) -> bool {
+        let chars = |cause| cause == Exposure::Fire || !self.mortal();
+        self.state() == DEAD && !self.hurt.rising && self.hurt.cause.is_some_and(chars)
     }
 
     /// Stunned, it can be taken: not a monster that never breaks free.
@@ -279,6 +314,11 @@ impl MonsterBrain {
     /// `0x1000003`: thrown, it turns away from him and flies.
     pub fn throw(&mut self) {
         self.switch(THROWN);
+    }
+
+    /// It hangs in his grip.
+    pub fn held(&self) -> bool {
+        self.state() == GRABBED
     }
 
     /// It flies: thrown or knocked against a wall.
@@ -320,7 +360,10 @@ impl MonsterBrain {
         let gush = self.setup.moves.as_ref().filter(|_| self.clock() < self.hurt.gushes_until);
         let gush = gush.map(|moves| Bleeding::Gush(moves.bleeds[0], self.blood()));
         let sparks = self.setup.variant_index == 2 && self.setup.model_flags & VAMPIRE != 0 && !self.lifeless();
-        gush.into_iter().chain(sparks.then_some(Bleeding::Sparks)).collect()
+        let alight = self.clock() < self.hurt.burns_until;
+        let fire = self.setup.moves.as_ref().filter(|_| alight).map(|moves| Bleeding::Fire(moves.burns));
+        let steam = self.clock() < self.hurt.steams_until && self.setup.model_flags & VAMPIRE != 0;
+        gush.into_iter().chain(sparks.then_some(Bleeding::Sparks)).chain(fire).chain(steam.then_some(Bleeding::Steam)).collect()
     }
 
     /// It lands with this vertical speed (per frame); a hard landing hurts.
@@ -352,6 +395,7 @@ impl MonsterBrain {
             }
             // Without health it is stunned again (its entry restarts the
             // stun's timers).
+            LANDING if !playing && self.hurt.cause.is_some() => self.switch(DYING),
             BREAK_HOLD | LANDING if !playing => self.switch(if self.health() == 0 { STUNNED } else { 13 }),
             _ => {}
         }
@@ -380,7 +424,7 @@ impl MonsterBrain {
     /// Take a hit: lose health and reel, be stunned without any left, or die.
     /// Returns whether it counted: a monster without health data takes none.
     pub fn take_blow(&mut self, position: [i32; 3], blow: Blow) -> bool {
-        if self.defeated() || self.combat().is_none_or(|combat| combat.health == 0) {
+        if self.defeated() || self.hurt.cause.is_some() || self.combat().is_none_or(|combat| combat.health == 0) {
             return false;
         }
         self.hurt.lost += blow.damage << 12;
@@ -487,6 +531,10 @@ impl MonsterBrain {
             _ => (2000, !self.mortal()),
         };
         self.hurt.falls_at = self.clock() + ticks(ms);
+        match self.hurt.cause {
+            Some(Exposure::Water) => self.hurt.steams_until = self.clock() + STEAMING,
+            _ => self.hurt.burns_until = self.clock() + BURNING,
+        }
         let played = if agony { self.play_action(AGONY, true) } else { self.play_action(FALL, false) };
         if !played && !self.play_action(FALL, false) {
             self.stand();
@@ -708,6 +756,7 @@ pub(crate) mod tests {
         assert_eq!((brain.state(), brain.health()), (DYING, 0));
         assert!(!brain.exposed(Exposure::Water), "once");
         assert_eq!(run(&mut brain, &mut position, 180), [DYING], "3000 ms of agony");
+        assert_eq!(brain.bleeding(), [Bleeding::Steam]);
         assert_eq!(brain.soul(), None);
         assert_eq!(run(&mut brain, &mut position, 30), [DYING, DEAD], "then it falls over");
         assert_eq!(brain.soul(), Some(crate::engine::soul::HUMAN_JUICE));
@@ -740,6 +789,36 @@ pub(crate) mod tests {
         brain.land(-20);
         run(&mut brain, &mut position, 1);
         assert!(brain.exposed(Exposure::Water), "it dies once it lands");
+    }
+
+    #[test]
+    fn a_body_caught_by_the_sun_in_flight_burns_on_and_dies_where_it_lands() {
+        let (mut brain, mut position) = (drownable(0x42), [0; 3]);
+        std::sync::Arc::make_mut(brain.setup.moves.as_mut().expect("moves")).variants[0].vulns.sun = 2;
+        brain.take_blow(position, blow(-300, 0x3000));
+        run(&mut brain, &mut position, 1);
+        brain.throw();
+        assert!(!brain.exposed(Exposure::Sun), "it has not left his hand");
+        run(&mut brain, &mut position, 1);
+        assert!(brain.exposed(Exposure::Sun) && !brain.exposed(Exposure::Sun));
+        let fire = Bleeding::Fire(Default::default());
+        assert!(brain.flying() && brain.bleeding().contains(&fire), "it flies on in flames");
+        brain.land(-20);
+        let states = run(&mut brain, &mut position, 100);
+        assert!(states.starts_with(&[LANDING, DYING]), "{states:?}");
+        assert!(!brain.charred(), "{states:?}");
+        run(&mut brain, &mut position, 200);
+        assert!(brain.charred() && brain.bleeding().ends_with(&[fire]));
+        run(&mut brain, &mut position, 600);
+        assert!(brain.charred() && brain.bleeding().is_empty(), "the fire is out");
+    }
+
+    #[test]
+    fn shade_keeps_the_sun_of_a_unit_away() {
+        let does = |flags, sunny| Exposure::of_ground(flags, sunny).collect::<Vec<_>>();
+        assert!(does(0, false).is_empty() && does(8, true).is_empty() && does(0x48, false).is_empty());
+        assert!([does(0, true), does(0x40, false), does(0x10, false)].iter().all(|what| *what == [Exposure::Sun]));
+        assert_eq!(does(0xA8, true), [Exposure::Water, Exposure::Fire]);
     }
 
     #[test]

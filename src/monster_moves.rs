@@ -198,6 +198,27 @@ pub struct MonsterMoves {
     /// `+0x18` and `+0x22`: the bone a dead body bleeds from, and the one that
     /// wounds without a striking body are at.
     pub bleeds: [usize; 2],
+    /// Where it burns.
+    pub burns: BurningBones,
+}
+
+/// The bones of a burning body: `+0x1B`..`+0x1F` throw the flames, and a glow
+/// goes from one bone to another along the back, the arms and the legs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BurningBones {
+    pub flames: [usize; 5],
+    /// `+0x1D` to `+0x20` and `+0x21`, `+0x1B` to `+0x23`, `+0x1C` to `+0x24`
+    /// and `+0x19` to `+0x1D`.
+    pub glows: [[usize; 2]; 5],
+}
+
+impl BurningBones {
+    fn read(data: &[u8], record: usize) -> Option<Self> {
+        let bones = data.get(record..record + 0x28)?;
+        let bone = |at: usize| usize::from(bones[at]);
+        let glows = [[0x1D, 0x20], [0x1D, 0x21], [0x1B, 0x23], [0x1C, 0x24], [0x19, 0x1D]];
+        Some(Self { flames: [0x1B, 0x1C, 0x1D, 0x1E, 0x1F].map(bone), glows: glows.map(|pair| pair.map(bone)) })
+    }
 }
 
 fn u32_at(data: &[u8], at: usize) -> Option<usize> {
@@ -284,7 +305,7 @@ impl MonsterMoves {
         let bone = |index: usize| model.as_ref().and_then(|model| object::bone_rest_position(model, index)).unwrap_or_default();
         let (pelvis, impaled_at) = (bone(1)[2], bone(3));
         let bleeds = [usize::from(*data.get(record + 0x18)?), usize::from(*data.get(record + 0x22)?)];
-        Some(Self { attacks, variants, clips, body: object::body_spheres(bytes), pelvis, impaled_at, bleeds })
+        Some(Self { attacks, variants, clips, body: object::body_spheres(bytes), pelvis, impaled_at, bleeds, burns: BurningBones::read(data, record)? })
     }
 
     pub fn clip(&self, anim: usize) -> Option<&MonsterClip> {
@@ -389,5 +410,8 @@ pub(crate) mod tests {
         assert_eq!((attack.opens, attack.closes), ((0, 2), (0, 7)));
         assert_eq!((attack.chances[3], attack.chain.as_slice()), (70, [1].as_slice()));
         assert_eq!(moves.variants[0].enums[3], 4);
+        let record: Vec<u8> = (0..0x28).collect();
+        let burns = BurningBones::read(&record, 0).expect("bones");
+        assert_eq!((burns.flames, burns.glows[2]), ([0x1B, 0x1C, 0x1D, 0x1E, 0x1F], [0x1B, 0x23]));
     }
 }

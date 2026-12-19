@@ -306,6 +306,9 @@ Two more things happen by themselves, only to the monsters of the first row:
 - A vampire of variant 2 has a blue spark (`28 28 FF`, sprite 2, size 24, 16 frames) come
   out of one of its bones, any of them, in every frame while it is not dead.
 
+A monster that burns, or that the water killed, throws flames or steam of its own:
+`vampire-deaths.md` §3b.
+
 ## In the engine
 
 `engine::flames` reads the effects and moves the particles, `scene::Sprite` is
@@ -346,6 +349,8 @@ the wound put in by hand. A fight was not watched on screen.
   only works for weapons.
 - Rings and bolts that hang from the object that holds this one are missing: bolts 36
   to 39, 41 and 42. Three of Raziel's are among them.
+- A free emitter spreads its particles over the way its bone went since the last frame.
+  Here they start around where the bone is now.
 - The original marks the skin of the victim where it is struck, and burns it. That is
   missing. Its flash jumps to the nearest point of that skin when it is more than 50 away.
   Here it stays at what struck.
