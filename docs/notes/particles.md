@@ -15,13 +15,21 @@ work this way. Read from the PC game and its data.
 |---:|---|---|
 | 1 | a torch (§4) | bone |
 | 5 | an emitter of the shared table (§2) | entry, bone if not 0, frames it works if not 0 |
+| 7 | a glow of the shared table (§5) | entry, bone, second bone |
+| 2 | a glow of 50 by 100 about a bone, for ever | bone, colour |
+| 3 | a glow of 65 along bones that follow each other, for ever | first bone, how many, colour |
+
+No object starts with types 2 and 3. Their colours, from 1: `10 C8 10`, `10 10 C8`,
+`A0 00 18`, `E4 93 00`, `10 10 A0`; any other value is `80 40 00`.
 
 The other types, read only as far as how they start:
 
 | Type | Effect |
 |---:|---|
-| 2, 3, 7 | glows |
-| 6, 14, 15, 16, 18 | entries of the other tables of `particle`; what they draw was not read |
+| 6 | an entry of table 1 of `particle`; what it draws was not read |
+| 14 | a bolt between two bones, table 3 |
+| 15, 18 | a ring that grows or shrinks, table 4; 15 only works when something starts it |
+| 16 | a flash of the whole screen, table 5 |
 | 12 | an emitter of the table, its box taken from the object's placement |
 | 17 | the object breaks into pieces (`weapons.md` §10) |
 | 4, 9 | nothing |
@@ -50,8 +58,8 @@ nothing, but its time goes on.
 ## 2. The shared table
 
 The object `particle` of `BIGFILE.DAT` holds it. Its object data (`+0x1C`)
-starts with eight pointers. The first is the table of emitters, `0x30` bytes
-each:
+starts with eight pointers, numbered from 0 here. The first is the table of
+emitters, `0x30` bytes each:
 
 | Offset | Type | Meaning |
 |---|---|---|
@@ -106,6 +114,47 @@ The flame repeats 110/128 of the moves of the torch, so it lags. When that is
 41 or more in a frame, it stops rising and loses 3/2 of the way in scale: a
 swing makes the flame smaller.
 
+## 4b. Streaks
+
+An emitter with `+0x03` = 3 throws lines. Each starts by chance in the box of kind
+2, about its bone or up to the bone of `+0x07`, and its speed is the way to the bone
+divided by its life, so it ends there. The line goes from where it is to where its
+speed takes it in a frame. It is 2 units wide and has the first colour at its tail and
+the second at its head. They do not change in its life, and the sprite and the size do
+not count.
+
+## 5. Glows (CONFIRMED)
+
+Table 2, `0x18` bytes each:
+
+| Offset | Type | Meaning |
+|---|---|---|
+| `+0x00` | i8 | 1: it works from the start |
+| `+0x01`, `+0x02` | u8 | bone and second bone, when the effect names none |
+| `+0x03` | i8 | 0 or 1: about one bone; 2: from one bone to the other; more: along that many bones from the first |
+| `+0x04` | u8 | its first colour in table 6 |
+| `+0x05` | i8 | not 0: it hangs from the object that holds this one |
+| `+0x06` | i8 | how many colours |
+| `+0x08` | u32 | frames that all its colours but one take |
+| `+0x0C`, `+0x0E` | i16 | half of its width and of its height; only the first counts along bones |
+| `+0x10` | i32 | frames it lasts, −1 for ever |
+| `+0x14`, `+0x16` | i16 | frames to come and to go, when it ends |
+
+All 40 entries are about one bone. Table 6 has 16 colours of 4 bytes. With several,
+the glow goes evenly from each to the next and from the last to the first.
+
+It is light without a texture, added to the picture: a fan of 16 triangles, with the
+colour in the middle and black at the rim.
+
+- **About one bone** it is an oval that faces the camera and turns half a turn a
+  second. It fades in the fog.
+- **Along bones** there is one for each pair, and it goes on past both bones by half
+  the way between them. Its middle line is that of the bones on the screen, and it is never
+  wider than long. The fog does not change it.
+
+An effect of `n` frames is in the picture `n` times: the original removes it at the
+start of the next frame.
+
 ## In the engine
 
 `engine::flames` reads the effects and moves the particles, `scene::Sprite` is
@@ -115,6 +164,9 @@ window has them, so the simulation and its digests do not change. The units seen
 through doorways have theirs. A unit that comes into sight starts with a second of
 fire already done.
 
+`engine::glows` reads the glows and turns them and the streaks into triangles for the
+camera (`scene.beams`). A glow follows its bone in every tick.
+
 The events of the clips come with the poses (`ActorPose::events`), and the orders
 of the scripts as `CastOrder::Effect`. `Burning::started` keeps what they started,
 also while its unit is out of sight.
@@ -122,12 +174,15 @@ also while its unit is out of sight.
 ## Check
 
 Rendered without a window: the fires of `stone10` and `tomb1`, the campfire of
-`out1` with its smoke and the souls of `oracle10`.
+`out1` with its smoke and the souls of `oracle10`. Also glows and streaks of the
+table on Raziel in `nightb3`.
 
 ## Limits
 
-- Streaks (`+0x03` = 3), effects that a blow starts and the types other than 1, 5
-  and 17 are missing. 17 only works for weapons.
+- Effects that a blow starts and the types other than 1, 2, 3, 5, 7 and 17 are
+  missing. 17 only works for weapons.
+- Not compared with a capture of the original. A glow along bones is drawn as near as
+  its nearer end; that it is the nearer one was not confirmed.
 - The original's fog on particles was not read. Here they fade with it.
 - A sprite without `0x20` and `0x40` is solid in the original. None was looked
   for.

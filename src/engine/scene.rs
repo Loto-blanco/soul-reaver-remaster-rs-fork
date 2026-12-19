@@ -267,6 +267,8 @@ pub struct RenderScene {
     pub fog: Option<Fog>,
     /// The particles, drawn over everything else.
     pub sprites: Vec<Sprite>,
+    /// Light without a texture.
+    pub beams: Vec<crate::engine::glows::Beam>,
 }
 
 impl RenderScene {
@@ -857,6 +859,7 @@ impl SceneAssets {
             background: self.background,
             fog: self.fog,
             sprites: Vec::new(),
+            beams: Vec::new(),
         }
     }
 
