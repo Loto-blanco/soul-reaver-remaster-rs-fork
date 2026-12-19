@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::engine::frame::FrameState;
+use crate::engine::glows::{self, Beam, Glow, Shape};
 use crate::engine::live::LiveId;
 use crate::engine::next_rooms::ScreenPart;
 use crate::engine::realm;
@@ -18,7 +19,7 @@ use crate::object;
 const COMMON: &str = "particle";
 /// The object header: its models, its data and its list of effects.
 const MODELS: usize = 0x0C;
-const DATA: usize = 0x1C;
+pub const DATA: usize = 0x1C;
 const EFFECTS: usize = 0x36;
 /// One entry of the emitter table.
 const RECORD: usize = 0x30;
@@ -26,7 +27,7 @@ const RECORD: usize = 0x30;
 const TORCH: u8 = 1;
 const TABLE: u8 = 5;
 /// 1.0 of a scale or a blend.
-const ONE: i32 = 0x1000;
+pub const ONE: i32 = 0x1000;
 /// The type of a clip's event that starts an effect.
 const CLIP_EFFECT: u8 = 1;
 /// The original has this many particles. The oldest one makes room.
@@ -48,10 +49,12 @@ enum Source {
     Torch,
     /// Anywhere between the bone and this other one.
     Towards(usize),
+    /// The same, and it goes to the bone as a line.
+    Streak(usize),
 }
 
 /// A square of a texture page.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Look {
     page: u16,
     uv: [u8; 4],
@@ -85,11 +88,11 @@ pub struct Emitter {
     shrink: i32,
 }
 
-fn half(data: &[u8], at: usize) -> Option<i32> {
+pub fn half(data: &[u8], at: usize) -> Option<i32> {
     Some(i32::from(i16::from_le_bytes(data.get(at..at + 2)?.try_into().ok()?)))
 }
 
-fn word(data: &[u8], at: usize) -> Option<usize> {
+pub fn word(data: &[u8], at: usize) -> Option<usize> {
     Some(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?) as usize)
 }
 
@@ -127,11 +130,15 @@ fn entry(data: &[u8], common: &[u8], [_, index, bone, lasts]: [u8; 4], asked: bo
         0 => Source::Free,
         1 => Source::Bone,
         2 => Source::Towards(usize::from(record[0x07])),
+        3 => Source::Streak(usize::from(record[0x07])),
         _ => return None,
     };
+    let streak = matches!(source, Source::Streak(_));
+    let sprite = look(if record[0x13] == 0 { common } else { data }, usize::from(record[0x17]), usize::from(record[0x1B]));
     let lasts = if lasts == 0 { half(0x1C) } else { i32::from(lasts) };
     Some(Emitter {
-        look: look(if record[0x13] == 0 { common } else { data }, usize::from(record[0x17]), usize::from(record[0x1B]))?,
+        // A streak is a line, so its sprite does not show.
+        look: if streak { sprite.unwrap_or_default() } else { sprite? },
         source,
         bone: usize::from(if bone == 0 { record[0x06] } else { bone }),
         size: half(0x00),
@@ -147,7 +154,7 @@ fn entry(data: &[u8], common: &[u8], [_, index, bone, lasts]: [u8; 4], asked: bo
         count: signed(0x24),
         wave: record[0x25],
         scale: half(0x2E),
-        shrink: half(0x26),
+        shrink: if streak { 0 } else { half(0x26) },
     })
 }
 
@@ -190,10 +197,28 @@ fn torch(data: &[u8], common: &[u8], bone: u8) -> Option<[Emitter; 3]> {
     Some([flame(0, 0x10, -5, [0x30, 0x20, 0x38])?, core, sparks])
 }
 
-/// What an object throws from the start, out of its list of effects.
-pub fn emitters(data: &[u8], common: &[u8]) -> Vec<Emitter> {
+/// What one effect does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Work {
+    Throws(Emitter),
+    Glows(Glow),
+}
+
+impl Work {
+    /// Whether it still works after this many frames.
+    fn works(&self, age: i32) -> bool {
+        match self {
+            Work::Throws(emitter) => emitter.lasts.is_none_or(|lasts| age < lasts),
+            // The picture still has it at the end of its last frame.
+            Work::Glows(glow) => glow.lasts.is_none_or(|lasts| age <= lasts),
+        }
+    }
+}
+
+/// What an object does from the start, out of its list of effects.
+fn works(data: &[u8], common: &[u8]) -> Vec<Work> {
     let count = half(data, EFFECTS).unwrap_or_default().max(0) as usize;
-    (0..count).filter_map(|index| listed(data, index)).flat_map(|effect| emitters_of(data, common, effect, false)).collect()
+    (0..count).filter_map(|index| listed(data, index)).flat_map(|effect| works_of(data, common, effect, false)).collect()
 }
 
 /// Effect `index` of an object's list.
@@ -202,12 +227,12 @@ fn listed(data: &[u8], index: usize) -> Option<[u8; 4]> {
     data.get(at..at + 4)?.try_into().ok()
 }
 
-/// The emitters of one effect: its type and three arguments.
-fn emitters_of(data: &[u8], common: &[u8], effect: [u8; 4], asked: bool) -> Vec<Emitter> {
+/// What one effect does: its type and three arguments.
+fn works_of(data: &[u8], common: &[u8], effect: [u8; 4], asked: bool) -> Vec<Work> {
     match effect {
-        [TORCH, bone, ..] => torch(data, common, bone).map(Vec::from).unwrap_or_default(),
-        [TABLE, ..] => entry(data, common, effect, asked).into_iter().collect(),
-        _ => Vec::new(),
+        [TORCH, bone, ..] => torch(data, common, bone).into_iter().flatten().map(Work::Throws).collect(),
+        [TABLE, ..] => entry(data, common, effect, asked).into_iter().map(Work::Throws).collect(),
+        _ => glows::glow(common, effect, asked).into_iter().map(Work::Glows).collect(),
     }
 }
 
@@ -220,6 +245,8 @@ struct Particle {
     /// The bone whose moves it repeats, and whether it burns on a torch.
     rides: Option<(LiveId, usize, bool)>,
     look: Look,
+    /// From one end of a streak to the other.
+    streak: Option<[i32; 3]>,
     size: i32,
     scale: i32,
     shrink: i32,
@@ -252,6 +279,13 @@ impl Particle {
         self.life > 0 && self.scale > 0
     }
 
+    /// Where the picture of `tick` has it. The even tick of a frame is halfway to
+    /// where the step went.
+    fn shown(&self, tick: u64) -> [f32; 3] {
+        let way = if tick % 2 == 0 { 0.5 } else { 1.0 };
+        [0, 1, 2].map(|axis| self.was[axis] as f32 + (self.at[axis] - self.was[axis]) as f32 * way)
+    }
+
     fn colour(&self) -> [u8; 3] {
         [0, 1, 2].map(|part| {
             let colour = blend(self.colours[0][part], self.colours[1][part], self.fade);
@@ -272,13 +306,15 @@ struct Burning {
     sources: HashMap<LiveId, (Vec<[i32; 3]>, i32)>,
     particles: Vec<Particle>,
     /// What a clip or a script started, and how long ago.
-    started: Vec<(LiveId, Emitter, i32)>,
+    started: Vec<(LiveId, Work, i32)>,
+    /// The glows as they are now.
+    glows: Vec<Shape>,
 }
 
 /// An object that burns now, with its bones in the world.
 struct Burner {
     id: LiveId,
-    emitters: Arc<[Emitter]>,
+    works: Arc<[Work]>,
     bones: Vec<[i32; 3]>,
 }
 
@@ -286,7 +322,7 @@ struct Burner {
 #[derive(Default)]
 pub struct Flames {
     common: Option<Option<Arc<[u8]>>>,
-    known: BTreeMap<String, (Arc<[Emitter]>, Option<Arc<[u8]>>)>,
+    known: BTreeMap<String, (Arc<[Work]>, Option<Arc<[u8]>>)>,
     units: BTreeMap<String, Burning>,
     chance: u32,
 }
@@ -302,9 +338,43 @@ impl Flames {
             }
         }
         let frame = tick / 2;
-        if self.units.get(name).is_some_and(|burning| burning.frame == frame) {
-            return;
+        if self.units.get(name).is_none_or(|burning| burning.frame != frame) {
+            self.burn(assets, name, unit, poses, frame);
         }
+        self.glow(assets, name, unit, poses, tick);
+    }
+
+    /// Put the glows of a unit where its bones are in this tick.
+    fn glow(&mut self, assets: &mut SceneAssets, name: &str, unit: &FrameState, poses: &[ActorPose], tick: u64) {
+        let mut glows = Vec::new();
+        for (id, object) in unit.live().iter().filter(|(_, object)| object.visible) {
+            let works = if unit.is_spent(id) { [].into() } else { self.known(assets, &object.name).0 };
+            let Some(burning) = self.units.get(name) else { return };
+            let age = burning.sources.get(&id).map_or(0, |(_, age)| *age);
+            let started = burning.started.iter().filter(|(asked, ..)| *asked == id).map(|(_, work, age)| (work, *age));
+            let shining: Vec<_> = (works.iter().map(|work| (work, age)).chain(started))
+                .filter_map(|(work, age)| match work {
+                    Work::Glows(glow) if work.works(age) => Some((glow, age)),
+                    _ => None,
+                })
+                .collect();
+            if shining.is_empty() {
+                continue;
+            }
+            let pose = poses.iter().find(|pose| pose.actor == id);
+            let Some(bones) = assets.bones_in_world(object, pose) else { continue };
+            for (glow, age) in shining {
+                // The even tick of a frame is halfway through it.
+                let time = age.saturating_mul(glows::FRAME) - if tick % 2 == 0 { glows::FRAME / 2 } else { 0 };
+                glows.extend(glow.shapes(&bones, time.max(0)));
+            }
+        }
+        if let Some(burning) = self.units.get_mut(name) {
+            burning.glows = glows;
+        }
+    }
+
+    fn burn(&mut self, assets: &mut SceneAssets, name: &str, unit: &FrameState, poses: &[ActorPose], frame: u64) {
         let burning = self.units.entry(name.to_string()).or_default();
         burning.started.retain(|(id, ..)| unit.live().get(*id).is_ok());
         let asked: HashSet<LiveId> = burning.started.iter().map(|(id, ..)| *id).collect();
@@ -313,13 +383,13 @@ impl Flames {
             if !object.visible {
                 continue;
             }
-            let emitters = if unit.is_spent(id) { [].into() } else { self.known(assets, &object.name).0 };
-            if emitters.is_empty() && !asked.contains(&id) {
+            let works = if unit.is_spent(id) { [].into() } else { self.known(assets, &object.name).0 };
+            if works.is_empty() && !asked.contains(&id) {
                 continue;
             }
             let pose = poses.iter().find(|pose| pose.actor == id);
             if let Some(bones) = assets.bones_in_world(object, pose) {
-                burners.push(Burner { id, emitters, bones });
+                burners.push(Burner { id, works, bones });
             }
         }
         self.advance(name, frame, unit.realm().vertex_weight(), &burners);
@@ -336,20 +406,20 @@ impl Flames {
         let (_, Some(data)) = self.known(assets, model) else { return };
         let Some(Some(common)) = &self.common else { return };
         let Some(effect) = effect(&data) else { return };
-        let emitters = emitters_of(&data, common, effect, true);
+        let works = works_of(&data, common, effect, true);
         let started = &mut self.units.entry(name.to_string()).or_default().started;
-        started.extend(emitters.into_iter().map(|emitter| (id, emitter, 0)));
+        started.extend(works.into_iter().map(|work| (id, work, 0)));
     }
 
-    /// What an object throws from the start, and its data.
-    fn known(&mut self, assets: &SceneAssets, name: &str) -> (Arc<[Emitter]>, Option<Arc<[u8]>>) {
+    /// What an object does from the start, and its data.
+    fn known(&mut self, assets: &SceneAssets, name: &str) -> (Arc<[Work]>, Option<Arc<[u8]>>) {
         if let Some(known) = self.known.get(name) {
             return known.clone();
         }
         let view = |name: &str| Some(Arc::from(object::object_view(&assets.object_bytes(name)?)?.0));
         let common = self.common.get_or_insert_with(|| view(COMMON)).clone();
         let data: Option<Arc<[u8]>> = common.is_some().then(|| view(name)).flatten();
-        let found = data.as_ref().zip(common).map_or_else(Vec::new, |(data, common)| emitters(data, &common));
+        let found = data.as_ref().zip(common).map_or_else(Vec::new, |(data, common)| works(data, &common));
         let found = (Arc::from(found), data);
         self.known.insert(name.to_string(), found.clone());
         found
@@ -385,34 +455,35 @@ impl Flames {
             });
             for burner in burners {
                 let age = burning.sources.entry(burner.id).or_default();
-                for emitter in burner.emitters.iter().filter(|emitter| emitter.lasts.is_none_or(|lasts| age.1 < lasts)) {
-                    self.emit(emitter, burner, frame - (steps - 1 - step).min(frame), spectral, &mut burning.particles);
+                for work in burner.works.iter().filter(|work| work.works(age.1)) {
+                    self.emit(work, burner, frame - (steps - 1 - step).min(frame), spectral, &mut burning.particles);
                 }
                 age.1 = age.1.saturating_add(1);
                 age.0.clone_from(&burner.bones);
             }
-            for (id, emitter, age) in &mut burning.started {
+            for (id, work, age) in &mut burning.started {
                 // Hidden, it throws nothing, but its time goes on.
                 if let Some(burner) = burners.iter().find(|burner| burner.id == *id) {
-                    self.emit(emitter, burner, frame - (steps - 1 - step).min(frame), spectral, &mut burning.particles);
+                    self.emit(work, burner, frame - (steps - 1 - step).min(frame), spectral, &mut burning.particles);
                 }
                 *age = age.saturating_add(1);
             }
-            burning.started.retain(|(_, emitter, age)| emitter.lasts.is_none_or(|lasts| *age < lasts));
+            burning.started.retain(|(_, work, age)| work.works(*age));
         }
         let spare = burning.particles.len().saturating_sub(POOL);
         burning.particles.drain(..spare);
         self.units.insert(name.to_string(), burning);
     }
 
-    fn emit(&mut self, emitter: &Emitter, burner: &Burner, frame: u64, spectral: i32, particles: &mut Vec<Particle>) {
+    fn emit(&mut self, work: &Work, burner: &Burner, frame: u64, spectral: i32, particles: &mut Vec<Particle>) {
+        let Work::Throws(emitter) = work else { return };
         let count = match emitter.count {
             count if count < 0 => i32::from(self.roll() as i32 % count == 0),
             count => count,
         };
         let Some(&bone) = burner.bones.get(emitter.bone) else { return };
         let reach = match emitter.source {
-            Source::Towards(end) => match burner.bones.get(end) {
+            Source::Towards(end) | Source::Streak(end) => match burner.bones.get(end) {
                 Some(end) => [0, 1, 2].map(|axis| end[axis] - bone[axis] + emitter.spread),
                 None => return,
             },
@@ -423,8 +494,9 @@ impl Flames {
                 bone[axis] + emitter.offset[axis] - emitter.spread / 2 + ((self.roll() & 0x7F) as i32 * (reach[axis] * 32) >> 12)
             });
             at[2] += wave(emitter.wave, frame);
-            let speed = emitter.speed.map(|speed| {
-                if emitter.exact { speed } else { speed * ((self.roll() & 0x1FF) as i32 - 0xFF) / ONE }
+            let streak = matches!(emitter.source, Source::Streak(_)).then(|| [0, 1, 2].map(|axis| -((at[axis] - bone[axis]) / emitter.life)));
+            let speed = streak.unwrap_or_else(|| {
+                emitter.speed.map(|speed| if emitter.exact { speed } else { speed * ((self.roll() & 0x1FF) as i32 - 0xFF) / ONE })
             });
             let [mut from, to] = emitter.colours;
             if emitter.swaps {
@@ -441,6 +513,7 @@ impl Flames {
                     _ => None,
                 },
                 look: emitter.look,
+                streak,
                 size: emitter.size,
                 scale: if emitter.shrink == 0 { ONE } else { emitter.scale },
                 shrink: emitter.shrink,
@@ -458,15 +531,26 @@ impl Flames {
         self.chance >> 16 & 0x7FFF
     }
 
+    /// The light without a texture of a unit in the picture of `tick`.
+    pub fn beams(&self, name: &str, tick: u64, shift: [i32; 3], part: Option<ScreenPart>) -> impl Iterator<Item = Beam> + '_ {
+        let burning = || self.units.get(name).into_iter();
+        let streaks = burning().flat_map(|burning| &burning.particles).filter_map(move |particle| {
+            let from = particle.shown(tick);
+            let to = particle.streak.map(|way| [0, 1, 2].map(|axis| from[axis] + way[axis] as f32))?;
+            Some(Shape::Line { ends: [from, to], colours: particle.colours })
+        });
+        let glows = burning().flat_map(|burning| &burning.glows).copied();
+        streaks.chain(glows).map(move |shape| Beam { shape: shape.moved(shift), part })
+    }
+
     /// The particles of a unit as the picture of `tick` shows them.
     pub fn sprites(&self, name: &str, tick: u64, shift: [i32; 3], part: Option<ScreenPart>) -> impl Iterator<Item = Sprite> + '_ {
-        // The odd tick of a frame is halfway to where the step went.
-        let way = if tick % 2 == 0 { 0.5 } else { 1.0 };
-        self.units.get(name).into_iter().flat_map(|burning| &burning.particles).map(move |particle| Sprite {
-            at: [0, 1, 2].map(|axis| {
-                let (was, at) = (particle.was[axis] as f32, particle.at[axis] as f32);
-                was + (at - was) * way + shift[axis] as f32
-            }),
+        let squares = self.units.get(name).into_iter().flat_map(|burning| &burning.particles).filter(|particle| particle.streak.is_none());
+        squares.map(move |particle| Sprite {
+            at: {
+                let at = particle.shown(tick);
+                [0, 1, 2].map(|axis| at[axis] + shift[axis] as f32)
+            },
             half: ((particle.size + 1) * particle.scale >> 12) as f32,
             page: particle.look.page,
             uv: particle.look.uv,
@@ -548,9 +632,21 @@ mod tests {
         data
     }
 
+    fn throws(works: Vec<Work>) -> Vec<Emitter> {
+        let emitter = |work| match work {
+            Work::Throws(emitter) => Some(emitter),
+            Work::Glows(_) => None,
+        };
+        works.into_iter().filter_map(emitter).collect()
+    }
+
+    fn emitters(data: &[u8], common: &[u8]) -> Vec<Emitter> {
+        throws(works(data, common))
+    }
+
     fn burner(emitters: Vec<Emitter>, at: [i32; 3]) -> (LiveId, Burner) {
         let id = LiveId { index: 0, generation: 1 };
-        (id, Burner { id, emitters: emitters.into(), bones: vec![[0; 3], at] })
+        (id, Burner { id, works: emitters.into_iter().map(Work::Throws).collect(), bones: vec![[0; 3], at] })
     }
 
     #[test]
@@ -592,6 +688,32 @@ mod tests {
     }
 
     #[test]
+    fn a_streak_is_a_line_that_goes_to_its_bone() {
+        let mut lines = FIRE;
+        (lines[0x03], lines[0x07], lines[0x1B], lines[0x24]) = (3, 1, 9, 2);
+        (lines[0x04], lines[0x05], lines[0x12]) = (0, 8, 0);
+        let mut common = common();
+        let table = word(&common, word(&common, DATA).unwrap()).unwrap();
+        put(&mut common, table + RECORD, &lines);
+        let streaks = emitters(&model(&[[TABLE, 1, 0, 0]], 1), &common);
+        assert_eq!((streaks[0].source, streaks[0].shrink), (Source::Streak(1), 0), "its sprite does not matter");
+        let mut flames = Flames::default();
+        let (_, burner) = burner(streaks, [1000, 0, 500]);
+        flames.advance("a", 100, 0, &[burner]);
+        assert_eq!(flames.sprites("a", 200, [0; 3], None).count(), 0);
+        for particle in &flames.units["a"].particles {
+            let way = particle.streak.unwrap();
+            assert_eq!(way, particle.speed);
+            let left = [0, 1, 2].map(|axis| [1000, 0, 500][axis] - particle.at[axis] - way[axis] * particle.life);
+            assert!(left.iter().all(|left| left.abs() < 16), "{left:?}");
+        }
+        let beams: Vec<_> = flames.beams("a", 201, [5, 0, 0], None).collect();
+        let (first, colours) = (flames.units["a"].particles[0], [[0xF0, 0x40, 0], [0; 3]]);
+        let ends = [first.at, [0, 1, 2].map(|axis| first.at[axis] + first.speed[axis])].map(|[x, y, z]| [x + 5, y, z].map(|side| side as f32));
+        assert_eq!((beams.len(), beams[0].shape), (flames.units["a"].particles.len(), Shape::Line { ends, colours }));
+    }
+
+    #[test]
     fn what_a_clip_starts_ends_by_itself() {
         let mut waits = FIRE;
         waits[0x02] = 0;
@@ -601,14 +723,14 @@ mod tests {
         let data = model(&[[TABLE, 1, 0, 0]], 0x20);
         assert!(emitters(&data, &common).is_empty(), "it waits to be asked");
         assert_eq!((listed(&data, 0), listed(&data, 1)), (Some([TABLE, 1, 0, 0]), None));
-        let mut asked = emitters_of(&data, &common, [TABLE, 1, 1, 3], true);
+        let mut asked = throws(works_of(&data, &common, [TABLE, 1, 1, 3], true));
         assert_eq!(asked[0].lasts, Some(3));
         asked[0].count = 2;
         let mut flames = Flames::default();
         let (id, burner) = burner(Vec::new(), [0; 3]);
         let burners = [burner];
         flames.advance("a", 100, 0, &burners);
-        flames.units.get_mut("a").unwrap().started = vec![(id, asked[0].clone(), 0)];
+        flames.units.get_mut("a").unwrap().started = vec![(id, Work::Throws(asked[0].clone()), 0)];
         let mut thrown = |frame, seen: bool| {
             flames.advance("a", frame, 0, if seen { &burners } else { &[] });
             (flames.units["a"].particles.len(), flames.units["a"].started.len())

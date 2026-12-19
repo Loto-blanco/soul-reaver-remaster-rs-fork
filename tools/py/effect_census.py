@@ -2,11 +2,11 @@
 
 Usage (inside tools/py, because it imports the other scripts):
     python effect_census.py <BIGFILE.DAT>            every object and its effects
-    python effect_census.py <BIGFILE.DAT> <object>   also its emitters, decoded
+    python effect_census.py <BIGFILE.DAT> <object>   also its emitters and glows, decoded
 
 An object header has a count at +0x36 and a pointer at +0x38 to 4-byte effects:
-a type and three arguments. Type 5 is an entry of the table in the `particle`
-object (docs/notes/particles.md). Read-only.
+a type and three arguments. Types 5 and 7 are entries of the tables in the
+`particle` object (docs/notes/particles.md): emitters and glows. Read-only.
 """
 import struct
 import sys
@@ -41,6 +41,15 @@ def describe(record, data, common):
             f'      sprite: {look}')
 
 
+def glow(common, index):
+    tables = struct.unpack_from('<8I', common, struct.unpack_from('<I', common, 0x1C)[0])
+    record = common[tables[2] + 0x18 * index:][:0x18]
+    half = lambda at: struct.unpack_from('<h', record, at)[0]
+    colours = [common[tables[6] + 4 * (record[4] + i):][:3].hex() for i in range(record[6])]
+    return (f'glow at_start={record[0]} bone={record[1]}->{record[2]} bones={record[3]} held={record[5]} half={half(0x0C)},{half(0x0E)} '
+            f'colours={",".join(colours)} cycle={half(0x08)} lasts={half(0x10)} fades={half(0x14)},{half(0x16)}')
+
+
 def main(path, wanted=None):
     objects, common = {}, None
     for _, data in containers(path):
@@ -60,6 +69,8 @@ def main(path, wanted=None):
             if effect[0] == 5:
                 table = struct.unpack_from('<I', common, struct.unpack_from('<I', common, 0x1C)[0])[0]
                 print(f'  {effect[1]:3} {describe(common[table + 0x30 * effect[1]:][:0x30], data, common)}')
+            elif effect[0] == 7:
+                print(f'  {effect[1]:3} {glow(common, effect[1])}')
 
 
 if __name__ == '__main__':

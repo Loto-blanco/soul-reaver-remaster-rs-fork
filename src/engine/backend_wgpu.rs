@@ -39,6 +39,8 @@ pub(crate) struct MergedMesh {
     pub(crate) ranges: Vec<(Option<ScreenPart>, u16, u32, u32)>,
     /// The same for the particles, by page.
     pub(crate) sprites: Vec<(Option<ScreenPart>, u16, u32, u32)>,
+    /// Light without a texture: the part, the first index and how many.
+    pub(crate) beams: Vec<(Option<ScreenPart>, u32, u32)>,
 }
 
 /// Merge every visible scene item into one CPU mesh.
@@ -115,12 +117,47 @@ pub(crate) fn merge_scene(scene: &RenderScene) -> MergedMesh {
     }
 
     let sprites = merge_sprites(scene, &mut vertices, &mut indices);
+    let beams = merge_beams(scene, &mut vertices, &mut indices);
     MergedMesh {
         vertices,
         indices,
         ranges,
         sprites,
+        beams,
     }
+}
+
+/// The unit axes of the camera: right, up and ahead.
+fn camera_axes(scene: &RenderScene) -> [[f32; 3]; 3] {
+    // The rows of the matrix point right and up across the picture, and away.
+    [0, 1, 3].map(|row| {
+        let side = [0, 1, 2].map(|column: usize| scene.camera.mvp[column][row]);
+        let length = side.iter().map(|way| way * way).sum::<f32>().sqrt().max(f32::EPSILON);
+        side.map(|way| way / length)
+    })
+}
+
+/// Add the light without a texture, a range for each part of the screen.
+fn merge_beams(scene: &RenderScene, vertices: &mut Vec<render::TVertex>, indices: &mut Vec<u32>) -> Vec<(Option<ScreenPart>, u32, u32)> {
+    let axes = camera_axes(scene);
+    let mut order: Vec<_> = scene.beams.iter().collect();
+    order.sort_by_key(|beam| beam.part);
+    let mut ranges: Vec<(Option<ScreenPart>, u32, u32)> = Vec::new();
+    for beam in order {
+        let (base, start) = (vertices.len() as u32, indices.len() as u32);
+        vertices.extend(beam.shape.corners(axes).into_iter().map(|corner| {
+            let [r, g, b] = corner.colour;
+            // The shader takes from the first coordinate whether the fog counts.
+            render::TVertex { pos: scene.transform.apply(corner.at), uv: [f32::from(u8::from(corner.fog)), 0.0], color: u32::from_le_bytes([r, g, b, 0]) }
+        }));
+        let count = vertices.len() as u32 - base;
+        indices.extend(base..base + count);
+        match ranges.last_mut() {
+            Some((part, _, all)) if *part == beam.part => *all += count,
+            _ => ranges.push((beam.part, start, count)),
+        }
+    }
+    ranges
 }
 
 /// Add the particles as squares that face the camera.
@@ -129,12 +166,7 @@ fn merge_sprites(
     vertices: &mut Vec<render::TVertex>,
     indices: &mut Vec<u32>,
 ) -> Vec<(Option<ScreenPart>, u16, u32, u32)> {
-    // The rows of the matrix point right and up across the picture.
-    let [right, up] = [0, 1].map(|row| {
-        let side = [0, 1, 2].map(|column: usize| scene.camera.mvp[column][row]);
-        let length = side.iter().map(|way| way * way).sum::<f32>().sqrt().max(f32::EPSILON);
-        side.map(|way| way / length * scene.transform.scale)
-    });
+    let [right, up, _] = camera_axes(scene).map(|axis| axis.map(|way| way * scene.transform.scale));
     let mut order: Vec<_> = scene.sprites.iter().collect();
     order.sort_by_key(|sprite| (sprite.part, sprite.page));
     let mut ranges: Vec<(Option<ScreenPart>, u16, u32, u32)> = Vec::new();
@@ -167,15 +199,16 @@ fn merge_sprites(
 fn sprite_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
-    layouts: [&wgpu::BindGroupLayout; 2],
+    layouts: &[&wgpu::BindGroupLayout],
+    paint: &str,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("engine particles"),
-        source: wgpu::ShaderSource::Wgsl(SPRITE_SHADER.into()),
+        source: wgpu::ShaderSource::Wgsl(format!("{SPRITE_SHADER}{paint}").into()),
     });
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("engine particles"),
-        bind_group_layouts: &layouts.map(Some),
+        bind_group_layouts: &layouts.iter().copied().map(Some).collect::<Vec<_>>(),
         immediate_size: 0,
     });
     let colour = wgpu::BlendComponent {
@@ -229,8 +262,6 @@ struct Out {
     @location(2) depth: f32,
 };
 @group(0) @binding(0) var<uniform> u: Uniforms;
-@group(1) @binding(0) var tex: texture_2d<f32>;
-@group(1) @binding(3) var samp: sampler;
 
 @vertex
 fn vs(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) color: vec4<f32>) -> Out {
@@ -238,13 +269,31 @@ fn vs(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) colo
     return Out(clip, uv, color, clip.w);
 }
 
-@fragment
-fn fs(in: Out) -> @location(0) vec4<f32> {
+fn clear_of_fog(depth: f32) -> f32 {
     var fog = 1.0;
     if (u.fog_params.z > 0.5 && u.fog_params.y > u.fog_params.x) {
-        fog = clamp((u.fog_params.y - in.depth) / (u.fog_params.y - u.fog_params.x), 0.0, 1.0);
+        fog = clamp((u.fog_params.y - depth) / (u.fog_params.y - u.fog_params.x), 0.0, 1.0);
     }
-    return vec4<f32>(textureSample(tex, samp, in.uv).rgb * in.color.rgb * (255.0 / 128.0) * fog, 0.0);
+    return fog;
+}
+"#;
+
+/// What paints a particle, after [`SPRITE_SHADER`].
+const SPRITE_PAINT: &str = r#"
+@group(1) @binding(0) var tex: texture_2d<f32>;
+@group(1) @binding(3) var samp: sampler;
+
+@fragment
+fn fs(in: Out) -> @location(0) vec4<f32> {
+    return vec4<f32>(textureSample(tex, samp, in.uv).rgb * in.color.rgb * (255.0 / 128.0) * clear_of_fog(in.depth), 0.0);
+}
+"#;
+
+/// What paints light without a texture.
+const BEAM_PAINT: &str = r#"
+@fragment
+fn fs(in: Out) -> @location(0) vec4<f32> {
+    return vec4<f32>(in.color.rgb * mix(1.0, clear_of_fog(in.depth), in.uv.x), 0.0);
 }
 "#;
 
@@ -433,6 +482,7 @@ pub struct WgpuBackend {
     /// Takes `black` from the whole picture, for fades.
     black_pipeline: wgpu::RenderPipeline,
     sprite_pipeline: wgpu::RenderPipeline,
+    beam_pipeline: wgpu::RenderPipeline,
     black: f32,
     uniform_buffer: wgpu::Buffer,
     uniform_bind_group: wgpu::BindGroup,
@@ -498,7 +548,8 @@ impl WgpuBackend {
             let (light, cover) = mixing(paint);
             faces(Faces::Mixed { light, cover }, "engine mixed faces")
         });
-        let sprite_pipeline = sprite_pipeline(&device, shown, layouts);
+        let beam_pipeline = sprite_pipeline(&device, shown, &layouts[..1], BEAM_PAINT);
+        let sprite_pipeline = sprite_pipeline(&device, shown, &layouts, SPRITE_PAINT);
         let depth_view =
             render::make_depth_view(&device, config.width, config.height, "engine depth");
         let flat = material_bind_group(
@@ -532,6 +583,7 @@ impl WgpuBackend {
             mixed_pipelines,
             black_pipeline,
             sprite_pipeline,
+            beam_pipeline,
             black: 0.0,
             uniform_buffer,
             uniform_bind_group,
@@ -801,7 +853,7 @@ impl WgpuBackend {
             }
         }
         let mixed = mixed_ranges(scene, &merged);
-        if !mixed.is_empty() || !merged.sprites.is_empty() {
+        if !mixed.is_empty() || !merged.sprites.is_empty() || !merged.beams.is_empty() {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("engine mixed"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -841,6 +893,13 @@ impl WgpuBackend {
                 pass.set_bind_group(1, &self.textures[page], &[]);
                 pass.draw_indexed(*start..*start + *count, 0, 0..1);
             }
+            for (part, start, count) in &merged.beams {
+                let [x, y, width, height] =
+                    scissor(part.unwrap_or(WHOLE_SCREEN), self.config.width, self.config.height);
+                pass.set_scissor_rect(x, y, width, height);
+                pass.set_pipeline(&self.beam_pipeline);
+                pass.draw_indexed(*start..*start + *count, 0, 0..1);
+            }
         }
         if self.black > 0.0 {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -873,6 +932,7 @@ impl WgpuBackend {
 #[cfg(test)]
 mod tests {
     use super::merge_scene;
+    use crate::engine::glows::{Beam, Shape};
     use crate::object::Paint;
     use crate::engine::scene::{
         CameraView, DrawItem, MeshData, MeshHandle, RenderScene, SceneTransform, Sprite,
@@ -928,6 +988,7 @@ mod tests {
             background: [0; 3],
             fog: None,
             sprites: Vec::new(),
+            beams: Vec::new(),
         }
     }
 
@@ -966,6 +1027,19 @@ mod tests {
         assert_eq!(merged.sprites, vec![(None, 9, 6, 12), (None, 11, 18, 6)]);
         assert_eq!((merged.vertices[6].pos, merged.vertices[6].uv), ([3.0, 2.0, 0.0], [0.5 / 256.0; 2]), "top left");
         assert_eq!((merged.vertices[9].pos, merged.vertices[9].uv), ([7.0, -2.0, 0.0], [255.5 / 256.0, 51.5 / 256.0]), "bottom right");
+    }
+
+    #[test]
+    fn light_without_a_texture_gets_a_range_for_each_part_of_the_screen() {
+        let mut scene = scene();
+        let line = Shape::Line { ends: [[0.0; 3], [10.0, 0.0, 0.0]], colours: [[1, 2, 3]; 2] };
+        let oval = Shape::Oval { at: [5.0, 0.0, 0.0], half: [2.0; 2], turn: 0.0, colour: [9; 3] };
+        let part = Some([0, 0, 32768, 65535]);
+        scene.beams = vec![Beam { shape: oval, part }, Beam { shape: line, part: None }, Beam { shape: line, part: None }];
+        let merged = merge_scene(&scene);
+        assert_eq!(merged.beams, vec![(None, 6, 12), (part, 18, 48)]);
+        assert_eq!((merged.vertices[6].pos, merged.vertices[6].uv, merged.vertices[6].color), ([0.0, -1.0, 0.0], [0.0; 2], 0x0003_0201));
+        assert_eq!((merged.vertices[18].pos, merged.vertices[18].uv), ([5.0, 0.0, 0.0], [1.0, 0.0]), "it fades in the fog");
     }
 
     #[test]

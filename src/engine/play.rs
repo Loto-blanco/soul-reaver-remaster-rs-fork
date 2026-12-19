@@ -4819,10 +4819,12 @@ impl ApplicationHandler for PlayApp {
                 let (here, tick) = (&self.frame.world().level.name.to_ascii_lowercase(), self.frame.ticks());
                 self.flames.follow(&mut self.assets, here, &self.frame, &poses, tick);
                 scene.sprites.extend(self.flames.sprites(here, tick, [0; 3], None));
+                scene.beams.extend(self.flames.beams(here, tick, [0; 3], None));
                 for unit in &beside {
                     if let Some(frame) = self.region.unit(unit.name) {
                         self.flames.follow(&mut self.assets, unit.name, frame, unit.poses, tick);
                         scene.sprites.extend(self.flames.sprites(unit.name, tick, unit.shift, Some(unit.part)));
+                        scene.beams.extend(self.flames.beams(unit.name, tick, unit.shift, Some(unit.part)));
                     }
                 }
                 if let Some(backend) = &mut self.backend {
