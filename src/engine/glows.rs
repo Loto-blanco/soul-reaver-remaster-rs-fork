@@ -138,8 +138,12 @@ pub enum Shape {
     /// Two bands about a place, bright between them and black at both rims.
     Ring { at: [f32; 3], turn: [[f32; 3]; 3], radii: [f32; 3], heights: [f32; 3], colour: [u8; 3] },
     /// A piece of a band that faces the camera, bright along its middle. `ways`
-    /// is where the band goes at each end.
-    Ribbon { ends: [[f32; 3]; 2], ways: [[f32; 3]; 2], halves: [f32; 2], colours: [[u8; 3]; 2] },
+    /// is where the band goes at each end. It fades in the fog or has twice the
+    /// light.
+    Ribbon { ends: [[f32; 3]; 2], ways: [[f32; 3]; 2], halves: [f32; 2], colours: [[u8; 3]; 2], fog: bool },
+    /// What a line between two points swept from one place to the next, bright
+    /// along its middle and black at both points.
+    Sheet { sweeps: [[[f32; 3]; 2]; 2], colours: [[u8; 3]; 2] },
     /// A line two units wide, with a colour at each end.
     Line { ends: [[f32; 3]; 2], colours: [[u8; 3]; 2] },
 }
@@ -178,7 +182,8 @@ impl Shape {
             Shape::Oval { at, half, turn, colour } => Shape::Oval { at: moved(at), half, turn, colour },
             Shape::Long { from, to, half, colour } => Shape::Long { from: moved(from), to: moved(to), half, colour },
             Shape::Ring { at, turn, radii, heights, colour } => Shape::Ring { at: moved(at), turn, radii, heights, colour },
-            Shape::Ribbon { ends, ways, halves, colours } => Shape::Ribbon { ends: ends.map(moved), ways, halves, colours },
+            Shape::Ribbon { ends, ways, halves, colours, fog } => Shape::Ribbon { ends: ends.map(moved), ways, halves, colours, fog },
+            Shape::Sheet { sweeps, colours } => Shape::Sheet { sweeps: sweeps.map(|ends| ends.map(moved)), colours },
             Shape::Line { ends, colours } => Shape::Line { ends: ends.map(moved), colours },
         }
     }
@@ -213,14 +218,23 @@ impl Shape {
                 let band = |inner: usize, side: usize| [(inner, side), (inner, side + 1), (inner + 1, side), (inner + 1, side), (inner, side + 1), (inner + 1, side + 1)];
                 (0..RING_SIDES).flat_map(|side| [band(0, side), band(1, side)]).flatten().map(|(circle, side)| corner(circle, side)).collect()
             }
-            Shape::Ribbon { ends, ways, halves, colours } => {
+            Shape::Ribbon { ends, ways, halves, colours, fog } => {
                 let corner = |end: usize, side: f32| {
                     let [x, y] = [dot(ways[end], right), dot(ways[end], up)];
                     let wide = halves[end] * side / x.hypot(y).max(f32::EPSILON);
-                    Corner { at: off(ends[end], [-y * wide, x * wide], 0.0), colour: if side == 0.0 { colours[end] } else { [0; 3] }, fog: false, twice: true }
+                    Corner { at: off(ends[end], [-y * wide, x * wide], 0.0), colour: if side == 0.0 { colours[end] } else { [0; 3] }, fog, twice: !fog }
                 };
                 let band = |side: f32| [(0, side), (1, side), (0, 0.0), (0, 0.0), (1, side), (1, 0.0)];
                 [band(-1.0), band(1.0)].into_iter().flatten().map(|(end, side)| corner(end, side)).collect()
+            }
+            Shape::Sheet { sweeps, colours } => {
+                let corner = |time: usize, side: usize| {
+                    let [from, to] = sweeps[time];
+                    let at = [from, [0, 1, 2].map(|axis| (from[axis] + to[axis]) / 2.0), to][side];
+                    Corner { at, colour: if side == 1 { colours[time] } else { [0; 3] }, fog: true, twice: false }
+                };
+                let band = |side: usize| [(0, side), (1, side), (0, side + 1), (0, side + 1), (1, side), (1, side + 1)];
+                [band(0), band(1)].into_iter().flatten().map(|(time, side)| corner(time, side)).collect()
             }
             Shape::Line { ends, colours } => {
                 let way = [0, 1, 2].map(|axis| ends[1][axis] - ends[0][axis]);
@@ -291,8 +305,10 @@ mod tests {
         let turn = [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
         let ring = Shape::Ring { at: [1.0, 2.0, 3.0], turn, radii: [10.0, 20.0, 30.0], heights: [5.0, 6.0, 7.0], colour: [9; 3] }.corners(AXES);
         assert_eq!((ring.len(), ring[0].at, ring[0].colour, ring[2].at, ring[2].colour), (32 * 12, [1.0, 12.0, 8.0], [0; 3], [1.0, 22.0, 9.0], [9; 3]));
-        let ribbon = Shape::Ribbon { ends: [[0.0; 3], [10.0, 0.0, 0.0]], ways: [[2.0, 0.0, 0.0]; 2], halves: [1.0, 4.0], colours: [[1; 3], [2; 3]] }.corners(AXES);
+        let ribbon = Shape::Ribbon { ends: [[0.0; 3], [10.0, 0.0, 0.0]], ways: [[2.0, 0.0, 0.0]; 2], halves: [1.0, 4.0], colours: [[1; 3], [2; 3]], fog: false }.corners(AXES);
         assert_eq!((ribbon.len(), ribbon[1].at, ribbon[1].colour, ribbon[5].at, ribbon[5].colour), (12, [10.0, 0.0, -4.0], [0; 3], [10.0, 0.0, 0.0], [2; 3]));
+        let sheet = Shape::Sheet { sweeps: [[[0.0; 3], [10.0, 0.0, 0.0]], [[0.0, 5.0, 0.0], [10.0, 5.0, 0.0]]], colours: [[1; 3], [2; 3]] }.corners(AXES);
+        assert_eq!((sheet.len(), sheet[0].colour, sheet[2].at, sheet[2].colour, sheet[5].at, sheet[5].colour), (12, [0; 3], [5.0, 0.0, 0.0], [1; 3], [5.0, 5.0, 0.0], [2; 3]));
         let line = Shape::Line { ends: [[0.0; 3], [10.0, 0.0, 0.0]], colours: [[1; 3], [2; 3]] }.corners(AXES);
         assert_eq!(line.iter().map(|corner| (corner.at[0], corner.at[2], corner.colour[0])).collect::<Vec<_>>()[..3], [(0.0, -1.0, 1), (10.0, -1.0, 2), (0.0, 1.0, 1)]);
         assert_eq!(Shape::Line { ends: [[0.0; 3]; 2], colours: [[1; 3]; 2] }.moved([1, 2, 3]), Shape::Line { ends: [[1.0, 2.0, 3.0]; 2], colours: [[1; 3]; 2] });

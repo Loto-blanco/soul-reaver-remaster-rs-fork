@@ -72,7 +72,7 @@ def main(folder, wanted=None):
                 print('    ' + describe(shared[table + 0x30 * effect[1]:][:0x30], common.get(wanted.lower(), shared), shared))
             elif effect[0] == 7:
                 print('    ' + glow(common['particle'], effect[1]))
-            elif effect[0] in (14, 15, 16, 18):
+            elif effect[0] in (6, 14, 15, 16, 18):
                 print('    ' + light(common['particle'], *effect[:2]))
 
 

@@ -37,12 +37,12 @@ impl Place {
     }
 }
 
-fn record(common: &[u8], (table, size): (usize, usize), entry: u8) -> Option<&[u8]> {
+pub fn record(common: &[u8], (table, size): (usize, usize), entry: u8) -> Option<&[u8]> {
     let at = word(common, word(common, DATA)? + 4 * table)? + usize::from(entry) * size;
     common.get(at..at + size)
 }
 
-fn colour(record: &[u8], at: usize) -> [u8; 3] {
+pub fn colour(record: &[u8], at: usize) -> [u8; 3] {
     [record[at], record[at + 1], record[at + 2]]
 }
 
@@ -215,7 +215,7 @@ impl Bolt {
             for step in 0..steps.len() {
                 // It starts as a point without light.
                 let (from, first) = if step == 0 { (0.0, [0; 3]) } else { (half, colour) };
-                shapes.push(Shape::Ribbon { ends: [path[step], path[step + 1]], ways: [turned(step), turned(step + 1)], halves: [from, half], colours: [first, colour] });
+                shapes.push(Shape::Ribbon { ends: [path[step], path[step + 1]], ways: [turned(step), turned(step + 1)], halves: [from, half], colours: [first, colour], fog: false });
             }
         }
         shapes
