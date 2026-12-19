@@ -607,6 +607,12 @@ impl MonsterBrain {
         damage
     }
 
+    /// The bone its attack strikes with.
+    pub fn striking_bone(&self) -> Option<usize> {
+        let attack = self.setup.moves.as_ref()?.attacks.get(self.fight.attack?)?;
+        Some(usize::from(attack.bone))
+    }
+
     /// Whether the open attack reaches the player. The original tests the
     /// attack bone's sphere against the player's body; this uses the rule that
     /// allowed the attack.

@@ -267,6 +267,45 @@ black edges. Half of its width is 96 at the first bone and 0.129 of its length m
 the second. Its light grows from nothing to its middle and goes again. It fades in the
 fog.
 
+## 11. Blood (CONFIRMED)
+
+A blow that lands tells its victim, apart from the damage, where it struck and how
+fast that point moves: the place of a bone of the attacker and how far it went since
+the last frame. It also says how many drops, and what kind of wound it is.
+
+| What strikes | Bone | Drops |
+|---|---|---:|
+| Raziel's bare hands | 31 and 41, those of the record's `+0x08` | 32 each |
+| a weapon in his hand | the one of the sphere that touched | 50 |
+| a thrown weapon | 1 | 50 |
+| a monster's attack | its record's `+0x08` | 2 for each `0x100` of damage |
+| a marker that impales | the victim's own, `+0x22` of its data | 16 |
+| fire, water or sun that kills | the same | 1 |
+| a wall it is thrown against | the same | 0 |
+
+Every monster answers with its own colour. Raziel always answers with 64 drops,
+whatever the blow asks for.
+
+| Victim | Colour | Size | Falls | Flash |
+|---|---|---:|---:|---|
+| most monsters | `D0 00 18` | 16 | 2 | yes |
+| `sluagh`, `vwraith` | `00 80 30` | 16 | 2 | yes |
+| `kain`, `skinbos`, `alukabss`, `roninbss`, `walboss` | none | | | yes |
+| Raziel | `10 80 FF` | 8 | 0 | no |
+| the soul | none | | | no |
+
+Drop `i` of `n`, counted from 1, leaves with `i / 128` of the blow's movement per frame,
+plus a chance of -4 to 3 on each axis. So the fastest of 32 takes a quarter of it, and
+they stretch into a line. They use sprite 1 of `particle`, live 16 frames and turn black
+over them. The flash is sprite 0, white, of size 96, for 8 frames.
+
+Two more things happen by themselves, only to the monsters of the first row:
+
+- Thrown against a wall without any health left, it loses 4 drops in every frame from
+  the bone `+0x18` of its data, for as long as it does not heal.
+- A vampire of variant 2 has a blue spark (`28 28 FF`, sprite 2, size 24, 16 frames) come
+  out of one of its bones, any of them, in every frame while it is not dead.
+
 ## In the engine
 
 `engine::flames` reads the effects and moves the particles, `scene::Sprite` is
@@ -282,6 +321,10 @@ camera (`scene.beams`). A glow follows its bone in every tick.
 `engine::trails` reads the trails and the cones. `FrameState::player_trail` is the trail
 of the attack in progress, and each new attack starts its own.
 
+`engine::blood` has the colours and the amounts. The simulation lists each wound with the
+body and the bone that struck (`FrameState::take_wounds`), and `Flames::bleed` finds where
+that bone is and how it moves from the poses that are shown.
+
 `engine::spells` reads the rings, the bolts and the flashes. `SceneAssets::bone_places`
 gives them how the bones are turned, and `scene.flash` is the light over the whole picture.
 
@@ -294,14 +337,20 @@ also while its unit is out of sight.
 Rendered without a window: the fires of `stone10` and `tomb1`, the campfire of
 `out1` with its smoke and the souls of `oracle10`. Also glows and streaks of the
 table on Raziel in `nightb3`, with rings and bolts. The flashes were only tested by
-their numbers.
+their numbers. Blood of every colour was rendered on three of Raziel's attacks, with
+the wound put in by hand. A fight was not watched on screen.
 
 ## Limits
 
-- What a blow does to its victim and types 8, 10 to 12 and 19 to 21 are missing. 17
+- Types 8, 10 to 12 and 19 to 21 are missing. 17
   only works for weapons.
 - Rings and bolts that hang from the object that holds this one are missing: bolts 36
   to 39, 41 and 42. Three of Raziel's are among them.
+- The original marks the skin of the victim where it is struck, and burns it. That is
+  missing. Its flash jumps to the nearest point of that skin when it is more than 50 away.
+  Here it stays at what struck.
+- `kain`, `sluagh` and `vwraith` answer another way in some moments of their fights, which
+  were not followed.
 - The chances of the bolts are not the original's numbers.
 - Not compared with a capture of the original. A glow along bones is drawn as near as
   its nearer end; that it is the nearer one was not confirmed.

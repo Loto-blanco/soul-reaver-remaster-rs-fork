@@ -4764,6 +4764,7 @@ impl ApplicationHandler for PlayApp {
                 let own = std::iter::once((self.frame.world().level.name.to_ascii_lowercase(), &mut self.frame));
                 let others = self.region.units_mut().map(|(name, unit)| (name.clone(), unit));
                 for (name, unit) in own.chain(others) {
+                    self.flames.wound(&name, unit.take_wounds());
                     for (id, number) in unit.take_effect_orders() {
                         self.flames.start_listed(&self.assets, &name, unit, id, number);
                     }

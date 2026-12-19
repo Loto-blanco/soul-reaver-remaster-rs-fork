@@ -5,7 +5,7 @@ Usage:
 
 For each variant: the turn rates, the raw combat block and its attack list. An
 attack is a 32-byte record of the model, printed from +4 as signed bytes
-(docs/notes/monster-combat.md section 1). Walking speeds are not in these
+(docs/notes/monster-combat.md section 1). The bones it bleeds from come first. Walking speeds are not in these
 records: the Rust `--actor-census` derives them from the `.SRA` clips.
 Read-only.
 """
@@ -33,7 +33,8 @@ def main(argv):
         name_at = word(0x24)
         name = region[name_at:name_at + 8].split(b'\0')[0].decode('ascii', 'replace').rstrip('_')
         attacks = word(record + ATTACKS)
-        print(f'entry {entry} {name}')
+        flags = word(record + 0x10)
+        print(f'entry {entry} {name} flags=0x{flags:x} bleeds_from={region[record + 0x18]} wounds_at={region[record + 0x22]}')
         used = set()
         for index in range(region[record + 0x28]):
             variant = word(word(record + 0x30) + 4 * index)

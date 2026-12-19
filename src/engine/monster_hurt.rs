@@ -1,6 +1,8 @@
 //! What a hit does to a monster (`docs/notes/monster-combat.md` section 8):
 //! states 8, 9, 16 and 23 of [`MonsterBrain`].
 
+use crate::engine::blood::{Bleeding, Blood, Wound};
+use crate::engine::live::LiveId;
 use crate::engine::monster::MonsterBrain;
 use crate::engine::perception::{self, Sensed};
 use crate::engine::player_physics::TIME_MULT_PER_TICK;
@@ -100,6 +102,8 @@ pub struct Hurt {
     souled: bool,
     /// It breaks free of his grip when its clock passes this.
     free_at: u64,
+    /// Its blood flows until its clock passes this.
+    gushes_until: u64,
     /// What of the world is killing it, and when it falls over.
     cause: Option<Exposure>,
     falls_at: u64,
@@ -282,12 +286,41 @@ impl MonsterBrain {
         matches!(self.state(), THROWN | IMPACT)
     }
 
-    /// `0x1000007` while thrown: it hits a wall and falls.
-    pub fn hit_wall(&mut self) {
-        if self.state() == THROWN {
-            self.lose(WALL_DAMAGE);
-            self.switch(IMPACT);
+    /// `0x1000007` while thrown: it hits a wall and falls. Without health it
+    /// bleeds for a while. Returns whether it was thrown.
+    pub fn hit_wall(&mut self) -> bool {
+        if self.state() != THROWN {
+            return false;
         }
+        self.lose(WALL_DAMAGE);
+        if self.health() == 0 {
+            self.hurt.gushes_until = self.clock() + self.combat().map_or(0, |combat| ticks(combat.weak_ms));
+        }
+        self.switch(IMPACT);
+        true
+    }
+
+    /// What a blow draws from it.
+    pub fn blood(&self) -> Blood {
+        Blood::of(self.setup.model_flags)
+    }
+
+    /// A wound that no other body made, as monster `id`.
+    pub fn own_wound(&self, id: LiveId, drops: i32) -> Option<Wound> {
+        let bone = self.setup.moves.as_ref()?.bleeds[1];
+        Some(Wound { by: id, bone, still: true, drops, blood: self.blood() })
+    }
+
+    /// What it loses in this frame.
+    pub fn bleeding(&self) -> Vec<Bleeding> {
+        // The kinds with a blood of their own do not bleed by themselves.
+        if self.blood() != Blood::Red {
+            return Vec::new();
+        }
+        let gush = self.setup.moves.as_ref().filter(|_| self.clock() < self.hurt.gushes_until);
+        let gush = gush.map(|moves| Bleeding::Gush(moves.bleeds[0], self.blood()));
+        let sparks = self.setup.variant_index == 2 && self.setup.model_flags & VAMPIRE != 0 && !self.lifeless();
+        gush.into_iter().chain(sparks.then_some(Bleeding::Sparks)).collect()
     }
 
     /// It lands with this vertical speed (per frame); a hard landing hurts.
@@ -642,13 +675,20 @@ pub(crate) mod tests {
         run(&mut brain, &mut position, 2);
         brain.throw();
         run(&mut brain, &mut position, 2);
-        assert!(brain.flying());
-        brain.hit_wall();
+        assert!(brain.flying() && brain.bleeding().is_empty());
+        std::sync::Arc::make_mut(brain.setup.moves.as_mut().expect("moves")).bleeds = [13, 13];
+        assert!(brain.hit_wall() && !brain.hit_wall(), "once");
+        assert_eq!(brain.bleeding(), [Bleeding::Gush(13, Blood::Red)], "it has no health left");
         run(&mut brain, &mut position, 1);
         assert_eq!((brain.state(), brain.health()), (IMPACT, 0), "the wall takes 0x3000");
         brain.land(-120);
         let states = run(&mut brain, &mut position, 20);
         assert!(states.starts_with(&[LANDING, STUNNED]), "stunned again: {states:?}");
+        brain.setup.variant_index = 2;
+        brain.setup.model_flags = VAMPIRE;
+        assert!(brain.bleeding().contains(&Bleeding::Sparks));
+        brain.setup.model_flags = 0x802;
+        assert!(brain.bleeding().is_empty(), "only the common kinds do");
     }
 
     /// [`unhealing`] that the water kills (its byte 3) and the sun hurts.

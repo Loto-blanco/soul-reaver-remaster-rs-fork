@@ -34,6 +34,7 @@ pub mod cast;
 pub mod event_runtime;
 /// Doors and switches, and Raziel while he uses one.
 pub mod blocks;
+pub mod blood;
 pub mod climb;
 pub mod grip;
 pub mod soul;

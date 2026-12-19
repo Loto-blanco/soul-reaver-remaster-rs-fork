@@ -63,6 +63,7 @@ pub const THROWN: u16 = 4;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Edge {
     pub hands: u16,
+    pub bone: usize,
     pub centre: [i32; 3],
     pub radius: i32,
 }
@@ -155,7 +156,7 @@ impl Weapon {
             }
             let rest = object::bone_rest_position(model, sphere.bone).unwrap_or_default();
             let centre = [0, 1, 2].map(|axis| rest[axis] + sphere.centre[axis]);
-            self.edges.push(Edge { hands, centre, radius: sphere.radius });
+            self.edges.push(Edge { hands, bone: sphere.bone, centre, radius: sphere.radius });
         }
         self
     }

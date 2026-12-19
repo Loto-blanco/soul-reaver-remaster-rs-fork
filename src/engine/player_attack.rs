@@ -110,6 +110,18 @@ impl Swing {
             .collect()
     }
 
+    /// The bone of sphere `index` of [`Self::edges`].
+    pub fn edge_bone(&self, moves: &PlayerMoves, weapon: &Weapon, index: usize) -> Option<usize> {
+        let open = self.record(moves)?.1.open_hands(self.play.time());
+        weapon.edges.iter().filter(|edge| edge.hands & open != 0).nth(index).map(|edge| edge.bone)
+    }
+
+    /// The bones of the bare hands that draw blood when the attack lands.
+    pub fn bleeding_hands(&self, moves: &PlayerMoves) -> Vec<usize> {
+        let hands = self.record(moves).map_or(0, |(attack, _)| attack.hands);
+        (0..2).filter(|hand| hands & 1 << hand != 0).map(|hand| crate::player_moves::HAND_BONES[hand]).collect()
+    }
+
     /// Which attack of its combo this is, from 0.
     pub fn step(&self) -> usize {
         self.step
@@ -178,7 +190,7 @@ pub(crate) mod tests {
     /// two that alternate. The second standing clip lunges 100 ahead.
     pub(crate) fn moves() -> PlayerMoves {
         let attack = |clip, accept, follow| PlayerAttack {
-            clip, blend: 0, leave: 3, follow, accept, push_frames: 10, push_distance: 200, damage: 0x1000, trail: TrailRecord { bones: [30, 33], lasts: Some(7), stays: 4, gone: 0x800, colours: [[0x10, 0x80, 0xFF]; 2] },
+            clip, blend: 0, leave: 3, follow, accept, push_frames: 10, push_distance: 200, damage: 0x1000, hands: 1, trail: TrailRecord { bones: [30, 33], lasts: Some(7), stays: 4, gone: 0x800, colours: [[0x10, 0x80, 0xFF]; 2] },
         };
         let clip = |travel: i32| AttackClip {
             motion: MonsterClip {
@@ -295,7 +307,7 @@ pub(crate) mod tests {
     fn a_held_weapon_strikes_with_its_own_spheres_and_damage() {
         use crate::engine::weapons::{Edge, LEFT, RIGHT};
         let moves = moves();
-        let edge = |hands, z| Edge { hands, centre: [0, 0, z], radius: 110 };
+        let edge = |hands, z| Edge { hands, bone: 0, centre: [0, 0, z], radius: 110 };
         let staff = Weapon {
             kind: 0x201, damage: 0x2000, alt_damage: 0x1000, class: 1, push: [200, 4], lit: false, light: None, glow: 0,
             segments: [0, 0, 2], splinters: None,

@@ -200,6 +200,7 @@ use crate::engine::soul::{Devour, Soul};
 use crate::engine::live::{LiveArena, LiveId, LiveObject};
 use crate::engine::monster::{Duty, GROUND_PROBE_DEPTH, MonsterBrain, MonsterSetup};
 use crate::engine::climb::{self, Climb};
+use crate::engine::blood::{Bleeding, Blood, Wound, HAND_DROPS, MARKER_DROPS, PLAYER_DROPS, WEAPON_DROPS, WORLD_DROPS};
 use crate::engine::monster_fight::{MonsterAct, Play};
 use crate::engine::monster_hurt::Blow;
 use crate::engine::perception::{self, Prey, SenseTurns};
@@ -544,6 +545,8 @@ pub struct FrameState {
     sound_orders: Vec<SoundOrder>,
     /// Effects of their lists that the scripts had objects start.
     effect_orders: Vec<(LiveId, u8)>,
+    /// The blood that blows drew. Only a window shows it.
+    wounds: Vec<Wound>,
     music_orders: Vec<(usize, bool)>,
     sound_cues: Vec<Cue>,
     /// What broke and still has pieces in the air.
@@ -738,6 +741,7 @@ impl FrameState {
             scene_cues: Vec::new(),
             sound_orders: Vec::new(),
             effect_orders: Vec::new(),
+            wounds: Vec::new(),
             music_orders: Vec::new(),
             sound_cues: Vec::new(),
             happenings: Vec::new(),
@@ -1059,6 +1063,7 @@ impl FrameState {
         std::mem::swap(&mut self.event_runtime, &mut next.event_runtime);
         std::mem::swap(&mut self.sound_orders, &mut next.sound_orders);
         std::mem::swap(&mut self.effect_orders, &mut next.effect_orders);
+        std::mem::swap(&mut self.wounds, &mut next.wounds);
         std::mem::swap(&mut self.music_orders, &mut next.music_orders);
         std::mem::swap(&mut self.sound_cues, &mut next.sound_cues);
         std::mem::swap(&mut self.happenings, &mut next.happenings);
@@ -1126,7 +1131,14 @@ impl FrameState {
             main.player_health.hit(damage);
         }
         let hands: Vec<_> = main.open_hands().into_iter().map(|(at, radius)| (moved(at), radius)).collect();
-        main.player_hits += u64::from(self.strike(&hands, || main.land().map(|blow| Blow { from: moved(blow.from), ..blow })));
+        if let Some((id, at, hand)) = self.touched(&hands) {
+            // What strikes is in his unit, and so is the blood.
+            let strikers = main.strikers(hand);
+            if let Some(blow) = main.land() {
+                main.player_hits += u64::from(self.struck(id, at, Blow { from: moved(blow.from), ..blow }));
+                main.draw_blood(strikers, self.blood(id));
+            }
+        }
         Ok(())
     }
 
@@ -1200,6 +1212,7 @@ impl FrameState {
         self.missiles.clear();
         self.wrecks.clear();
         self.effect_orders.clear();
+        self.wounds.clear();
         self.fixtures.clear();
         self.sense_turns = SenseTurns::default();
         self.sense_turn = None;
@@ -1521,6 +1534,29 @@ impl FrameState {
     /// What the scripts asked of the sounds since the last call.
     pub fn take_effect_orders(&mut self) -> Vec<(LiveId, u8)> {
         std::mem::take(&mut self.effect_orders)
+    }
+
+    /// The wounds made since the last call.
+    pub fn take_wounds(&mut self) -> Vec<Wound> {
+        std::mem::take(&mut self.wounds)
+    }
+
+    /// What may draw blood with its next blow, so the way it moves matters.
+    pub fn strikers_in_sight(&self) -> Vec<LiveId> {
+        let player = self.player_swing.as_ref().and(self.player_held.or(self.player));
+        let monsters = self.monsters.iter().filter(|(_, brain)| brain.state() == 6).map(|(id, _)| *id);
+        player.into_iter().chain(monsters).chain(self.missiles.keys().copied()).collect()
+    }
+
+    /// The monsters that bleed by themselves.
+    pub fn bleeding(&self) -> Vec<(LiveId, Bleeding)> {
+        let awake = self.monsters.iter().filter(|(id, brain)| self.awake(brain) && !self.cast.away(**id));
+        awake.flat_map(|(id, brain)| brain.bleeding().into_iter().map(|kind| (*id, kind))).collect()
+    }
+
+    fn wound(&mut self, wound: Option<Wound>) {
+        // Without a window nobody takes them.
+        self.wounds.extend(wound.filter(|_| self.wounds.len() < MAX_SOUND_ORDERS));
     }
 
     pub fn take_sound_orders(&mut self) -> Vec<SoundOrder> {
@@ -2049,6 +2085,7 @@ impl FrameState {
         let spectral = self.realm.player_plane() == crate::engine::realm::Plane::Spectral;
         let zone = self.world.level.unit_id;
         let mut births = Vec::new();
+        let mut wounds = Vec::new();
         let mut drops = Vec::new();
         // The water reaches material monsters while the world is not morphing.
         let water = self.world.level.water.filter(|_| !spectral && self.realm.morph_time() == crate::engine::realm::MORPH_DONE);
@@ -2086,10 +2123,14 @@ impl FrameState {
             if let Some(water) = water {
                 let pelvis = brain.setup.moves.as_ref().map_or(0, |moves| moves.pelvis);
                 if brain.setup.model_flags & AQUATIC == 0 && object.position[UP] + pelvis <= water {
-                    brain.exposed(Exposure::Water);
+                    if brain.exposed(Exposure::Water) {
+                        wounds.extend(brain.own_wound(*id, WORLD_DROPS));
+                    }
                 }
             }
             if let Some(damage) = act.damage {
+                let bone = brain.striking_bone();
+                wounds.extend(bone.map(|bone| Wound { by: *id, bone, still: false, drops: PLAYER_DROPS, blood: Blood::Blue }));
                 if self.player.is_some() {
                     // A blow that lands makes him drop what he holds.
                     if self.player_health.hit(damage) {
@@ -2111,6 +2152,9 @@ impl FrameState {
             if brain.gone() {
                 self.despawn_queue.push(*id);
             }
+        }
+        for wound in wounds {
+            self.wound(Some(wound));
         }
         for soul in births {
             self.queue_spawn_soul(soul);
@@ -2178,8 +2222,10 @@ impl FrameState {
         brain.face(facing);
         let tilt = i64::from(marker.rotation[0]) & 0xfff;
         brain.impale(tilt.min(0x1000 - tilt) < 0x2AA);
+        let wound = brain.own_wound(id, MARKER_DROPS);
         self.flights.remove(&id);
         self.impaled.insert(id, slot);
+        self.wound(wound);
         true
     }
 
@@ -2203,8 +2249,11 @@ impl FrameState {
             let mut to = self.world.collision.sweep(from, across, body);
             let wanted = [from[0] + travel[0], from[1] + travel[1]];
             let blocked = (to[0] - wanted[0]).abs() + (to[1] - wanted[1]).abs() > 1;
+            let mut wound = None;
             if blocked {
-                brain.hit_wall();
+                if brain.hit_wall() {
+                    wound = brain.own_wound(id, 0);
+                }
                 flight.stop();
             }
             to[UP] = from[UP] + travel[UP];
@@ -2220,6 +2269,7 @@ impl FrameState {
                 self.flights.remove(&id);
             }
             object.position = to;
+            self.wound(wound);
             // The wall or the ground by a marker: it is impaled instead.
             if blocked || landed {
                 self.impale_on_marker(id);
@@ -2404,7 +2454,8 @@ impl FrameState {
                     brain.skewer(facing + 0x400 + 0x800);
                 }
                 if tick.goes_in && stab.torch {
-                    brain.exposed(Exposure::Fire);
+                    let wound = if brain.exposed(Exposure::Fire) { brain.own_wound(stab.monster, WORLD_DROPS) } else { None };
+                    self.wound(wound);
                     if let Some(torch) = self.player_held.and_then(|held| self.weapons.get_mut(&held)) {
                         torch.lit = false;
                     }
@@ -2636,7 +2687,7 @@ impl FrameState {
                 break;
             }
             at = next;
-            if let Some((monster, _)) = self.touched(&[(there, radius)]) {
+            if let Some((monster, ..)) = self.touched(&[(there, radius)]) {
                 self.missile_hits(id, &weapon, monster, start);
                 met = true;
                 break;
@@ -2677,6 +2728,7 @@ impl FrameState {
             self.missiles.insert(id, crate::engine::weapons::Missile::dropped());
         }
         self.cue([Cue::hit(at)]);
+        self.draw_blood(vec![(id, 1, WEAPON_DROPS)], self.blood(monster));
     }
 
     /// The weapons in monsters placed dead by one: the nearest to each of `placed`.
@@ -2851,14 +2903,11 @@ impl FrameState {
     /// first one touched takes the blow (`docs/notes/player-combat.md`).
     fn strike_monsters(&mut self) {
         let hands = self.open_hands();
-        if let Some((id, at)) = self.touched(&hands)
-            && let (Some(blow), Some(brain)) = (self.land(), self.monsters.get_mut(&id))
-        {
-            let hit = brain.take_blow(at, blow);
-            self.player_hits += u64::from(hit);
-            if hit {
-                self.cue([Cue::hit(at)]);
-            }
+        let Some((id, at, hand)) = self.touched(&hands) else { return };
+        let strikers = self.strikers(hand);
+        if let Some(blow) = self.land() {
+            self.player_hits += u64::from(self.struck(id, at, blow));
+            self.draw_blood(strikers, self.blood(id));
         }
     }
 
@@ -2901,8 +2950,30 @@ impl FrameState {
         self.player_swing.as_mut()?.land(&self.player_moves, from, weapon)
     }
 
-    /// The first monster of the player's plane that one of `hands` touches.
-    fn touched(&self, hands: &[([i32; 3], i32)]) -> Option<(LiveId, [i32; 3])> {
+    /// What draws blood if the attack lands now with its sphere `hand`: the
+    /// body, the bone and how many drops.
+    fn strikers(&self, hand: usize) -> Vec<(LiveId, usize, i32)> {
+        let Some(swing) = &self.player_swing else { return Vec::new() };
+        let Some((held, weapon)) = self.player_held.zip(self.held_weapon()) else {
+            let hands = swing.bleeding_hands(&self.player_moves).into_iter();
+            return hands.filter_map(|bone| Some((self.player?, bone, HAND_DROPS))).collect();
+        };
+        swing.edge_bone(&self.player_moves, weapon, hand).map(|bone| (held, bone, WEAPON_DROPS)).into_iter().collect()
+    }
+
+    fn draw_blood(&mut self, strikers: Vec<(LiveId, usize, i32)>, blood: Blood) {
+        for (by, bone, drops) in strikers {
+            self.wound(Some(Wound { by, bone, still: false, drops, blood }));
+        }
+    }
+
+    fn blood(&self, id: LiveId) -> Blood {
+        self.monsters.get(&id).map_or(Blood::Nothing, MonsterBrain::blood)
+    }
+
+    /// The first monster of the player's plane that one of `hands` touches, and
+    /// which of them does.
+    fn touched(&self, hands: &[([i32; 3], i32)]) -> Option<(LiveId, [i32; 3], usize)> {
         if hands.is_empty() {
             return None;
         }
@@ -2912,21 +2983,20 @@ impl FrameState {
             }
             let at = self.live.get(*id).ok()?.position;
             let moves = brain.setup.moves.as_ref()?;
-            let hit = moves.body.iter().any(|&(centre, radius)| {
+            let hand = moves.body.iter().find_map(|&(centre, radius)| {
                 let centre = perception::body_point(at, centre, brain.facing());
-                hands.iter().any(|&(hand, reach)| {
+                hands.iter().position(|&(hand, reach)| {
                     let gap: i64 = (0..3).map(|axis| i64::from(hand[axis] - centre[axis]).pow(2)).sum();
                     gap <= i64::from(reach + radius).pow(2)
                 })
             });
-            hit.then_some((*id, at))
+            hand.map(|hand| (*id, at, hand))
         })
     }
 
-    /// Let `hands` from another unit hit a monster of this one.
-    fn strike(&mut self, hands: &[([i32; 3], i32)], blow: impl FnOnce() -> Option<Blow>) -> bool {
-        let Some((id, at)) = self.touched(hands) else { return false };
-        let hit = blow().zip(self.monsters.get_mut(&id)).is_some_and(|(blow, brain)| brain.take_blow(at, blow));
+    /// A blow lands on a monster at `at`. Returns whether it counted.
+    fn struck(&mut self, id: LiveId, at: [i32; 3], blow: Blow) -> bool {
+        let hit = self.monsters.get_mut(&id).is_some_and(|brain| brain.take_blow(at, blow));
         if hit {
             self.cue([Cue::hit(at)]);
         }
@@ -4781,6 +4851,7 @@ fn hooks_for_class(class: RenderClass) -> Hooks {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use crate::engine::blood::{Blood, Wound, HAND_DROPS, WEAPON_DROPS};
     use crate::engine::doorway::Doorway;
     use crate::level::TerrainGroup;
     use super::{
@@ -6815,7 +6886,7 @@ pub(crate) mod tests {
         let mut object = frame.live.get(frame.player.expect("player")).expect("live").clone();
         object.name = "stdskin".to_string();
         let staff = frame.live.spawn(object.clone());
-        let edges = vec![Edge { hands: THROWN, centre: [0, 0, 100], radius: 110 }];
+        let edges = vec![Edge { hands: THROWN, bone: 1, centre: [0, 0, 100], radius: 110 }];
         frame.weapons.insert(staff, Weapon { kind: 0x201, damage: 0x2000, alt_damage: 0, class: 1, push: [200, 4], lit: false, light: None, glow: 0, segments: [0; 3], splinters: None, edges });
         frame.player_held = Some(staff);
         (object.name, object.position, object.class) = ("skinner".to_string(), [0, 2000, 0], crate::engine::class::RenderClass::Monster);
@@ -6877,6 +6948,8 @@ pub(crate) mod tests {
             tick(&mut frame, index);
         }
         assert!(frame.missiles.is_empty() && frame.hanging_weapons().is_empty());
+        let wounds: Vec<_> = frame.take_wounds().iter().map(|wound| (wound.by, wound.bone, wound.drops)).collect();
+        assert_eq!(wounds, [(staff, 1, WEAPON_DROPS)]);
         use crate::sfx::Happening;
         assert_eq!(frame.take_happenings(), [(staff, Happening::Thrown), (staff, Happening::Hit), (staff, Happening::Hit)], "the vampire, then the floor");
         assert_eq!(frame.live.get(staff).unwrap().position[2], 0, "it lies on the floor");
@@ -6937,6 +7010,10 @@ pub(crate) mod tests {
         assert_eq!(cues.iter().map(|cue| (cue.sound, cue.pitch, cue.volume)).collect::<Vec<_>>(), [(0x15, 650, 80)]);
         assert!(frame.take_sound_cues().is_empty(), "taken once");
         assert!(fight(380, false, 14).take_sound_cues().is_empty(), "a miss is silent");
+        let wounds = frame.take_wounds();
+        let wound = Wound { by: frame.player.unwrap(), bone: 31, still: false, drops: HAND_DROPS, blood: Blood::Red };
+        assert_eq!(wounds, [wound], "the attack names one hand");
+        assert!(frame.take_wounds().is_empty() && fight(380, false, 14).take_wounds().is_empty());
         // It has been healing 25 per tick since.
         assert!(matches!(hurt(&frame), Some((8, 0x1000..0x1100))), "{:?}", hurt(&frame));
         assert_eq!(fight(300, false, 14).player_hits(), 1, "one blow per attack");

@@ -195,6 +195,9 @@ pub struct MonsterMoves {
     pub pelvis: i32,
     /// Its bone 3 at rest: the point an impaling marker holds.
     pub impaled_at: [i32; 3],
+    /// `+0x18` and `+0x22`: the bone a dead body bleeds from, and the one that
+    /// wounds without a striking body are at.
+    pub bleeds: [usize; 2],
 }
 
 fn u32_at(data: &[u8], at: usize) -> Option<usize> {
@@ -280,7 +283,8 @@ impl MonsterMoves {
         let model = object::parse_object(bytes).ok();
         let bone = |index: usize| model.as_ref().and_then(|model| object::bone_rest_position(model, index)).unwrap_or_default();
         let (pelvis, impaled_at) = (bone(1)[2], bone(3));
-        Some(Self { attacks, variants, clips, body: object::body_spheres(bytes), pelvis, impaled_at })
+        let bleeds = [usize::from(*data.get(record + 0x18)?), usize::from(*data.get(record + 0x22)?)];
+        Some(Self { attacks, variants, clips, body: object::body_spheres(bytes), pelvis, impaled_at, bleeds })
     }
 
     pub fn clip(&self, anim: usize) -> Option<&MonsterClip> {
