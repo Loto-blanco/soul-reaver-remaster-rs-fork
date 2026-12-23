@@ -903,6 +903,9 @@ impl EventRuntime {
         if self.voice_end > self.ticks {
             return Some(self.voice_end - self.ticks);
         }
+        if self.voices.as_ref().is_some_and(Voices::outdated) {
+            self.voices = None;
+        }
         let line = self.voices.get_or_insert_with(|| Voices::beside(&self.bigfile)).line(id);
         if let Some((path, ticks)) = line {
             self.voice_end = self.ticks + ticks;

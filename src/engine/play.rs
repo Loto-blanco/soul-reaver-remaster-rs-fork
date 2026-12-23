@@ -36,6 +36,7 @@ use crate::engine::noises::Listener;
 use crate::engine::soundscape::{self, Soundscape};
 use crate::engine::hint::Advice;
 use crate::engine::subtitles::{Spoken, Subtitles};
+use crate::engine::settings::{Settings, loudness};
 use crate::engine::title::{Order, Press, Title};
 use crate::engine::title_view::TitleView;
 use crate::engine::actor::ActorProfile;
@@ -423,6 +424,8 @@ pub struct PlayOptions {
     pub mute: bool,
     /// `--no-subtitles`: do not write what the voices say.
     pub subtitles: bool,
+    /// `--lang` was given: it goes over the language of the options.
+    pub lang_given: bool,
     /// Begin at the title: a window, and nothing that asks for a level.
     pub title: bool,
 }
@@ -611,6 +614,7 @@ impl PlayOptions {
             lang: cutscene::DEFAULT_LANG.to_string(),
             mute: false,
             subtitles: true,
+            lang_given: false,
             title: false,
         };
         let mut bigfile = None;
@@ -773,6 +777,7 @@ impl PlayOptions {
                 }
                 "--lang" => {
                     options.lang = value(args, index, "--lang")?.to_ascii_uppercase();
+                    options.lang_given = true;
                 }
                 "--no-subtitles" => {
                     options.subtitles = false;
@@ -1330,18 +1335,7 @@ pub fn run(options: &PlayOptions) -> Result<(), RunError> {
     };
     let (mut assets, bank) =
         SceneAssets::load(&options.bigfile, &world.level, textures).map_err(RunError::scene)?;
-    let mut frame = FrameState::new(world);
-    frame.set_npc_motion(options.npc_motion);
-    let (distance, tilt) = boom(options);
-    frame.follow_player(distance, tilt);
-    frame.set_interactions_enabled(options.interactions);
-    if options.interactions {
-        // Build every closed-door collision mesh once from the shared resolver;
-        // the simulation attaches them as the boot pass spawns the records.
-        let base = assets.interaction_collision(frame.world());
-        frame.install_interaction_base(base);
-        frame.set_interaction_schedule(options.interact_at.clone());
-    }
+    let mut frame = new_frame(world, options, &mut assets);
     if let Some(position) = options.player_pos {
         // Test aid: override the authored record before the first tick. The
         // result is still a pure function of the same argv.
@@ -2865,6 +2859,23 @@ pub fn realm_line(frame: &FrameState) -> String {
     )
 }
 
+/// The simulation of a world, before anything is in it.
+fn new_frame(world: World, options: &PlayOptions, assets: &mut SceneAssets) -> FrameState {
+    let mut frame = FrameState::new(world);
+    frame.set_npc_motion(options.npc_motion);
+    let (distance, tilt) = boom(options);
+    frame.follow_player(distance, tilt);
+    frame.set_interactions_enabled(options.interactions);
+    if options.interactions {
+        // Build every closed-door collision mesh once from the shared resolver;
+        // the simulation attaches them as the boot pass spawns the records.
+        let base = assets.interaction_collision(frame.world());
+        frame.install_interaction_base(base);
+        frame.set_interaction_schedule(options.interact_at.clone());
+    }
+    frame
+}
+
 fn run_windowed(
     frame: FrameState,
     assets: SceneAssets,
@@ -2979,6 +2990,11 @@ fn open_window(
         }
         _ => None,
     };
+    let mut settings = Settings::load(&Settings::file());
+    if options.lang_given {
+        settings.speak(&options.lang);
+    }
+    cutscene::choose(settings.texts, settings.voices);
     let mut app = PlayApp {
         frame,
         assets,
@@ -3046,8 +3062,10 @@ fn open_window(
         spoken: None,
         advice: None,
         writer: None,
-        title_menu: options.title.then(|| Title::open(&options.bigfile)),
+        title_menu: options.title.then(|| Title::open(&options.bigfile, settings.clone())),
         title_view: None,
+        settings,
+        options: options.clone(),
         flames: crate::engine::flames::Flames::default(),
     };
     app.reload_vmo_table();
@@ -3058,6 +3076,7 @@ fn open_window(
         }
         app.sounds = Some(sounds);
     }
+    app.apply_settings();
     event_loop
         .run_app(&mut app)
         .map_err(|error| RunError::Window(format!("event loop: {error}")))?;
@@ -3841,6 +3860,9 @@ struct PlayApp {
     /// The title and the main menu, until a game starts, and what draws them.
     title_menu: Option<Title>,
     title_view: Option<TitleView>,
+    settings: Settings,
+    /// What the run was asked for, to begin again from the title.
+    options: PlayOptions,
     flames: crate::engine::flames::Flames,
     /// No sound.
     mute: bool,
@@ -3903,6 +3925,7 @@ impl PlayApp {
                     }
                     voice
                 });
+                voice.set_level(loudness(self.settings.speech), false);
                 if let Some(error) = voice.play_line(&path) {
                     outln!("scene audio: {error}");
                 }
@@ -4597,15 +4620,74 @@ impl PlayApp {
         let press = match key {
             Key::Named(NamedKey::ArrowUp) => Press::Up,
             Key::Named(NamedKey::ArrowDown) => Press::Down,
+            Key::Named(NamedKey::ArrowLeft) => Press::Left,
+            Key::Named(NamedKey::ArrowRight) => Press::Right,
             Key::Named(NamedKey::Enter | NamedKey::Space) => Press::Accept,
             Key::Named(NamedKey::Escape) => Press::Back,
             _ => return,
         };
-        if self.title_menu.as_mut().is_some_and(|title| title.press(press))
-            && let Some(sounds) = &mut self.sounds
-        {
+        let Some(title) = &mut self.title_menu else { return };
+        let heard = title.press(press);
+        if title.take_change() {
+            self.settings = title.settings.clone();
+            if let Err(error) = self.settings.save(&Settings::file()) {
+                outln!("cannot keep the options: {error}");
+            }
+            // Their texts and letters may be of another language now.
+            (self.advice, self.writer) = (None, None);
+            self.apply_settings();
+        }
+        if heard && let Some(sounds) = &mut self.sounds {
             sounds.menu();
         }
+    }
+
+    /// Give the volumes of the options to what plays; a game that waits is
+    /// silent, but for its music.
+    fn apply_settings(&mut self) {
+        let held = self.title_menu.is_some();
+        let Settings { sound, music, speech, .. } = self.settings;
+        if let Some(sounds) = &mut self.sounds {
+            sounds.set_level(loudness(sound), loudness(music), held);
+        }
+        if let Some(voice) = &self.scene_voice {
+            voice.set_level(loudness(speech), held);
+        }
+    }
+
+    /// Hold the game under its menu.
+    fn pause(&mut self, window: &Window) {
+        self.set_mode(window, self.mode);
+        self.keys = CameraKeys::default();
+        self.title_menu = Some(Title::pause(&self.bigfile, self.settings.clone()));
+        self.apply_settings();
+        if let Some(sounds) = &mut self.sounds {
+            sounds.menu();
+        }
+    }
+
+    /// Leave the game for the title, with a new one ready behind it.
+    fn to_title(&mut self) -> Result<(), RunError> {
+        let experience = self.options.experience.clone();
+        let world = World::load_with(&self.bigfile, PlayOptions::DEFAULT_UNIT, experience).map_err(RunError::World)?;
+        self.assets.reload(&self.bigfile, &world.level).map_err(RunError::scene)?;
+        self.frame = new_frame(world, &self.options, &mut self.assets);
+        boot_world(&mut self.frame, &self.bigfile)?;
+        self.region.clear();
+        self.rooms.clear();
+        self.actors = ActorAnimations::default();
+        self.flames = Default::default();
+        self.head = Head::default();
+        (self.spoken, self.cutscene, self.scene_voice) = (None, None, None);
+        self.reload_actors();
+        self.unit_changed();
+        self.reload_vmo_table();
+        if self.sounds.is_some() {
+            self.sounds = Some(Soundscape::open(&self.bigfile).0);
+        }
+        self.title_menu = Some(Title::open(&self.bigfile, self.settings.clone()));
+        self.apply_settings();
+        Ok(())
     }
 
     /// Track held keys, cycle camera mode with `F`, move the player in player
@@ -4627,6 +4709,10 @@ impl PlayApp {
         }
         if event.state == ElementState::Pressed && !event.repeat {
             match &event.logical_key {
+                Key::Named(NamedKey::Escape) if self.mode == CameraMode::Player && self.inspect.is_none() => {
+                    self.pause(window);
+                    return false;
+                }
                 Key::Named(NamedKey::Escape) => return true,
                 Key::Character(text) if text.eq_ignore_ascii_case("f") => {
                     self.set_mode(window, self.mode.next());
@@ -4759,8 +4845,10 @@ impl PlayApp {
                         },
                         CameraMode::Player => {
                             if self.drag.is_some() && !self.script_camera_active() && !self.frame.player_held() {
-                                let turned = |pixels: f32| (f64::from(pixels) * PLAYER_ORBIT_SENSITIVITY).round();
-                                self.frame.turn_camera(turned(-dx) as i64, turned(dy) as i32);
+                                let speed = PLAYER_ORBIT_SENSITIVITY * f64::from(self.settings.sensitivity) / 5.0;
+                                let turned = |pixels: f32, back: bool| (f64::from(if back { -pixels } else { pixels }) * speed).round();
+                                let (across, up) = (turned(-dx, self.settings.invert_across), turned(dy, self.settings.invert_up));
+                                self.frame.turn_camera(across as i64, up as i32);
                             }
                         }
                     }
@@ -4841,7 +4929,7 @@ impl ApplicationHandler for PlayApp {
                 }
                 window.request_redraw();
             }
-            WindowEvent::RedrawRequested if self.title_menu.is_some() => {
+            WindowEvent::RedrawRequested if self.title_menu.as_ref().is_some_and(|title| !title.over_game()) => {
                 if let Err(error) = self.draw_title(&window) {
                     self.init_error = Some(error.to_string());
                     event_loop.exit();
@@ -4927,17 +5015,21 @@ impl ApplicationHandler for PlayApp {
                     backend.set_black(self.frame.fade().black());
                     let tick = self.frame.ticks();
                     let text = match (&self.cutscene, &self.spoken) {
-                        _ if !self.subtitles => "",
+                        _ if !self.subtitles || !self.settings.subtitles => "",
                         (Some(cutscene), _) if tick < cutscene.end_tick => cutscene.timeline.active_text(cutscene::elapsed_ms(tick)),
                         (None, Some(spoken)) => spoken.at(tick),
                         _ => "",
                     };
-                    let advice = self.frame.hint().and_then(|hint| {
+                    let advice = self.frame.hint().filter(|_| self.settings.hints).and_then(|hint| {
                         let texts = self.advice.get_or_insert_with(|| Advice::load(&self.bigfile));
                         Some((texts.text(hint.number)?, hint.risen()))
                     });
                     let size = window.inner_size();
-                    let drawn = if (text.is_empty() && advice.is_none()) || size.width == 0 || size.height == 0 {
+                    let drawn = if let (Some(title), 1.., 1..) = (&self.title_menu, size.width, size.height) {
+                        let view = self.title_view.get_or_insert_with(|| TitleView::new(backend, &self.bigfile));
+                        let mut layer = view.show(backend, title, [size.width, size.height]);
+                        backend.draw_under(&scene, [0.0, 0.0, size.width as f32, size.height as f32], &mut layer)
+                    } else if (text.is_empty() && advice.is_none()) || size.width == 0 || size.height == 0 {
                         backend.draw(&scene)
                     } else {
                         let writer = self.writer.get_or_insert_with(|| Subtitles::new(backend));
@@ -4967,14 +5059,26 @@ impl ApplicationHandler for PlayApp {
         self.last_dt = dt;
         if let Some(title) = &mut self.title_menu {
             let order = title.tick(dt);
-            if order == Some(Order::Quit) {
-                event_loop.exit();
-            }
-            if let Some(window) = self.window.clone() {
-                if order == Some(Order::Start) {
-                    (self.title_menu, self.title_view) = (None, None);
-                    self.set_mode(&window, CameraMode::Player);
+            self.last_dt = 0.0;
+            match order {
+                Some(Order::Quit) => event_loop.exit(),
+                Some(Order::ToTitle) => {
+                    if let Err(error) = self.to_title() {
+                        self.init_error = Some(error.to_string());
+                        event_loop.exit();
+                        return;
+                    }
                 }
+                Some(Order::Start | Order::Resume) => {
+                    (self.title_menu, self.mouse_last) = (None, None);
+                    self.apply_settings();
+                    if let (Some(Order::Start), Some(window)) = (order, self.window.clone()) {
+                        self.set_mode(&window, CameraMode::Player);
+                    }
+                }
+                None => {}
+            }
+            if let Some(window) = &self.window {
                 window.request_redraw();
             }
             return;

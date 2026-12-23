@@ -21,7 +21,18 @@ struct Sounding {
     /// Samples a second, and how loud it is left and right.
     rate: f64,
     gains: [f32; 2],
+    /// It sounds while the game is held.
+    menu: bool,
 }
+
+/// How loud the options have the sounds, and whether the game is held.
+#[derive(Debug, Clone, Copy)]
+struct Level {
+    gain: f32,
+    held: bool,
+}
+
+const FULL: Level = Level { gain: 1.0, held: false };
 
 impl Sounding {
     /// The next value, or `None` at the end.
@@ -49,15 +60,19 @@ impl Sounding {
 #[cfg(test)]
 fn mix(voices: &mut Vec<Sounding>, out: &mut [f32], channels: usize, rate: u32) {
     out.fill(0.0);
-    add(voices, out, channels, rate);
+    add(voices, FULL, out, channels, rate);
     out.iter_mut().for_each(|value| *value = value.clamp(-1.0, 1.0));
 }
 
 /// Add every voice to `out`, interleaved by `channels`.
-fn add(voices: &mut Vec<Sounding>, out: &mut [f32], channels: usize, rate: u32) {
+fn add(voices: &mut Vec<Sounding>, level: Level, out: &mut [f32], channels: usize, rate: u32) {
     voices.retain_mut(|voice| {
+        if level.held && !voice.menu {
+            return true;
+        }
         for frame in out.chunks_exact_mut(channels.max(1)) {
             let Some(value) = voice.next(rate) else { return false };
+            let value = value * level.gain;
             if let [left, right, ..] = frame {
                 *left += value * voice.gains[0];
                 *right += value * voice.gains[1];
@@ -98,6 +113,7 @@ pub struct Speakers {
     /// Dropping it closes the device. Without one nothing sounds.
     output: Option<cpal::Stream>,
     voices: Arc<Mutex<Vec<Sounding>>>,
+    level: Arc<Mutex<Level>>,
     names: u32,
 }
 
@@ -106,12 +122,14 @@ impl Speakers {
     /// there is none.
     pub fn open(bigfile: &Path, tune: Arc<Mutex<Tune>>) -> (Self, Option<String>) {
         let voices: Arc<Mutex<Vec<Sounding>>> = Arc::default();
+        let level = Arc::new(Mutex::new(FULL));
         let (sounds, output) = match Sounds::load(bigfile) {
             Ok(sounds) => {
-                let shared = voices.clone();
+                let (shared, level) = (voices.clone(), level.clone());
                 let fill = move |out: &mut [f32], channels: usize, rate: u32| {
                     out.fill(0.0);
-                    add(&mut shared.lock().unwrap_or_else(PoisonError::into_inner), out, channels, rate);
+                    let level = *level.lock().unwrap_or_else(PoisonError::into_inner);
+                    add(&mut shared.lock().unwrap_or_else(PoisonError::into_inner), level, out, channels, rate);
                     tune.lock().unwrap_or_else(PoisonError::into_inner).add_to(out, channels, rate);
                     out.iter_mut().for_each(|value| *value = value.clamp(-1.0, 1.0));
                 };
@@ -123,7 +141,21 @@ impl Speakers {
             Ok((stream, ..)) => (Some(stream), None),
             Err(reason) => (None, Some(reason)),
         };
-        (Self { sounds, output, voices, names: 0 }, reason)
+        (Self { sounds, output, voices, level, names: 0 }, reason)
+    }
+
+    /// How loud everything is from now on, and whether it waits.
+    pub fn set_level(&self, gain: f32, held: bool) {
+        *self.level.lock().unwrap_or_else(PoisonError::into_inner) = Level { gain, held };
+    }
+
+    /// Start a sound of the menus.
+    pub fn play_menu(&mut self, sound: u16, heard: Heard) {
+        if let Some(name) = self.play(sound, heard)
+            && let Some(voice) = self.voices().iter_mut().find(|voice| voice.name == name)
+        {
+            voice.menu = true;
+        }
     }
 
     /// Whether a device plays what is asked.
@@ -161,7 +193,7 @@ impl Ears for Speakers {
         let name = self.names;
         let mut voices = self.voices();
         make_room(&mut voices, tone.priority).then(|| {
-            voices.push(Sounding { name, tone, wave, at: 0.0, rate: tone.rate(heard.pitch), gains: gains(&tone, heard) });
+            voices.push(Sounding { name, tone, wave, at: 0.0, rate: tone.rate(heard.pitch), gains: gains(&tone, heard), menu: false });
             name
         })
     }
@@ -185,8 +217,17 @@ impl Ears for Speakers {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_held_game_is_silent_but_for_its_menu() {
+        let mut voices = vec![sounding(&[16384; 8], None, [1.0; 2]), sounding(&[16384; 8], None, [1.0; 2])];
+        voices[1].menu = true;
+        let mut out = [0.0; 4];
+        add(&mut voices, Level { gain: 0.5, held: true }, &mut out, 2, 100);
+        assert_eq!((out, voices[0].at, voices[1].at), ([0.25; 4], 0.0, 2.0));
+    }
+
     fn sounding(samples: &[i16], turns: Option<(usize, usize)>, gains: [f32; 2]) -> Sounding {
-        Sounding { name: 1, tone: Tone::default(), wave: Arc::new(Wave { samples: samples.to_vec(), turns }), at: 0.0, rate: 100.0, gains }
+        Sounding { name: 1, tone: Tone::default(), wave: Arc::new(Wave { samples: samples.to_vec(), turns }), at: 0.0, rate: 100.0, gains, menu: false }
     }
 
     #[test]

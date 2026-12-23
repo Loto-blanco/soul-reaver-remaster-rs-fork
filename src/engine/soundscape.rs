@@ -165,7 +165,14 @@ impl Soundscape {
 
     /// The sound of the menus.
     pub fn menu(&mut self) {
-        let _ = self.speakers.play(MENU_SOUND, Heard { volume: MENU_VOLUME, side: 64, pitch: 0 });
+        self.speakers.play_menu(MENU_SOUND, Heard { volume: MENU_VOLUME, side: 64, pitch: 0 });
+    }
+
+    /// How loud the sounds and the music are, and whether the game is held. The
+    /// music goes on.
+    pub fn set_level(&mut self, sound: f32, music: f32, held: bool) {
+        self.speakers.set_level(sound, held);
+        self.score.set_gain(music);
     }
 
     /// Note once what makes sounds in the unit of `frame`.

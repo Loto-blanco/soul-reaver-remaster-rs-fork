@@ -1,9 +1,10 @@
-//! The title and the main menu (`docs/notes/menus.md`): what is on them and
-//! what the keys do. [`crate::engine::title_view`] draws it.
+//! The title, the main menu, the pause and the options (`docs/notes/menus.md`):
+//! what is on them and what the keys do. [`crate::engine::title_view`] draws it.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::engine::cutscene;
+use crate::engine::settings::{LANGUAGES, Setting, Settings};
 
 /// The original's frames in a second.
 pub const FRAMES: f32 = 30.0;
@@ -16,16 +17,43 @@ const SLOTS: usize = 32;
 /// Lines of `STRINGS.TXT`, from 0.
 const DONE: usize = 0x0E;
 const LOAD: usize = 0x16;
+const MUSIC: usize = 0x18;
+const NO: usize = 0x1A;
 const OPTIONS: usize = 0x1F;
+const PAUSED: usize = 0x21;
 const PRESS: usize = 0x22;
+const SURE: usize = 0x25;
 const QUIT: usize = 0x26;
+const RESUME: usize = 0x27;
+const SAVE: usize = 0x29;
+const SOUND: usize = 0x2C;
 const START: usize = 0x2E;
+const SPEECH: usize = 0x39;
+const YES: usize = 0x3C;
+const KEYBOARD: usize = 0x5A;
+const GAME_OPTIONS: usize = 0x11E;
+const SOUND_OPTIONS: usize = 0x11F;
+const LANGUAGE_OPTIONS: usize = 0x120;
+const CONTROL_OPTIONS: usize = 0x121;
+const ON: usize = 0x122;
+const OFF: usize = 0x123;
+const COMPASS: usize = 0x124;
+const HINTS: usize = 0x125;
+const NEAR_HINTS: usize = 0x126;
+const DAY: usize = 0x127;
+const SUBTITLES: usize = 0x12A;
+const LANGUAGE: usize = 0x12B;
+const SENSITIVITY: usize = 0x133;
+const INVERT_UP: usize = 0x134;
+const INVERT_ACROSS: usize = 0x135;
 const TO_LAUNCHER: usize = 0x199;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Press {
     Up,
     Down,
+    Left,
+    Right,
     Accept,
     Back,
 }
@@ -35,6 +63,10 @@ pub enum Press {
 pub enum Order {
     Start,
     Quit,
+    /// Go on with the game that waits.
+    Resume,
+    /// Leave it for the title.
+    ToTitle,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +74,13 @@ pub enum Page {
     Title,
     Main,
     Load,
+    Pause,
+    Sure,
+    Options,
+    Game,
+    Sound,
+    Language,
+    Control,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +91,7 @@ enum Does {
     Empty,
     Open(Page),
     Order(Order),
+    Change(Setting),
     Leave,
 }
 
@@ -88,15 +128,22 @@ const REST: f32 = 6.0;
 const RARE: u32 = 1500;
 
 pub struct Title {
+    folder: PathBuf,
+    pub settings: Settings,
+    changed: bool,
     lines: Vec<String>,
     /// What `Enter` and `Esc` do, from `COMMON.TXT`.
     keys: [String; 2],
+    /// Words of `COMMON.TXT`: the pad's page, its vibration and the languages.
+    pad: [String; 2],
+    languages: Vec<String>,
     /// The pages that are open, with the line chosen in each.
     pages: Vec<(Page, usize)>,
     pulse: u32,
     /// Frames left of a fade: below 0 to black, over 0 from black.
     fade: i32,
     after: Option<After>,
+    order: Option<Order>,
     faces: [Face; FACES],
     seed: u32,
     time: f32,
@@ -104,18 +151,56 @@ pub struct Title {
 
 impl Title {
     /// The menu in the chosen language, from the folder of the level data.
-    pub fn open(bigfile: &Path) -> Self {
-        let folder = bigfile.with_file_name("TEXT").join(cutscene::language());
+    pub fn open(bigfile: &Path, settings: Settings) -> Self {
+        let mut title = Self::new("", "");
+        (title.folder, title.settings) = (bigfile.with_file_name("TEXT"), settings);
+        title.read();
+        title
+    }
+
+    /// The menu over a game that waits.
+    pub fn pause(bigfile: &Path, settings: Settings) -> Self {
+        let mut title = Self::open(bigfile, settings);
+        (title.pages, title.fade) = (vec![(Page::Pause, 1)], 0);
+        title
+    }
+
+    /// The texts in the chosen language.
+    fn read(&mut self) {
+        let folder = self.folder.join(cutscene::language());
         let text = |file: &str| std::fs::read(folder.join(file)).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
-        Self::new(&text("STRINGS.TXT"), &text("COMMON.TXT"))
+        self.write(&text("STRINGS.TXT"), &text("COMMON.TXT"));
+    }
+
+    fn write(&mut self, strings: &str, common: &str) {
+        let named = |name: &str| common.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix('=')).unwrap_or_default().trim().to_string();
+        self.lines = strings.split('\n').map(|line| line.trim_end_matches('\r').replace('|', "\n")).collect();
+        self.keys = ["CONFIRM", "BACK"].map(named);
+        self.pad = ["CTRL_CONF_CONTROLLER", "CTRL_VIBRATION"].map(named);
+        self.languages = LANGUAGES.iter().map(|language| named(&format!("LANG_{language}"))).collect();
+    }
+
+    /// Whether it is over a game that waits.
+    pub fn over_game(&self) -> bool {
+        self.pages.first().is_some_and(|page| page.0 == Page::Pause)
+    }
+
+    /// Whether a setting has changed since the last time.
+    pub fn take_change(&mut self) -> bool {
+        std::mem::take(&mut self.changed)
     }
 
     fn new(strings: &str, common: &str) -> Self {
-        let named = |name: &str| common.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix('=')).unwrap_or_default().trim().to_string();
         let face = Face { frame: -1, turn: 0, clock: 0.0, rest: 0.0 };
-        Self {
-            lines: strings.split('\n').map(|line| line.trim_end_matches('\r').replace('|', "\n")).collect(),
-            keys: ["CONFIRM", "BACK"].map(named),
+        let mut title = Self {
+            folder: PathBuf::new(),
+            settings: Settings::default(),
+            changed: false,
+            lines: Vec::new(),
+            keys: Default::default(),
+            pad: Default::default(),
+            languages: Vec::new(),
+            order: None,
             pages: vec![(Page::Title, 0)],
             pulse: 0,
             fade: FADE,
@@ -123,7 +208,9 @@ impl Title {
             faces: [face; FACES],
             seed: 1,
             time: 0.0,
-        }
+        };
+        title.write(strings, common);
+        title
     }
 
     fn line(&self, line: usize) -> String {
@@ -136,19 +223,75 @@ impl Title {
 
     fn items(&self) -> Vec<(String, Does)> {
         let line = |line: usize, does: Does| (self.line(line), does);
+        let done = || line(DONE, Does::Leave);
+        let with = |name: usize, value: String, does: Does| (format!("{} {value}", self.line(name)), does);
+        let flag = |on: bool| self.line(if on { ON } else { OFF });
+        let answer = |yes: bool| self.line(if yes { YES } else { NO });
+        let language = |number: usize| self.languages.get(number).cloned().unwrap_or_default();
+        let set = &self.settings;
         match self.page() {
             Page::Title => Vec::new(),
             Page::Main => vec![
                 line(START, Does::Order(Order::Start)),
                 line(LOAD, Does::Open(Page::Load)),
-                line(OPTIONS, Does::Nothing),
+                line(OPTIONS, Does::Open(Page::Options)),
                 line(TO_LAUNCHER, Does::Order(Order::Quit)),
                 line(QUIT, Does::Order(Order::Quit)),
             ],
             Page::Load => {
                 let slots = (1..=SLOTS).map(|slot| (format!("{slot}: --:--:--"), Does::Empty));
-                std::iter::once(line(LOAD, Does::Nothing)).chain(slots).chain([line(DONE, Does::Leave)]).collect()
+                std::iter::once(line(LOAD, Does::Nothing)).chain(slots).chain([done()]).collect()
             }
+            Page::Pause => vec![
+                line(PAUSED, Does::Nothing),
+                line(RESUME, Does::Order(Order::Resume)),
+                line(SAVE, Does::Nothing),
+                line(OPTIONS, Does::Open(Page::Options)),
+                line(QUIT, Does::Open(Page::Sure)),
+            ],
+            Page::Sure => vec![line(SURE, Does::Nothing), line(NO, Does::Leave), line(YES, Does::Order(Order::ToTitle))],
+            Page::Options => vec![
+                line(OPTIONS, Does::Nothing),
+                line(GAME_OPTIONS, Does::Open(Page::Game)),
+                line(SOUND_OPTIONS, Does::Open(Page::Sound)),
+                line(LANGUAGE_OPTIONS, Does::Open(Page::Language)),
+                line(CONTROL_OPTIONS, Does::Open(Page::Control)),
+                done(),
+            ],
+            // The engine has no compass, no signs by the things that can be
+            // used and no days.
+            Page::Game => vec![
+                line(GAME_OPTIONS, Does::Nothing),
+                with(COMPASS, flag(false), Does::Nothing),
+                with(HINTS, flag(set.hints), Does::Change(Setting::Hints)),
+                with(NEAR_HINTS, flag(false), Does::Nothing),
+                with(DAY, flag(false), Does::Nothing),
+                done(),
+            ],
+            Page::Sound => vec![
+                line(SOUND_OPTIONS, Does::Nothing),
+                with(SOUND, set.sound.to_string(), Does::Change(Setting::Sound)),
+                with(MUSIC, set.music.to_string(), Does::Change(Setting::Music)),
+                with(SPEECH, set.speech.to_string(), Does::Change(Setting::Speech)),
+                done(),
+            ],
+            Page::Language => vec![
+                line(LANGUAGE_OPTIONS, Does::Nothing),
+                with(LANGUAGE, language(set.texts), Does::Change(Setting::Texts)),
+                with(SPEECH, language(set.voices), Does::Change(Setting::Voices)),
+                with(SUBTITLES, flag(set.subtitles), Does::Change(Setting::Subtitles)),
+                done(),
+            ],
+            Page::Control => vec![
+                line(CONTROL_OPTIONS, Does::Nothing),
+                line(KEYBOARD, Does::Nothing),
+                (self.pad[0].clone(), Does::Nothing),
+                (format!("{}: {}", self.pad[1], flag(false)), Does::Nothing),
+                with(SENSITIVITY, set.sensitivity.to_string(), Does::Change(Setting::Sensitivity)),
+                with(INVERT_ACROSS, answer(set.invert_across), Does::Change(Setting::InvertAcross)),
+                with(INVERT_UP, answer(set.invert_up), Does::Change(Setting::InvertUp)),
+                done(),
+            ]
         }
     }
 
@@ -205,7 +348,7 @@ impl Title {
 
     /// A key. True when it is heard: every one sounds the same.
     pub fn press(&mut self, press: Press) -> bool {
-        if self.after.is_some() {
+        if self.after.is_some() || self.order.is_some() {
             return false;
         }
         if self.page() == Page::Title {
@@ -215,11 +358,25 @@ impl Title {
             return press == Press::Accept;
         }
         let items = self.items();
-        let open = self.pages.len();
+        let (open, over) = (self.pages.len(), self.over_game());
         let Some((_, chosen)) = self.pages.last_mut() else { return false };
         let step = match press {
             Press::Up => items.len() - 1,
             Press::Down => 1,
+            Press::Left | Press::Right => {
+                let Does::Change(setting) = items[*chosen].1 else { return false };
+                let changed = self.settings.change(setting, press == Press::Right);
+                self.changed |= changed;
+                if matches!(setting, Setting::Texts | Setting::Voices) {
+                    cutscene::choose(self.settings.texts, self.settings.voices);
+                    self.read();
+                }
+                return changed;
+            }
+            Press::Back if over && open == 1 => {
+                self.order = Some(Order::Resume);
+                return true;
+            }
             Press::Back => {
                 if open > 1 {
                     self.pages.pop();
@@ -228,8 +385,12 @@ impl Title {
             }
             Press::Accept => {
                 match items[*chosen].1 {
-                    Does::Nothing | Does::Empty => return false,
-                    Does::Open(page) => self.pages.push((page, 1)),
+                    Does::Nothing | Does::Empty | Does::Change(_) => return false,
+                    Does::Open(page) => {
+                        self.pages.push((page, 0));
+                        self.choose_first();
+                    }
+                    Does::Order(order @ (Order::Resume | Order::ToTitle)) => self.order = Some(order),
                     Does::Order(order) => self.leave_for(After::Order(order)),
                     Does::Leave => drop(self.pages.pop()),
                 }
@@ -246,12 +407,23 @@ impl Title {
         *chosen != before
     }
 
+    /// A page begins on its first line that can be chosen.
+    fn choose_first(&mut self) {
+        let first = self.items().iter().position(|item| item.1 != Does::Nothing).unwrap_or(0);
+        if let Some(page) = self.pages.last_mut() {
+            page.1 = first;
+        }
+    }
+
     fn leave_for(&mut self, after: After) {
         (self.after, self.fade) = (Some(after), -FADE);
     }
 
     /// `seconds` later. What the menu asks once its picture is black.
     pub fn tick(&mut self, seconds: f32) -> Option<Order> {
+        if self.order.is_some() {
+            return self.order.take();
+        }
         self.time += seconds;
         while self.time >= 1.0 / FRAMES {
             self.time -= 1.0 / FRAMES;
@@ -351,14 +523,14 @@ mod tests {
     fn the_choice_goes_round_and_leaves_out_what_cannot_be_chosen() {
         let mut title = main_menu();
         let chosen = |title: &Title| title.pages.last().unwrap().1;
-        for expected in [1, 3, 4, 0] {
+        for expected in [1, 2, 3, 4, 0] {
             assert!(title.press(Press::Down));
             assert_eq!(chosen(&title), expected);
         }
         title.press(Press::Up);
         assert_eq!(chosen(&title), 4);
         assert!(!title.press(Press::Back), "the first page stays");
-        assert_eq!(title.shown()[2], ("line 31".to_string(), Look::Grey));
+        assert_eq!(title.shown()[2], ("line 31".to_string(), Look::Plain));
     }
 
     #[test]
@@ -386,6 +558,49 @@ mod tests {
         assert!(shown.contains(&("10: --:--:--".to_string(), Look::Chosen)));
         assert!(title.press(Press::Back));
         assert_eq!(title.page(), Page::Main);
+    }
+
+    fn open(title: &mut Title, page: Page) {
+        title.pages.push((page, 0));
+        title.choose_first();
+    }
+
+    #[test]
+    fn the_sides_change_an_option_and_enter_does_not() {
+        let mut title = main_menu();
+        open(&mut title, Page::Sound);
+        assert_eq!(title.shown()[1], ("line 44 10".to_string(), Look::Chosen));
+        assert!(!title.press(Press::Accept) && !title.press(Press::Right) && !title.take_change());
+        assert!(title.press(Press::Left) && title.take_change() && !title.take_change());
+        assert_eq!((title.shown()[1].0.as_str(), title.settings.sound), ("line 44 9", 9));
+        title.press(Press::Back);
+        open(&mut title, Page::Game);
+        assert_eq!(title.shown()[1].1, Look::Grey, "there is no compass");
+        assert_eq!(title.shown()[2], ("line 293 line 290".to_string(), Look::Chosen));
+        title.press(Press::Right);
+        assert_eq!(title.shown()[2].0, "line 293 line 291");
+    }
+
+    #[test]
+    fn a_pause_goes_back_to_the_game_or_asks_before_it_leaves() {
+        let paused = || {
+            let mut title = title();
+            (title.pages, title.fade) = (vec![(Page::Pause, 1)], 0);
+            title
+        };
+        let mut title = paused();
+        assert!(title.over_game() && title.press(Press::Back));
+        assert_eq!((title.tick(0.0), title.tick(0.0)), (Some(Order::Resume), None));
+        let mut title = paused();
+        for press in [Press::Up, Press::Accept, Press::Down, Press::Accept] {
+            assert!(title.press(press));
+        }
+        assert_eq!((title.page(), title.tick(0.0)), (Page::Sure, Some(Order::ToTitle)));
+        let mut title = paused();
+        for press in [Press::Down, Press::Accept, Press::Back] {
+            assert!(title.press(press));
+        }
+        assert_eq!((title.page(), title.over_game()), (Page::Pause, true), "saving was passed over");
     }
 
     #[test]

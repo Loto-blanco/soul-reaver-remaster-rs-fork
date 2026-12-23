@@ -23,6 +23,9 @@ struct Playback {
     samples: Vec<f32>,
     cursor: usize,
     playing: bool,
+    /// How much is taken from it, and whether it waits.
+    softer: f32,
+    held: bool,
 }
 
 /// A silent-or-audible voice channel for the windowed cutscene.
@@ -101,6 +104,12 @@ impl VoicePlayer {
         }
     }
 
+    /// How loud the lines are from now on, and whether they wait.
+    pub fn set_level(&self, gain: f32, held: bool) {
+        let mut playback = self.lock();
+        (playback.softer, playback.held) = (1.0 - gain, held);
+    }
+
     /// Stop the line in flight and release its buffer.
     pub fn stop(&mut self) {
         let mut playback = self.lock();
@@ -123,8 +132,8 @@ fn open_stream(shared: Arc<Mutex<Playback>>) -> Result<(cpal::Stream, u32, usize
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         for slot in data.iter_mut() {
-            *slot = if playback.playing && playback.cursor < playback.samples.len() {
-                let value = playback.samples[playback.cursor];
+            *slot = if playback.playing && !playback.held && playback.cursor < playback.samples.len() {
+                let value = playback.samples[playback.cursor] * (1.0 - playback.softer);
                 playback.cursor += 1;
                 value
             } else {

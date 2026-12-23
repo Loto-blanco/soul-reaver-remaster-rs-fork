@@ -17,6 +17,9 @@
 use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use crate::engine::settings::LANGUAGES;
 
 /// Default voice/subtitle language.
 pub const DEFAULT_LANG: &str = "EN";
@@ -52,14 +55,37 @@ pub fn actor_of(speaker: &str) -> &'static str {
 
 static LANGUAGE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
+/// What the options chose since: the numbers of the texts' language and of the
+/// voices', from 1. 0 is none.
+static CHOSEN: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+
+fn chosen(which: usize) -> &'static str {
+    match CHOSEN[which].load(Ordering::Relaxed).checked_sub(1) {
+        Some(language) => LANGUAGES[language],
+        None => LANGUAGE.get().map_or(DEFAULT_LANG, String::as_str),
+    }
+}
+
+/// Take the languages of the options from now on.
+pub fn choose(texts: usize, voices: usize) {
+    for (slot, language) in CHOSEN.iter().zip([texts, voices]) {
+        slot.store(language.min(LANGUAGES.len() - 1) + 1, Ordering::Relaxed);
+    }
+}
+
 /// Choose the language of the voices. Only the first choice of a run counts.
 pub fn speak(lang: &str) {
     let _ = LANGUAGE.set(lang.to_string());
 }
 
-/// The language of the voices.
+/// The language of the texts.
 pub fn language() -> &'static str {
-    LANGUAGE.get().map_or(DEFAULT_LANG, String::as_str)
+    chosen(0)
+}
+
+/// The language of the voices.
+pub fn voice_language() -> &'static str {
+    chosen(1)
 }
 
 /// One voice line of a scene, with its shipped subtitle.

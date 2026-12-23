@@ -1,4 +1,4 @@
-//! Draws the title and the main menu with the original's pictures and letters
+//! Draws the title, the menus and the pause with the original's pictures and letters
 //! (`docs/notes/menus.md`). Nothing of them is kept here: they are read from
 //! the game's folder.
 
@@ -9,6 +9,7 @@ use egui::{Color32, ColorImage, FontId, Mesh, Pos2, Rect, Shape, TextureHandle, 
 
 use crate::dds::{self, LoadedTexture};
 use crate::engine::backend_wgpu::WgpuBackend;
+use crate::engine::cutscene;
 use crate::engine::letters::{Cut, Letters};
 use crate::engine::subtitles::Layer;
 use crate::engine::title::{FACES, Look, Page, Title};
@@ -23,22 +24,31 @@ const NARROW: f32 = 292.0 / 512.0;
 /// The letters' sheets are 256 units wide.
 const SHEET: f32 = 256.0;
 
-/// The middle, the top, the width and the height of a line of the menus.
-const MENU: [f32; 2] = [121.0, 30.0];
-const MENU_WIDTH: f32 = 190.0;
+/// The middle, the top and the width of the menus, in the frame of the picture
+/// and over a game.
+const MENU: [f32; 3] = [121.0, 30.0, 190.0];
+const PAUSE: [f32; 3] = [MIDDLE, 60.0, 256.0];
+/// In Spanish the main menu begins this much higher.
+const SPANISH: f32 = 2.0;
+/// The height of a line, and what is between two items.
 const LINE: f32 = 14.0;
 const GAP: f32 = 2.0;
 
 /// Where the title's words go: their middle and the two base lines.
 const PRESS: [[f32; 2]; 2] = [[325.0, 153.0], [325.0, 165.0]];
 const PRESS_SIZE: f32 = 0.48;
-/// Japanese, Chinese and the like say it longer.
+/// In French.
 const PRESS_SMALL: f32 = 0.35;
 const PROMPT: [f32; 2] = [MIDDLE, 224.0];
 const PROMPT_SIZE: f32 = 0.45;
 /// The strip behind a line of serif letters: up from the base line, its height,
 /// how far it fades out and how far its corners do.
 const STRIP: [f32; 4] = [16.0, 20.0, 5.0, 3.53];
+
+/// The panel behind a pause goes past its text by this much, across and up.
+const PANEL: [f32; 2] = [12.0, 5.0];
+/// How far down its edge begins, column by column from each side.
+const ROUND: [f32; 16] = [40.0, 30.0, 20.0, 15.0, 10.0, 8.0, 6.0, 5.0, 4.0, 3.0, 2.0, 2.0, 1.0, 1.0, 1.0, 0.0];
 
 /// Place and size on the screen, then the first picture and the size of all in
 /// the sheet, which has 2048 units a side.
@@ -209,25 +219,30 @@ impl TitleView {
         self.cuts(shapes, 1, &cuts, place.square(left, middle[1]), [size * place.line; 2], colour);
     }
 
-    /// The lines of a menu from its top down.
-    fn menu(&mut self, shapes: &mut Vec<Shape>, painter: &egui::Painter, place: Place, lines: &[(String, Look)], lower: f32) {
-        let mut y = MENU[1] - lower;
+    /// The lines of a menu from its top down. Its left, top, right and bottom.
+    fn menu(&mut self, shapes: &mut Vec<Shape>, painter: &egui::Painter, place: Place, lines: &[(String, Look)], [middle, top, width]: [f32; 3]) -> [f32; 4] {
+        let mut y = top;
+        let (mut half, mut bottom) = (0.0f32, top);
         for (text, look) in lines {
             let ours = self.letters.gothic.writes(&text.replace('\n', " "));
             let gothic = &self.letters.gothic;
-            let parts = wrapped(text, MENU_WIDTH, |line| if ours { gothic.lay(line).1 } else { 0.0 });
+            let parts = wrapped(text, width, |line| if ours { gothic.lay(line).1 } else { 0.0 });
             for part in parts {
                 if ours {
                     let (cuts, wide) = self.letters.gothic.lay(&part);
-                    let at = place.narrow(MENU[0] - (wide / 2.0).floor(), y);
+                    half = half.max(wide / 2.0);
+                    let at = place.narrow(middle - (wide / 2.0).floor(), y);
                     self.cuts(shapes, 0, &cuts, at, [place.line * NARROW, place.line], colour(*look));
                 } else {
-                    self.other(shapes, painter, &part, place.narrow(MENU[0], y + LINE), 11.0 * place.line, colour(*look));
+                    half = half.max(part.chars().count() as f32 * LINE / 2.0);
+                    self.other(shapes, painter, &part, place.narrow(middle, y + LINE), 11.0 * place.line, colour(*look));
                 }
                 y += LINE;
             }
+            bottom = y;
             y += GAP + if *look == Look::Heading { LINE / 2.0 } else { 0.0 };
         }
+        [middle - half, top, middle + half, bottom]
     }
 
     fn shapes(&mut self, title: &Title, painter: &egui::Painter, place: Place) -> Vec<Shape> {
@@ -237,9 +252,17 @@ impl TitleView {
             self.image(&mut shapes, "PIX/TITLE1_HD.DDS", place.area, whole);
             let [r, g, b] = title.pulse();
             for (text, at) in title.press_line().iter().zip(PRESS) {
-                let size = if self.letters.serif.writes(text) { PRESS_SIZE } else { PRESS_SMALL };
+                let size = if cutscene::language() == "FR" { PRESS_SMALL } else { PRESS_SIZE };
                 self.serif(&mut shapes, painter, place, text, at, size, Color32::from_rgb(r, g, b), false);
             }
+            return shapes;
+        }
+        if title.over_game() {
+            let mut lines = Vec::new();
+            let edges = self.menu(&mut lines, painter, place, &title.shown(), PAUSE);
+            shapes.push(panel(place, edges));
+            shapes.append(&mut lines);
+            self.serif(&mut shapes, painter, place, &title.prompt(), PROMPT, PROMPT_SIZE, Color32::from_gray(255), true);
             return shapes;
         }
         self.image(&mut shapes, "PIX/BKGDMENU_HD.DDS", place.area, whole);
@@ -249,7 +272,8 @@ impl TitleView {
                 self.image(&mut shapes, "PIX/FACES_HD.DDS", to, face_picture(first, frame));
             }
         }
-        self.menu(&mut shapes, painter, place, &title.shown(), 0.0);
+        let higher = if title.page() == Page::Main && cutscene::language() == "ES" { SPANISH } else { 0.0 };
+        self.menu(&mut shapes, painter, place, &title.shown(), [MENU[0], MENU[1] - higher, MENU[2]]);
         self.serif(&mut shapes, painter, place, &title.prompt(), PROMPT, PROMPT_SIZE, Color32::from_gray(255), true);
         shapes
     }
@@ -267,6 +291,27 @@ impl TitleView {
         });
         Layer::of(&mut self.painter, &self.ctx, backend, output, size)
     }
+}
+
+/// The dark panel with round corners behind a pause.
+fn panel(place: Place, [left, top, right, bottom]: [f32; 4]) -> Shape {
+    // The original darkens the picture by half, twice.
+    let dark = Color32::from_black_alpha(192);
+    let first = ROUND.iter().position(|down| 2.0 * down <= bottom - top).unwrap_or(ROUND.len() - 1);
+    let (left, top, right, bottom) = (left - PANEL[0], top - PANEL[1], right + PANEL[0], bottom + PANEL[1]);
+    let mut mesh = Mesh::default();
+    let columns = (first..ROUND.len()).map(|at| (left + at as f32, ROUND[at]));
+    let columns = columns.chain((first..ROUND.len()).rev().map(|at| (right - at as f32, ROUND[at])));
+    for (x, down) in columns {
+        let last = mesh.vertices.len() as u32;
+        mesh.colored_vertex(place.narrow(x, top + down), dark);
+        mesh.colored_vertex(place.narrow(x, bottom - down), dark);
+        if last > 0 {
+            mesh.add_triangle(last - 2, last - 1, last);
+            mesh.add_triangle(last - 1, last, last + 1);
+        }
+    }
+    Shape::mesh(mesh)
 }
 
 /// A dark strip that fades out on every side.
@@ -324,6 +369,16 @@ mod tests {
     fn words_go_to_the_next_line_when_they_do_not_fit() {
         let lines = wrapped("one two three\nfour", 7.0, |line| line.len() as f32);
         assert_eq!(lines, ["one two", "three", "four"]);
+    }
+
+    #[test]
+    fn the_panel_is_round_and_a_low_one_less_so() {
+        let place = Place::of([427.0, 240.0]);
+        let columns = |bottom: f32| {
+            let Shape::Mesh(mesh) = panel(place, [200.0, 60.0, 300.0, bottom]) else { panic!("a mesh") };
+            mesh.vertices.len() / 2
+        };
+        assert_eq!((columns(160.0), columns(74.0)), (32, 20));
     }
 
     #[test]

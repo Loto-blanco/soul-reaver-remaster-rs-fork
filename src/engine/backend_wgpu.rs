@@ -621,8 +621,9 @@ impl WgpuBackend {
         &self.queue
     }
 
+    /// The format an [`Overlay`] draws on: its colours mix as they are shown.
     pub(crate) fn format(&self) -> wgpu::TextureFormat {
-        self.config.format
+        shown_format(&self.config)
     }
 
     /// Take this much, 0 to 1, from every colour of the next pictures.
@@ -939,7 +940,7 @@ impl WgpuBackend {
         if self.black_over
             && let Some(overlay) = overlay.take()
         {
-            overlay.draw(&self.device, &self.queue, &mut encoder, &view);
+            overlay.draw(&self.device, &self.queue, &mut encoder, &shown);
         }
         for (part, pipeline) in [(scene.flash, &self.flash_pipeline), ([self.black; 3], &self.black_pipeline)] {
             if part.iter().all(|part| *part <= 0.0) {
@@ -964,7 +965,7 @@ impl WgpuBackend {
             pass.draw(0..3, 0..1);
         }
         if let Some(overlay) = overlay {
-            overlay.draw(&self.device, &self.queue, &mut encoder, &view);
+            overlay.draw(&self.device, &self.queue, &mut encoder, &shown);
         }
         self.queue.submit(std::iter::once(encoder.finish()));
         self.queue.present(frame);

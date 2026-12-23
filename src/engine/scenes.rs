@@ -340,6 +340,7 @@ impl Roll {
 /// The voice files by the number scripts give them, in the chosen language.
 #[derive(Debug, Default)]
 pub struct Voices {
+    language: &'static str,
     files: Option<(VoiceTable, BTreeMap<String, PathBuf>)>,
 }
 
@@ -349,9 +350,15 @@ impl Voices {
         let root = bigfile.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let table = VoiceTable::from_dll(&root.join("sr1.dll")).ok();
         // Chinese has texts and no voices of its own.
-        let spoken = [cutscene::language(), cutscene::DEFAULT_LANG].map(|lang| root.join("TRACKS").join(lang));
+        let language = cutscene::voice_language();
+        let spoken = [language, cutscene::DEFAULT_LANG].map(|lang| root.join("TRACKS").join(lang));
         let files = spoken.iter().find(|folder| folder.is_dir()).and_then(|folder| script_voice::voice_files(folder).ok());
-        Self { files: table.zip(files) }
+        Self { language, files: table.zip(files) }
+    }
+
+    /// Whether the options chose another language since.
+    pub fn outdated(&self) -> bool {
+        self.files.is_some() && self.language != cutscene::voice_language()
     }
 
     /// The file of a line and how many ticks it lasts.
