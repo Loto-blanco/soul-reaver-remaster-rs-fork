@@ -672,7 +672,7 @@ pub(crate) mod tests {
             moves: Some(Arc::new(moves)),
             ..MonsterSetup::new(&attributes, &[]).expect("setup")
         });
-        brain.create(true);
+        brain.create(crate::engine::monster::Footing::Ground);
         brain
     }
 

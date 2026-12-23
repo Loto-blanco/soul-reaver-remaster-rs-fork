@@ -20,9 +20,10 @@ pub const SPEARED: i32 = 3;
 pub const SKEWERED: i32 = 7;
 /// Impaled on a marker (`MONSTER_STATE_TERRAINIMPALEDEATH`).
 pub const IMPALED: i32 = 29;
-/// Falling after a wall or his grip. A monster placed in the air starts in it
-/// too, but stays where it is here ([`MonsterBrain::falls`]).
+/// Falling: after a wall or his grip, or placed in the air.
 pub const FALLING: i32 = 4;
+/// A swimmer in the water (not modelled: it stays where it is).
+pub const SWIMMING: i32 = 18;
 /// In his grip, thrown, hitting a wall, breaking free, landing
 /// (`docs/notes/vampire-grab.md`).
 pub const GRABBED: i32 = 10;
@@ -339,9 +340,10 @@ impl MonsterBrain {
         keys.get(key).or(keys.last()).copied()
     }
 
-    /// It drops after hitting a wall or breaking out of his grip.
+    /// It drops: after hitting a wall, breaking out of his grip, or from where
+    /// it was placed.
     pub fn falls(&self) -> bool {
-        self.state() == FALLING && matches!(self.previous(), IMPACT | BREAK_HOLD)
+        self.state() == FALLING && !self.stays
     }
 
     /// `0x1000007` while thrown: it hits a wall and falls. Without health it
@@ -880,7 +882,7 @@ pub(crate) mod tests {
         for placed_soul in [false, true] {
             let (mut brain, mut position) = (drownable(0x42), [0; 3]);
             (brain.setup.behaviour, brain.setup.initial_behaviour, brain.setup.placed_soul) = (13, 13, placed_soul);
-            brain.create(true);
+            brain.create(crate::engine::monster::Footing::Ground);
             assert_eq!((brain.state(), brain.soul().is_none()), (DEAD, placed_soul));
             run(&mut brain, &mut position, 400);
             assert!(!brain.gone());

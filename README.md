@@ -492,6 +492,7 @@ realm and the deformation, with a table of which clip every character plays.
 - `tools/py/effect_census.py`: the particle effects of every object and, with an object's name, its emitters, glows, rings, bolts, flashes and trails decoded. Run it inside `tools/py` without `-I`.
 - `tools/py/wall_weapon_census.py`: the weapons stuck in walls, their records and their levels. Run it inside `tools/py` without `-I`.
 - `tools/py/clip_effects.py`: the effects that each object's animation clips start, and at which key. Run it inside `tools/py` without `-I`.
+- `tools/py/airborne_monsters.py`: the monsters placed in the air, how high they are and what they land on. Run it inside `tools/py` without `-I`.
 - `tools/py/deadly_ground.py`: the ground of each level that is in the sun, in the shade, on fire or under water, and what is under each vampire placed there. Run it inside `tools/py` without `-I`.
 - `tools/py/torch_census.py`: every weapon that burns and its light, the fires that light it and their levels. Run it inside `tools/py` without `-I`.
 - `tools/py/unit_reach.py`, `tools/py/roam_levels.py`: which levels can be reached, and a random walk through all of them. Run them inside `tools/py` without `-I`.

@@ -249,7 +249,7 @@ It then switches to the first state by behaviour:
 first.
 - **Switch to 2 afterwards:** the soul and the four bosses `0x10202`,
   `0x10082`, `0x410002` and `0x10102` always do. The wall crawler (`0x102`)
-  does only when its wall-attach probe succeeds; that is not modelled.
+  does only when its wall probe succeeds (below).
 - **The pending entry.** The deferred switch keeps the first remembered
   previous state, so the final state is 2 with previous state `-1`. The
   entry then runs once, immediately.
@@ -260,12 +260,34 @@ monster:
   `+0x4E` (0, or 300/320 on two bosses);
 - horizontal extent at least 100, plus `+0x50`.
 
+**The wall probe of `wallcr`** (CONFIRMED):
+- it is skipped with a floor within 320 under it, and in behaviour 16;
+- it takes three points in the monster's frame: itself, and 250 behind it with 250 up or
+  down. A face on a line between two of them holds it (a second line toward the face
+  confirms it);
+- it then starts in state 2, on the wall.
+
+In the levels it holds one `wallcr` in `cathy10` and one in `cathy53`. The others
+that are placed high have no wall that near, and most hang 400 to 750
+under a ceiling.
+Those of behaviour 4 wait in state 20. The three of behaviour 2 (`cathy27`, `cathy46`) fall.
+
+**State 4 falls** (CONFIRMED): action 19 in a loop, 16 faster a frame, until the floor
+(`vampire-grab.md` §3). Only `wallcr` has its own entry, which lets go of the wall and
+then runs the common one.
+- In the water an `aluka` goes from it to state 18, swimming.
+- The original also shakes a body that has not moved for 2000 ms; not modelled.
+
 The engine takes "a floor within 400 + `+0x4E` above or below the origin",
 because shipped `sluagh` sit up to about 50 units under their floor.
 
 **In the engine:**
 - `FrameState::queue_spawn_monster` carries the setup from the boot pass;
-- stage 18 creates a `MonsterBrain`;
+- stage 18 creates a `MonsterBrain`, by its `Footing` (`FrameState::footing`);
+- one in the air falls when its plane is up and no scene holds it (`FrameState::tick_flights`);
+- ours: one with no floor under it stays where it is; one on a wall waits there, and lets
+  go when it notices Raziel (the original climbs or jumps at him);
+- a swimmer in state 18 does not act yet;
 - `--input-script` runs print `monsters count=N states=state:count,...`.
 
 **Measured:**

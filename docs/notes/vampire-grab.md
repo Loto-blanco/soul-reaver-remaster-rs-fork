@@ -141,4 +141,4 @@ as near as it moves across in a frame. It is put on the floor.
 - The flight's travel is truncated to whole units each tick, as in the original.
 - The 100 of the floor only count once the body has been higher than that (ours). It matters
   only for a body let go lower.
-- A monster placed in the air starts in state 4 too, but does not fall here.
+- A monster placed in the air starts in state 4 too (`monster-params.md` §8).
