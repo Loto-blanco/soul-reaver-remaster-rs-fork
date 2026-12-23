@@ -62,10 +62,28 @@ the PC binary. The monster states are the KAIN2 `MonsterState` numbers.
 - it turns back toward him;
 - state 11, action 16 in a loop.
 
-**State 12, against a wall:** action 17, `0x3000` damage, then it falls.
+**State 12, against a wall:** action 17 and `0x3000` damage. It stays where it hit until
+the clip ends, and then goes to state 4.
+
+**State 4, falling:** action 19 in a loop, or 20 after breaking free (state 14 also ends
+here). It drops from rest, 16 faster a frame.
+
+**The floor.** A body in the air has landed when the floor is within 100 under its feet, or
+as near as it moves across in a frame. It is put on the floor.
 
 **State 15, landing:**
-- action 21 after a throw, otherwise action 18;
+- action 21 after a throw, otherwise action 18 (so also after a wall or his grip);
+- only its clip moves it. The clips after a throw differ (CONFIRMED in the data):
+
+| Model | Clip of action 21 | Travel of its root |
+|---|---|---|
+| `skinner` | 28 | 610 |
+| `morlock` | 28 | 576 |
+| `ronin` | 27 | 0 |
+| `wallcr` | 38 | 0 |
+
+  So a `skinner` thrown at a fire rolls into it, and a `ronin` stops short of it. The aim
+  (`vampire-deaths.md` §6) goes from its body sphere, so its feet land before the target;
 - a hard landing hurts by its fall speed (per frame):
 
 | Fall speed | Damage |
@@ -87,12 +105,13 @@ the PC binary. The monster states are the KAIN2 `MonsterState` numbers.
   - takes a stunned monster on the attack button, before the attack;
   - holds it 200 in front of him.
 - `FrameState::tick_flights` moves the thrown body:
-  - a wall stops it and it drops;
-  - the floor lands it.
+  - a wall stops it, and it drops when the clip of the blow ends (`MonsterBrain::falls`);
+  - the floor lands it (`Flight::lands`).
 - Tests:
   - `a_stunned_vampire_in_his_grip_breaks_free_after_its_time`;
   - `thrown_against_a_wall_it_is_hurt_and_lands`;
-  - `a_throw_flies_about_twelve_hundred_across`.
+  - `a_throw_flies_about_twelve_hundred_across`;
+  - `a_body_lands_a_little_above_the_floor_once_it_left_it`.
 - Headless `skinnr1`, with a temporary probe that stunned a `skinner` in
   front of him:
   - he took it; clip 57 then 55;
@@ -105,4 +124,7 @@ the PC binary. The monster states are the KAIN2 `MonsterState` numbers.
 - He holds it 200 in front of him (INFERRED), not from his hand. The hold
   clip plays on two sections; the original keeps section 1 on the grab's
   last frame.
-- The flight's travel is truncated to whole units each tick.
+- The flight's travel is truncated to whole units each tick, as in the original.
+- A throw leaves from the floor here, not from his hand. So the 100 of the floor only count
+  once the body has been higher than that (INFERRED).
+- A monster placed in the air starts in state 4 too, but does not fall here.

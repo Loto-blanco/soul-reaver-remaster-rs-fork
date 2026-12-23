@@ -139,10 +139,18 @@ impl Grip {
     }
 }
 
+/// A body in the air has landed when the floor is this near under it, or as
+/// near as it moves across in a tick.
+const NEAR_FLOOR: i32 = 100;
+
 /// A thrown monster's velocity, per 1/30 s frame in 1/4096 units.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Flight {
     pub velocity: [i64; 3],
+    gravity: i64,
+    /// It has been higher than [`NEAR_FLOOR`] (INFERRED: the original throws
+    /// it from his hand, higher than here).
+    clear: bool,
 }
 
 impl Flight {
@@ -155,12 +163,24 @@ impl Flight {
     pub fn along(angle: i64, speed: i64, lift: i64) -> Self {
         let radians = angle as f64 * std::f64::consts::TAU / 4096.0;
         let across = |part: f64| (speed as f64 * part * 4096.0).round() as i64;
-        Self { velocity: [across(radians.cos()), across(radians.sin()), lift << 12] }
+        Self { velocity: [across(radians.cos()), across(radians.sin()), lift << 12], gravity: GRAVITY, clear: false }
+    }
+
+    /// It drops from where it is, after a wall or his grip.
+    pub fn dropped() -> Self {
+        Self { velocity: [0; 3], gravity: 2 * GRAVITY, clear: true }
+    }
+
+    /// Whether it lands `above` the floor after moving by `travel`.
+    pub fn lands(&mut self, above: i32, travel: [i32; 3]) -> bool {
+        let near = NEAR_FLOOR.max(f64::from(travel[0]).hypot(f64::from(travel[1])) as i32);
+        self.clear |= above > near;
+        travel[2] < 0 && above <= if self.clear { near } else { 0 }
     }
 
     /// One tick of the fall: the travel in whole units.
     pub fn step(&mut self) -> [i32; 3] {
-        let gained = GRAVITY * T;
+        let gained = self.gravity * T;
         let travel = [0, 1, 2].map(|axis| {
             let extra = if axis == 2 { gained * T / 8192 } else { 0 };
             ((self.velocity[axis] * T / 4096 + extra) >> 12) as i32
@@ -214,6 +234,19 @@ pub(crate) mod tests {
             at = next;
         }
         at
+    }
+
+    #[test]
+    fn a_body_lands_a_little_above_the_floor_once_it_left_it() {
+        let down = [40, 0, -20];
+        let mut flight = Flight::thrown(0, THROW_POWER);
+        assert!(!flight.lands(50, [45, 0, 25]) && !flight.lands(50, down), "it has only just left his hands");
+        assert!(!flight.lands(101, down) && flight.lands(100, down));
+        assert!(!flight.lands(100, [45, 0, 25]), "not on the way up");
+        assert!(flight.lands(240, [240, 0, -20]), "a fast one lands from higher");
+        let mut dropped = Flight::dropped();
+        let fallen: i32 = (0..60).map(|_| dropped.step()[2]).sum();
+        assert!((-7300..-7000).contains(&fallen) && dropped.lands(90, [0, 0, -4]), "{fallen}");
     }
 
     #[test]

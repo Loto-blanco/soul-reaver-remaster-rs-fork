@@ -20,6 +20,9 @@ pub const SPEARED: i32 = 3;
 pub const SKEWERED: i32 = 7;
 /// Impaled on a marker (`MONSTER_STATE_TERRAINIMPALEDEATH`).
 pub const IMPALED: i32 = 29;
+/// Falling after a wall or his grip. A monster placed in the air starts in it
+/// too, but stays where it is here ([`MonsterBrain::falls`]).
+pub const FALLING: i32 = 4;
 /// In his grip, thrown, hitting a wall, breaking free, landing
 /// (`docs/notes/vampire-grab.md`).
 pub const GRABBED: i32 = 10;
@@ -44,6 +47,8 @@ const BREAK_FREE: usize = 15;
 const FLYING: usize = 16;
 const HIT_WALL: usize = 17;
 const LAND: usize = 18;
+const FALL_DOWN: usize = 19;
+const FALL_FREE: usize = 20;
 const LAND_THROWN: usize = 21;
 /// What a wall does to it, and a hard landing by its fall speed.
 const WALL_DAMAGE: i64 = 0x3000;
@@ -166,7 +171,7 @@ impl MonsterBrain {
 
     /// Stunned, or not aware of him: a staff finishes it.
     pub fn defenceless(&self) -> bool {
-        let busy = self.defeated() || matches!(self.state(), GRABBED | THROWN | IMPACT | BREAK_HOLD | LANDING);
+        let busy = self.defeated() || self.falls() || matches!(self.state(), GRABBED | THROWN | IMPACT | BREAK_HOLD | LANDING);
         let unaware = self.sensed().is_none() || self.state() == 24;
         !self.setup.boss && !busy && !self.entry_pending() && (self.state() == STUNNED || unaware)
     }
@@ -272,7 +277,7 @@ impl MonsterBrain {
                     self.hurt.burns_until = self.clock() + BURNING;
                 }
                 // In flames it flies on, and dies after it lands.
-                if !burns || !matches!(self.state(), THROWN | IMPACT | LANDING) {
+                if !burns || !self.falls() && !matches!(self.state(), THROWN | IMPACT | LANDING) {
                     self.switch(DYING);
                 }
                 return true;
@@ -323,7 +328,12 @@ impl MonsterBrain {
 
     /// It flies: thrown or knocked against a wall.
     pub fn flying(&self) -> bool {
-        matches!(self.state(), THROWN | IMPACT)
+        matches!(self.state(), THROWN | IMPACT) || self.falls()
+    }
+
+    /// It drops after hitting a wall or breaking out of his grip.
+    pub fn falls(&self) -> bool {
+        self.state() == FALLING && matches!(self.previous(), IMPACT | BREAK_HOLD)
     }
 
     /// `0x1000007` while thrown: it hits a wall and falls. Without health it
@@ -396,7 +406,8 @@ impl MonsterBrain {
             // Without health it is stunned again (its entry restarts the
             // stun's timers).
             LANDING if !playing && self.hurt.cause.is_some() => self.switch(DYING),
-            BREAK_HOLD | LANDING if !playing => self.switch(if self.health() == 0 { STUNNED } else { 13 }),
+            IMPACT | BREAK_HOLD if !playing => self.switch(FALLING),
+            LANDING if !playing => self.switch(if self.health() == 0 { STUNNED } else { 13 }),
             _ => {}
         }
     }
@@ -408,7 +419,9 @@ impl MonsterBrain {
             THROWN => (FLYING, true),
             IMPACT => (HIT_WALL, false),
             BREAK_HOLD => (BREAK_FREE, false),
-            _ if self.previous() == THROWN || self.previous() == IMPACT => (LAND_THROWN, false),
+            FALLING if self.previous() == BREAK_HOLD => (FALL_FREE, false),
+            FALLING => (FALL_DOWN, true),
+            _ if self.previous() == THROWN => (LAND_THROWN, false),
             _ => (LAND, false),
         };
         if !self.play_action(action, looping) {
@@ -491,7 +504,7 @@ impl MonsterBrain {
     /// The entries of the states a blow leads to.
     pub(super) fn enter_hurt(&mut self, position: [i32; 3]) {
         match self.state() {
-            GRABBED | THROWN | IMPACT | BREAK_HOLD | LANDING => self.enter_grip(),
+            GRABBED | THROWN | IMPACT | BREAK_HOLD | LANDING | FALLING => self.enter_grip(),
             REELING => self.react(position, true),
             STUNNED => {
                 let (stun, weak) = self.combat().map_or((0, 0), |combat| (ticks(combat.stun_ms), ticks(combat.weak_ms)));
@@ -711,7 +724,10 @@ pub(crate) mod tests {
         assert_eq!(run(&mut brain, &mut position, 50), [GRABBED], "1000 ms");
         assert_eq!(position, held, "its clip does not move it");
         let states = run(&mut brain, &mut position, 20);
-        assert!(states.starts_with(&[GRABBED, BREAK_HOLD, STUNNED]), "still without health: {states:?}");
+        assert!(states.starts_with(&[GRABBED, BREAK_HOLD, FALLING]), "{states:?}");
+        assert!(brain.falls());
+        brain.land(0);
+        assert!(run(&mut brain, &mut position, 20).starts_with(&[LANDING, STUNNED]), "still without health");
     }
 
     #[test]
@@ -729,6 +745,8 @@ pub(crate) mod tests {
         assert_eq!(brain.bleeding(), [Bleeding::Gush(13, Blood::Red)], "it has no health left");
         run(&mut brain, &mut position, 1);
         assert_eq!((brain.state(), brain.health()), (IMPACT, 0), "the wall takes 0x3000");
+        let states = run(&mut brain, &mut position, 20);
+        assert!(states == [IMPACT, FALLING] && brain.flying(), "it falls after the blow: {states:?}");
         brain.land(-120);
         let states = run(&mut brain, &mut position, 20);
         assert!(states.starts_with(&[LANDING, STUNNED]), "stunned again: {states:?}");
