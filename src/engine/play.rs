@@ -36,6 +36,8 @@ use crate::engine::noises::Listener;
 use crate::engine::soundscape::{self, Soundscape};
 use crate::engine::hint::Advice;
 use crate::engine::subtitles::{Spoken, Subtitles};
+use crate::engine::title::{Order, Press, Title};
+use crate::engine::title_view::TitleView;
 use crate::engine::actor::ActorProfile;
 use crate::engine::monster::MonsterSetup;
 use crate::monster_data::MonsterAttributes;
@@ -59,7 +61,7 @@ use crate::engine::switches::Switch;
 use crate::switch_data::SwitchModel;
 use crate::engine::interaction::{InteractAt, InteractTrigger};
 use crate::engine::live::LiveId;
-use crate::engine::render_backend::RenderBackend;
+use crate::engine::render_backend::{RenderBackend, RenderError};
 use crate::engine::scenes::SceneCue;
 use crate::engine::scene::{ActorPose, Beside, CameraView, PlayerFacing, SceneAssets};
 use crate::engine::spawn::{Admission, EngineNameTable};
@@ -421,6 +423,8 @@ pub struct PlayOptions {
     pub mute: bool,
     /// `--no-subtitles`: do not write what the voices say.
     pub subtitles: bool,
+    /// Begin at the title: a window, and nothing that asks for a level.
+    pub title: bool,
 }
 
 impl PlayOptions {
@@ -607,6 +611,7 @@ impl PlayOptions {
             lang: cutscene::DEFAULT_LANG.to_string(),
             mute: false,
             subtitles: true,
+            title: false,
         };
         let mut bigfile = None;
         let mut unit_given = false;
@@ -809,6 +814,18 @@ impl PlayOptions {
             return Err(PlayError::MissingArchive);
         };
         options.bigfile = bigfile;
+        let asked = unit_given
+            || options.headless
+            || options.cinematic
+            || options.group.is_some()
+            || options.scene.is_some()
+            || options.cam_path.is_some()
+            || options.cutscene.is_some()
+            || options.warp_to.is_some()
+            || options.warp_cycle.is_some()
+            || options.clip_inspect.is_some()
+            || !options.clip_assign.is_empty();
+        options.title = !asked;
         if options.group.is_some() && unit_given {
             return Err(PlayError::UnitAndGroup);
         }
@@ -3029,6 +3046,8 @@ fn open_window(
         spoken: None,
         advice: None,
         writer: None,
+        title_menu: options.title.then(|| Title::open(&options.bigfile)),
+        title_view: None,
         flames: crate::engine::flames::Flames::default(),
     };
     app.reload_vmo_table();
@@ -3819,6 +3838,9 @@ struct PlayApp {
     /// The texts of the advice, once one has been shown.
     advice: Option<Advice>,
     writer: Option<Subtitles>,
+    /// The title and the main menu, until a game starts, and what draws them.
+    title_menu: Option<Title>,
+    title_view: Option<TitleView>,
     flames: crate::engine::flames::Flames,
     /// No sound.
     mute: bool,
@@ -4561,10 +4583,41 @@ impl PlayApp {
         render::set_fly_cursor(window, mode == CameraMode::Fly);
     }
 
+    /// The title and the main menu fill the window.
+    fn draw_title(&mut self, window: &Window) -> Result<(), RenderError> {
+        let size = window.inner_size();
+        let (Some(backend), Some(title), 1.., 1..) = (&mut self.backend, &self.title_menu, size.width, size.height) else { return Ok(()) };
+        let view = self.title_view.get_or_insert_with(|| TitleView::new(backend, &self.bigfile));
+        let mut layer = view.show(backend, title, [size.width, size.height]);
+        backend.draw_page(&mut layer, title.black())
+    }
+
+    /// A key while the menu shows.
+    fn press_title(&mut self, key: &Key) {
+        let press = match key {
+            Key::Named(NamedKey::ArrowUp) => Press::Up,
+            Key::Named(NamedKey::ArrowDown) => Press::Down,
+            Key::Named(NamedKey::Enter | NamedKey::Space) => Press::Accept,
+            Key::Named(NamedKey::Escape) => Press::Back,
+            _ => return,
+        };
+        if self.title_menu.as_mut().is_some_and(|title| title.press(press))
+            && let Some(sounds) = &mut self.sounds
+        {
+            sounds.menu();
+        }
+    }
+
     /// Track held keys, cycle camera mode with `F`, move the player in player
     /// mode, and exit on `Esc`.
     fn handle_key(&mut self, window: &Window, event: &KeyEvent) -> bool {
         self.keys.update(event);
+        if self.title_menu.is_some() {
+            if event.state == ElementState::Pressed && !event.repeat {
+                self.press_title(&event.logical_key);
+            }
+            return false;
+        }
         if event.state == ElementState::Pressed && !event.repeat && self.inspect.is_some() {
             if matches!(&event.logical_key, Key::Named(NamedKey::Enter)) {
                 self.save_inspect(window);
@@ -4733,10 +4786,12 @@ impl PlayApp {
 impl ApplicationHandler for PlayApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         event_loop.set_control_flow(ControlFlow::Poll);
+        let screen = event_loop.primary_monitor().map_or(1920, |monitor| monitor.size().width);
+        let wide = (screen * 4 / 5).clamp(640, 1280);
         let window = match event_loop.create_window(
             Window::default_attributes()
                 .with_title(&self.title)
-                .with_inner_size(PhysicalSize::new(800, 600)),
+                .with_inner_size(PhysicalSize::new(wide, wide * 9 / 16)),
         ) {
             Ok(window) => Arc::new(window),
             Err(error) => {
@@ -4775,7 +4830,7 @@ impl ApplicationHandler for PlayApp {
         if window_id != window.id() {
             return;
         }
-        if self.handle_mouse(&event) {
+        if self.title_menu.is_none() && self.handle_mouse(&event) {
             return;
         }
         match event {
@@ -4785,6 +4840,12 @@ impl ApplicationHandler for PlayApp {
                     backend.resize(size.width, size.height);
                 }
                 window.request_redraw();
+            }
+            WindowEvent::RedrawRequested if self.title_menu.is_some() => {
+                if let Err(error) = self.draw_title(&window) {
+                    self.init_error = Some(error.to_string());
+                    event_loop.exit();
+                }
             }
             WindowEvent::RedrawRequested => {
                 let aspect = self.aspect();
@@ -4904,6 +4965,20 @@ impl ApplicationHandler for PlayApp {
         let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
         self.last_frame = now;
         self.last_dt = dt;
+        if let Some(title) = &mut self.title_menu {
+            let order = title.tick(dt);
+            if order == Some(Order::Quit) {
+                event_loop.exit();
+            }
+            if let Some(window) = self.window.clone() {
+                if order == Some(Order::Start) {
+                    (self.title_menu, self.title_view) = (None, None);
+                    self.set_mode(&window, CameraMode::Player);
+                }
+                window.request_redraw();
+            }
+            return;
+        }
         let ticks = self.frame.frame(Duration::from_secs_f32(dt));
         let around = ticks.and_then(|ticks| (0..ticks).try_for_each(|_| self.region.tick(&mut self.frame)));
         if let Err(error) = around {
@@ -5175,6 +5250,13 @@ mod tests {
             .expect("--mute parses");
         assert!(muted.mute && muted.subtitles);
         assert!(!parse(&["--bigfile", "B", "--no-subtitles"]).expect("--no-subtitles parses").subtitles);
+    }
+
+    #[test]
+    fn a_window_without_a_level_begins_at_the_title() {
+        let begins = |more: &[&str]| parse(&[&["--bigfile", "B"], more].concat()).expect("parses").title;
+        assert!(begins(&[]) && begins(&["--camera", "player", "--mute"]));
+        assert!(!begins(&["--unit", "under1"]) && !begins(&["--headless"]) && !begins(&["--scene", "6"]));
     }
 
     fn record(name: &str, position: [i16; 3]) -> ObjectRecord {

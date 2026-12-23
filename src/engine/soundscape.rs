@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::engine::frame::FrameState;
 use crate::engine::live::LiveId;
-use crate::engine::noises::{Change, Ears, Listener, Noises, Source};
+use crate::engine::noises::{Change, Ears, Heard, Listener, Noises, Source};
 use crate::engine::realm::Plane;
 use crate::engine::region::Region;
 use crate::engine::scene::ActorPose;
@@ -30,6 +30,10 @@ const ONE_REALM: u32 = 0x200_0000;
 const SPECTRAL: u32 = 8;
 /// The event of a clip that makes a sound.
 const CLIP_SOUND: u8 = 0;
+/// What every key of the menus plays.
+const MENU_SOUND: u16 = 5;
+const MENU_VOLUME: i32 = 0x5A;
+
 /// A volume from here on is for those who carry something or stand in water.
 const ONLY_WITH: i16 = 1000;
 /// Raziel's clips name this one for the burning thing he holds.
@@ -157,6 +161,11 @@ impl Soundscape {
             score: Score::open(bigfile, tune),
         };
         (scape, reason)
+    }
+
+    /// The sound of the menus.
+    pub fn menu(&mut self) {
+        let _ = self.speakers.play(MENU_SOUND, Heard { volume: MENU_VOLUME, side: 64, pitch: 0 });
     }
 
     /// Note once what makes sounds in the unit of `frame`.
