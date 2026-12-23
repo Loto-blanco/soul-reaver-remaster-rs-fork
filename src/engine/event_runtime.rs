@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use crate::engine::doorway::Doorway;
 use crate::engine::frame::{FrameState, PlayerView};
+use crate::engine::hint::Hint;
 use crate::engine::input::InputButton;
 use crate::engine::realm::Plane;
 use crate::campath::Campath;
@@ -441,18 +442,6 @@ fn controller_word(frame: &FrameState) -> i32 {
     word
 }
 
-/// The advice on the screen: a line of the game's own by its number. It takes
-/// [`HINT_TICKS`] to come in and as many to leave.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Hint {
-    number: i32,
-    leaves: bool,
-    ticks: u32,
-}
-
-/// 15 frames.
-const HINT_TICKS: u32 = 30;
-
 impl EventRuntime {
     /// Load the unit's event runtime; `None` when it has no signals.
     pub fn load(world: &World, bigfile: &Path) -> Option<Self> {
@@ -528,12 +517,7 @@ impl EventRuntime {
         let pos = frame.player_position().unwrap_or(NOWHERE);
         self.view = frame.player_view();
         self.ground = frame.player_ground().or(self.ground.filter(|_| frame.player_position().is_some()));
-        if let Some(hint) = &mut self.hint {
-            hint.ticks = hint.ticks.saturating_sub(1);
-            if hint.leaves && hint.ticks == 0 {
-                self.hint = None;
-            }
-        }
+        self.hint = frame.hint();
         for (id, placed) in &self.placed {
             if frame.cast().who(placed.slot).is_some() {
                 self.met.insert(*id, true);
@@ -795,14 +779,17 @@ impl EventRuntime {
         self.player_orders.push(PlayerOrder::Camera(order, self.camera_smooth == 0));
     }
 
+    /// The advice that the scripts leave on the screen.
+    pub fn hint(&self) -> Option<Hint> {
+        self.hint
+    }
+
     /// `game.8E = n` shows an advice, `game.9C = n` takes that one away once it
     /// is all there.
     fn order_hint(&mut self, attr: u16, value: i32) {
         match (attr, &mut self.hint) {
-            (0x8E, hint) => *hint = Some(Hint { number: value, leaves: false, ticks: HINT_TICKS }),
-            (0x9C, Some(hint)) if hint.number == value && !hint.leaves && hint.ticks == 0 => {
-                (hint.leaves, hint.ticks) = (true, HINT_TICKS);
-            }
+            (0x8E, hint) => *hint = Some(Hint::new(value, self.view.unit)),
+            (0x9C, Some(hint)) if hint.number == value => hint.leave(),
             _ => {}
         }
     }
@@ -1555,12 +1542,15 @@ mod tests {
         assert!(game(&events, 0x9D, -1));
         events.order_hint(0x8E, 4);
         events.order_hint(0x9C, 4);
-        assert_eq!(events.hint, Some(Hint { number: 4, leaves: false, ticks: HINT_TICKS }));
-        events.hint = Some(Hint { number: 4, leaves: false, ticks: 0 });
+        let new = Hint::new(4, events.view.unit);
+        assert_eq!(events.hint, Some(new));
+        let there = (0..30).try_fold(new, |hint, _| hint.tick(events.view.unit, false));
+        events.hint = there;
         events.order_hint(0x9C, 5);
+        assert_eq!(events.hint, there);
         assert!(game(&events, 0x9D, 4));
         events.order_hint(0x9C, 4);
-        assert_eq!(events.hint, Some(Hint { number: 4, leaves: true, ticks: HINT_TICKS }));
+        assert_ne!(events.hint, there, "on its way out");
     }
 
     fn runtime() -> EventRuntime {

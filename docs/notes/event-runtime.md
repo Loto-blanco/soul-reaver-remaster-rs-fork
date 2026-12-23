@@ -77,7 +77,7 @@ its objects on its own, so a value belongs to the object's authored id.
 
 - For the three with bits, `==` and `!=` test one bit; they do not compare numbers.
 - `game.8E = n` shows an advice and `game.9C = n` takes that one away, once it is
-  all there. It comes and goes in 15 frames. Its text is not drawn yet.
+  all there. See [advice](advice.md).
 - `object.3E = 1` makes an object whose record has the flag `8`, which waits for it.
 
 Two levels at the start depend on this. In `under3` Raziel steps on the platform of
