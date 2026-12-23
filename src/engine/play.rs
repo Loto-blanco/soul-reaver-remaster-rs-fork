@@ -103,16 +103,16 @@ impl CameraMode {
     }
 }
 
-/// One step of an `--input-script` run: hold `button` for `ticks` ticks.
+/// One step of an `--input-script` run: hold `buttons` for `ticks` ticks.
 ///
 /// Steps are applied sequentially from tick 0, so the first step owns ticks
 /// `0..ticks` and the next one starts where it ended. A step is a press at its
 /// first tick and a release at the tick after its last, never a wall-clock
 /// timer: the diagnostic therefore measures the same fixed ticks a headless
 /// run always uses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScriptStep {
-    pub button: InputButton,
+    pub buttons: Vec<InputButton>,
     pub ticks: u32,
 }
 
@@ -133,7 +133,8 @@ pub const MAX_SCRIPT_STEP_TICKS: u32 = 1_000_000;
 pub const MAX_SCRIPT_TOTAL_TICKS: u64 = 1_000_000;
 
 impl InputScript {
-    /// Parse `button:ticks[,button:ticks...]`.
+    /// Parse `button:ticks[,button:ticks...]`. Buttons held together are joined
+    /// with a `+`, as in `forward+jump:20`.
     ///
     /// Buttons are `forward`, `back`, `left`, `right`, `jump`, `action` and `shift`.
     /// Every step must carry a positive tick count and the total must stay
@@ -143,7 +144,7 @@ impl InputScript {
         let mut total = 0u64;
         for part in spec.split(',') {
             let (raw_button, raw_ticks) = part.split_once(':')?;
-            let button = parse_script_button(raw_button.trim())?;
+            let buttons = raw_button.split('+').map(|raw| parse_script_button(raw.trim())).collect::<Option<Vec<_>>>()?;
             let ticks = raw_ticks.trim().parse::<u32>().ok()?;
             if ticks == 0 || ticks > MAX_SCRIPT_STEP_TICKS {
                 return None;
@@ -152,7 +153,7 @@ impl InputScript {
             if total > MAX_SCRIPT_TOTAL_TICKS {
                 return None;
             }
-            steps.push(ScriptStep { button, ticks });
+            steps.push(ScriptStep { buttons, ticks });
         }
         (!steps.is_empty()).then_some(Self { steps })
     }
@@ -176,10 +177,10 @@ impl InputScript {
         for step in &self.steps {
             let end = cursor + u64::from(step.ticks);
             if tick == cursor {
-                events.push(InputEvent::press(step.button));
+                events.extend(step.buttons.iter().map(|&button| InputEvent::press(button)));
             }
             if tick == end {
-                events.push(InputEvent::release(step.button));
+                events.extend(step.buttons.iter().map(|&button| InputEvent::release(button)));
             }
             cursor = end;
         }
@@ -5868,6 +5869,21 @@ mod tests {
             !continuation_ran,
             "the window continuation ran after a seed failure; the window would exist"
         );
+    }
+
+    #[test]
+    fn buttons_of_a_script_can_be_held_together() {
+        let script = InputScript::parse("forward+jump:2,forward:1").expect("script must parse");
+        let mut frame = FrameState::new(free_world());
+        let held: Vec<_> = (0..4u64)
+            .map(|index| {
+                apply_script_tick(&mut frame, &script, index);
+                frame.run_tick(ObjectTick::step(index)).expect("synthetic tick");
+                (frame.current_input().is_held(InputButton::Forward), frame.current_input().is_held(InputButton::Jump))
+            })
+            .collect();
+        assert_eq!(held, [(true, true), (true, true), (true, false), (false, false)]);
+        assert_eq!(InputScript::parse("forward+:2"), None);
     }
 
     #[test]

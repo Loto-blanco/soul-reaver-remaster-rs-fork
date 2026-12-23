@@ -488,6 +488,7 @@ realm and the deformation, with a table of which clip every character plays.
 - `tools/py/corpse_census.py`: every monster placed dead, how it died, its soul and what lies near it. Run it inside `tools/py` without `-I`.
 - `tools/py/paint_census.py`: how many faces are solid, have holes, cover half or add light, and the texels that prove it. Run it inside `tools/py` without `-I`.
 - `tools/py/effect_census.py`: the particle effects of every object and, with an object's name, its emitters, glows, rings, bolts, flashes and trails decoded. Run it inside `tools/py` without `-I`.
+- `tools/py/find_way.py`: finds the buttons that take Raziel from room to room, to see where a new game gets stuck ([first rooms](docs/notes/new-game-path.md)). Run it inside `tools/py` without `-I`.
 - `tools/py/pickup_census.py`: what Raziel takes by walking up to it, what it gives and the levels that have it. Run it inside `tools/py` without `-I`.
 - `tools/py/wall_weapon_census.py`: the weapons stuck in walls, their records and their levels. Run it inside `tools/py` without `-I`.
 - `tools/py/clip_effects.py`: the effects that each object's animation clips start, and at which key. Run it inside `tools/py` without `-I`.

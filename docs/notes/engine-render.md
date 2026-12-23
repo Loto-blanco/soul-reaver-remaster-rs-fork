@@ -132,7 +132,7 @@ These remain manual playtest items for the milestone report.
 
 ## Player movement diagnostic
 
-`--play --headless --input-script <SPEC>` runs a bounded, deterministic input
+`--play --headless --input-script <SPEC>` (`button:ticks`, and `forward+jump:20` for buttons together) runs a bounded, deterministic input
 sequence and prints one parseable line. `SPEC` is a comma-free sequence of
 `button:ticks` pairs applied from tick 0, where `button` is `forward`, `back`,
 `left`, `right`, `jump` or `action`. Each step presses at its first tick and
