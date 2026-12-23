@@ -190,11 +190,32 @@ together with the forced player realm.
   83334, and 250 spectral ticks then give `health=84584`.
 - No-input digests are unchanged. Health is not folded into the state hash.
 
+## 5b. What he picks up (CONFIRMED)
+
+An object whose physical record (`+0x1C`, marker `0xB00B`) has family 5 is taken
+by walking up to it: its kind is at `+8`, its amount at `+0xA` and its reach at
+`+0xC`. It counts from his position or his bones 1 and 18.
+
+| Kind | Objects | What it does |
+|---|---|---|
+| 1 | `healthu` (15 levels), `healths` | a fifth of one more material bar: at 5, 10 and 15 pieces the bar is added and he is full |
+| 2 | `saggot`, `saggots`, `eaggot`, `eaggots` | energy for the glyphs, up to its most |
+| 3 | `gstone`, `gforce`, `gfire`, `gsnlght`, `gwater`, `gsound`, `soulb` | the glyph or reaver itself |
+| 4 | `fkefrce` | nothing of its own |
+| 5 | `eaggotu` | more room for energy |
+| 6 | `healthr` (`pillars1`, `aluka47`), `mealthr` (`chrono1`) | full health; it stays |
+| 7 | `eaggotr` | full energy; it stays |
+
+`tools/py/pickup_census.py` lists them. `pickups.rs` does kinds 1 and 6, from his feet and bone 1. There are no glyphs
+yet, so the others do nothing.
+
+**`train2`**: its way out opens when he is full. The first soul leaves him at
+40100, and 10 a frame then need 200 s. The `saggot` there does not help.
+
 ## 6. Not reproduced / UNKNOWN
 
 - The planar portal's script-message alternative (ability bit `0x40`), the
   disabled-instance test and the exact measuring point.
 - The hit clip and knock-back, the respawn position, the `+0x1C8`
-  environmental source, soul pick-ups (which add health), health upgrades,
-  and the low-health warning.
+  environmental source, and the low-health warning.
 - The health HUD.
