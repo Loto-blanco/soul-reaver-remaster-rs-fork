@@ -34,6 +34,7 @@ use crate::engine::region::Region;
 use crate::engine::gaze::{self, Head};
 use crate::engine::noises::Listener;
 use crate::engine::soundscape::{self, Soundscape};
+use crate::engine::hint::Advice;
 use crate::engine::subtitles::{Spoken, Subtitles};
 use crate::engine::actor::ActorProfile;
 use crate::engine::monster::MonsterSetup;
@@ -2777,6 +2778,9 @@ fn run_scripted(
     if let Some(events) = frame.events() {
         outln!("scripts ran={}", events.actions());
     }
+    if let Some(hint) = frame.hint() {
+        outln!("advice number={}", hint.number);
+    }
     if frame.player_uses() > 0 {
         outln!("raziel used={}", frame.player_uses());
     }
@@ -3020,6 +3024,7 @@ fn open_window(
         mute: options.mute,
         subtitles: options.subtitles,
         spoken: None,
+        advice: None,
         writer: None,
         flames: crate::engine::flames::Flames::default(),
     };
@@ -3808,6 +3813,8 @@ struct PlayApp {
     subtitles: bool,
     /// The line that a scene speaks, and what writes it.
     spoken: Option<Spoken>,
+    /// The texts of the advice, once one has been shown.
+    advice: Option<Advice>,
     writer: Option<Subtitles>,
     flames: crate::engine::flames::Flames,
     /// No sound.
@@ -4860,12 +4867,16 @@ impl ApplicationHandler for PlayApp {
                         (None, Some(spoken)) => spoken.at(tick),
                         _ => "",
                     };
+                    let advice = self.frame.hint().and_then(|hint| {
+                        let texts = self.advice.get_or_insert_with(|| Advice::load(&self.bigfile));
+                        Some((texts.text(hint.number)?, hint.risen()))
+                    });
                     let size = window.inner_size();
-                    let drawn = if text.is_empty() || size.width == 0 || size.height == 0 {
+                    let drawn = if (text.is_empty() && advice.is_none()) || size.width == 0 || size.height == 0 {
                         backend.draw(&scene)
                     } else {
                         let writer = self.writer.get_or_insert_with(|| Subtitles::new(backend));
-                        let mut layer = writer.write(backend, text, [size.width, size.height]);
+                        let mut layer = writer.write(backend, text, advice, [size.width, size.height]);
                         backend.draw_under(&scene, [0.0, 0.0, size.width as f32, size.height as f32], &mut layer)
                     };
                     if let Err(error) = drawn {

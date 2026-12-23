@@ -62,6 +62,8 @@ pub mod score;
 pub mod soundscape;
 /// What the voices say, written over the picture.
 pub mod subtitles;
+/// The advice of the tutorial.
+pub mod hint;
 /// The camera that follows Raziel.
 pub mod follow_camera;
 pub mod flames;

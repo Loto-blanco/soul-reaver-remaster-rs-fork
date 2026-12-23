@@ -205,6 +205,7 @@ use crate::engine::determinism::{WorldEntry, WorldState, world_state_hash_with_i
 use crate::engine::events::{EngineEvent, EventQueue};
 use crate::engine::input::{InputButton, InputEvent, InputFrame, InputQueue};
 use crate::engine::event_runtime::{EventRuntime, UNIT_ENTERED};
+use crate::engine::hint::Hint;
 use crate::level::TerrainGroup;
 use crate::engine::blocks::{self, Block, Hold};
 use crate::engine::movers::Mover;
@@ -744,6 +745,8 @@ pub struct FrameState {
     /// (`engine::region`), and the damage they did to him.
     guest: Option<Prey>,
     guest_view: Option<PlayerView>,
+    /// The advice on the screen. Raziel takes it along from unit to unit.
+    hint: Option<Hint>,
     guest_damage: i64,
 }
 
@@ -871,6 +874,7 @@ impl FrameState {
             player_health,
             guest: None,
             guest_view: None,
+            hint: None,
             guest_damage: 0,
         };
         if Realm::is_underworld_unit(&state.world.level.name) {
@@ -1170,9 +1174,10 @@ impl FrameState {
             sight_point: moved(prey.sight_point),
             ..prey
         });
-        self.guest_view = Some(main.player_view());
+        (self.guest_view, self.hint) = (Some(main.player_view()), main.hint);
         self.view = CullView { eye: moved(main.view.eye), radius: main.view.radius };
         self.run_tick(ObjectTick::step(main.tick_index))?;
+        main.hint = self.hint;
         let damage = std::mem::take(&mut self.guest_damage);
         if damage > 0 {
             main.player_health.hit(damage);
@@ -1290,6 +1295,11 @@ impl FrameState {
         }
         self.event_runtime = events;
         self.let_go();
+    }
+
+    /// The advice on the screen.
+    pub fn hint(&self) -> Option<Hint> {
+        self.hint
     }
 
     pub fn events(&self) -> Option<&EventRuntime> {
@@ -3438,11 +3448,15 @@ impl FrameState {
         if self.guest.is_none() && self.realm.step(TICK_TIME_MULT) {
             self.apply_realm_geometry();
         }
+        if self.guest_view.is_none() {
+            self.hint = self.hint.and_then(|hint| hint.tick(self.world.level.unit_id, self.puppet.is_some()));
+        }
         // The scripts begin when everything they name is there.
         if self.spawn_queue.is_empty()
             && let Some(mut events) = self.event_runtime.take()
         {
             events.poll(self);
+            self.hint = events.hint();
             self.set_terrain(events.terrain());
             for (home, order) in events.take_orders() {
                 let switch = self.switches.iter_mut().find(|(_, switch)| switch.home == home);
