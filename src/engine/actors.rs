@@ -833,6 +833,13 @@ pub(crate) fn slerp_pose(from: &SlotPose, to: &SlotPose, t: f32) -> SlotPose {
     out
 }
 
+/// Whether the player stands on something, and whether he walks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Footing {
+    pub grounded: bool,
+    pub moving: bool,
+}
+
 /// A clip the player's state asks for instead of the motion map's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StateClip {
@@ -885,6 +892,8 @@ pub struct ActorAnimation {
     labels: ClipLabels,
     selector: ClipSelector,
     last_position: [i32; 3],
+    /// The player's, by the simulation.
+    footing: Option<Footing>,
     last_tick: Option<u64>,
     sections: Option<SectionPlan>,
     /// Section-0 clip shown by the last `poses` call, the pose it produced and
@@ -1097,6 +1106,7 @@ impl ActorAnimation {
             cutscene_held: false,
             labels,
             last_position: [0; 3],
+            footing: None,
             last_tick: None,
             sections: None,
             playing: None,
@@ -1155,10 +1165,10 @@ impl ActorAnimation {
     /// Observe the actor's position once per simulation tick.
     ///
     /// Consecutive renders of the same tick reuse the cached state, so a static
-    /// actor cannot flicker between idle and moving. A movement sample uses the
-    /// integer position delta the engine already keeps: horizontal delta is the
-    /// walk signal, non-zero vertical delta is ascending/falling, and the return
-    /// to a zero vertical delta is the touchdown the landing window consumes.
+    /// actor cannot flicker between idle and moving. The player's footing is
+    /// the simulation's (`follow_player`). For the others the position tells: a horizontal delta is
+    /// the walk signal, and a vertical delta that is no slope is
+    /// ascending/falling.
     pub fn observe(&mut self, tick: u64, position: [i32; 3]) -> Option<usize> {
         if self.last_tick == Some(tick) {
             return self.selector.clip_opt();
@@ -1171,8 +1181,9 @@ impl ActorAnimation {
                 let dx = position[0] - self.last_position[0];
                 let dy = position[1] - self.last_position[1];
                 let dz = position[2] - self.last_position[2];
-                let grounded = dz == 0;
-                let moving = dx != 0 || dy != 0;
+                // The height changes at every step on a slope too.
+                let slope = dz.abs() <= dx.abs() + dy.abs();
+                let Footing { grounded, moving } = self.footing.unwrap_or(Footing { grounded: slope, moving: dx != 0 || dy != 0 });
                 self.selector
                     .observe_signals(tick, grounded, moving, i64::from(dz));
             }
@@ -1727,8 +1738,11 @@ impl ActorAnimations {
     }
 
     /// Pass the clip of the player's state on to the actor that draws him.
-    pub fn follow_player(&mut self, player: Option<LiveId>, tick: u64, clip: Option<StateClip>) {
-        let actor = self.resolved.iter_mut().find(|actor| Some(actor.id) == player);
+    pub fn follow_player(&mut self, player: Option<LiveId>, tick: u64, clip: Option<StateClip>, footing: Footing) {
+        let mut actor = self.resolved.iter_mut().find(|actor| Some(actor.id) == player);
+        if let Some(actor) = &mut actor {
+            actor.footing = Some(footing);
+        }
         if let Some(actor) = actor.filter(|actor| actor.has_sections() && !actor.cutscene_held) {
             actor.force_clip(tick, clip);
         }
@@ -2241,6 +2255,25 @@ mod tests {
             Some(0),
             "the other actor keeps its own walk clip"
         );
+        assert_eq!(second.observe(3, [12, 0, 3]), Some(0), "up a slope it still walks");
+    }
+
+    #[test]
+    fn a_player_who_walks_on_uneven_ground_does_not_jump() {
+        let labels = ClipLabels { idle: Some(0), walk: Some(1), jump_up: Some(2), fall: Some(3), land: Some(4) };
+        let id = LiveId { index: 0, generation: 0 };
+        let actor = ActorAnimation::new(id, "raziel".to_string(), "RAZIEL.SRA".to_string(), multi_clip_animation(&[(2, 100); 5]), labels);
+        let mut actors = super::ActorAnimations { resolved: vec![actor], unresolved: Vec::new() };
+        let mut clip_at = |tick, position, grounded, moving| {
+            actors.follow_player(Some(id), tick, None, super::Footing { grounded, moving });
+            actors.resolved[0].observe(tick, position)
+        };
+        clip_at(0, [0; 3], true, false);
+        for (tick, height) in [(1, 9), (2, 40), (3, 12), (4, 12)] {
+            assert_eq!(clip_at(tick, [4 * tick as i32, 0, height], true, true), Some(1), "tick {tick}");
+        }
+        assert_eq!(clip_at(5, [16, 0, 12], true, true), Some(1), "against a wall");
+        assert_eq!(clip_at(6, [16, 0, 0], false, true), Some(3), "off a ledge");
     }
 
     #[test]

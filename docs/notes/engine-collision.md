@@ -87,8 +87,13 @@ hash order. There is no `HashMap` or `HashSet` on this path; 512 units is about
 4. The sweep advances by truncated integer progress, so the center stops
    strictly before the contact. The leftover delta is projected onto the
    contact tangent and swept again, up to four times. A diagonal push
-   therefore slides along the wall instead of sticking or stopping.
-5. `Y` is not touched by this horizontal sweep. The vertical resolver runs
+   therefore slides along the wall instead of sticking or stopping. The
+   projection is rounded, so it may point into the wall by a few subunits
+   (`SLIDE_SLACK`); that is no contact.
+5. The end is rounded to whole units, which can leave the body a little inside
+   the wall. More than one unit deep, it is moved out again, at most
+   `MAX_PUSH_OUT` units a tick and never into another wall.
+6. `Y` is not touched by this horizontal sweep. The vertical resolver runs
    afterwards, at the resolved `X`/`Z`.
 
 ## Vertical resolution (gravity, ground, ceilings, landing and jump)
@@ -225,6 +230,8 @@ Synthetic only; no game file is read by the suite.
   earliest contact as a brute-force narrow pass;
 - a single sweep stops at the radius; 100 forward ticks never cross the wall;
 - a diagonal push slides and keeps making progress;
+- the same against a wall at each of 360 angles, pushed at 30 and 50 degrees
+  from either side, without ever ending up in the wall;
 - a floor-only or empty mesh never blocks horizontally;
 - zero input with a wall keeps the collision-free digest;
 - the same walled input script replays identical positions and digests;

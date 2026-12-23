@@ -4281,7 +4281,7 @@ impl PlayApp {
         self.actors.follow_cast(self.frame.cast(), |host, body| lent_clips(assets, bigfile, host, body));
         let borrowed = self.borrowed_animation();
         self.actors.lend_player(player, borrowed);
-        self.actors.follow_player(player, tick, self.frame.player_clip().map(Into::into));
+        self.actors.follow_player(player, tick, self.frame.player_clip().map(Into::into), self.frame.player_footing());
         let mut poses = self.actors.poses(
             self.frame.live(),
             tick,
@@ -5192,7 +5192,7 @@ mod tests {
     fn wall_world() -> World {
         let mut world = free_world();
         world.collision = CollisionMesh::from_room_triangles(
-            &[[-100, 2, -100], [100, 2, -100], [0, 2, 100]],
+            &[[-100, 16, -100], [100, 16, -100], [0, 16, 100]],
             &[[0, 1, 2]],
         );
         world

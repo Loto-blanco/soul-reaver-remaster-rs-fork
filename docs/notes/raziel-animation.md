@@ -75,6 +75,12 @@ the torso. The engine has no held objects yet.
 
 ## 3b. Landing (CONFIRMED)
 
+The engine takes "on the ground" and "walking" from the simulation
+(`FrameState::player_footing`), not from the change in height: that changes at
+every step on a slope. Off the ground without a jump, the fall clip waits until
+he falls faster than `-32` (4 ticks), so that a crack or a low step does not
+show it; the wait is ours.
+
 There is no landing clip. When the fall state touches ground it switches to
 the idle state, passing the jump record's landing interpolation (`[9]`, **10**
 frames in every shipped record). The idle animation starts there and keeps
