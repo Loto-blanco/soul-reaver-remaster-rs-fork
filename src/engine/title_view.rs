@@ -165,7 +165,7 @@ impl TitleView {
     }
 
     /// A picture of the game, read once.
-    fn picture(&mut self, name: &str) -> Option<TextureHandle> {
+    pub(super) fn picture(&mut self, name: &str) -> Option<TextureHandle> {
         if !self.pictures.contains_key(name) {
             let image = dds::load_texture(self.game.join(name)).ok().map(|texture| match texture {
                 LoadedTexture::Rgba8(image) => image,

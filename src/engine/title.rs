@@ -258,11 +258,10 @@ impl Title {
                 line(CONTROL_OPTIONS, Does::Open(Page::Control)),
                 done(),
             ],
-            // The engine has no compass, no signs by the things that can be
-            // used and no days.
+            // The engine has no signs by the things that can be used and no days.
             Page::Game => vec![
                 line(GAME_OPTIONS, Does::Nothing),
-                with(COMPASS, flag(false), Does::Nothing),
+                with(COMPASS, flag(set.compass), Does::Change(Setting::Compass)),
                 with(HINTS, flag(set.hints), Does::Change(Setting::Hints)),
                 with(NEAR_HINTS, flag(false), Does::Nothing),
                 with(DAY, flag(false), Does::Nothing),
@@ -575,10 +574,10 @@ mod tests {
         assert_eq!((title.shown()[1].0.as_str(), title.settings.sound), ("line 44 9", 9));
         title.press(Press::Back);
         open(&mut title, Page::Game);
-        assert_eq!(title.shown()[1].1, Look::Grey, "there is no compass");
-        assert_eq!(title.shown()[2], ("line 293 line 290".to_string(), Look::Chosen));
+        assert_eq!(title.shown()[3].1, Look::Grey, "there are no signs");
+        assert_eq!(title.shown()[1], ("line 292 line 290".to_string(), Look::Chosen));
         title.press(Press::Right);
-        assert_eq!(title.shown()[2].0, "line 293 line 291");
+        assert_eq!(title.shown()[1].0, "line 292 line 291");
     }
 
     #[test]

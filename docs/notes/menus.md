@@ -106,8 +106,7 @@ Only the left and right arrows change a value.
 ## 7. What the engine does not have yet
 
 - Saved games: every slot is empty, and choosing one does nothing.
-- The compass, the hints about what can be used, the day and night, the vibration
-  and the pages of the keys: their items show as not ready.
+- The hints about what can be used, the day and night, the vibration and the pages of the keys: their items show as not ready.
 - There is no launcher, so both ways out close the window.
 - The version of the game in the corner, the company logos and the intro film.
 - The keys cannot be changed, and the pad is not read.
