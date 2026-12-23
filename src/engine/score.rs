@@ -88,6 +88,8 @@ const BRIDGE_BANK: usize = 1;
 /// sides of the device's next one.
 pub struct Tune {
     pub music: Music,
+    /// How loud the options have it.
+    pub gain: f32,
     at: f64,
     before: [i16; 2],
     after: [i16; 2],
@@ -95,7 +97,7 @@ pub struct Tune {
 
 impl Default for Tune {
     fn default() -> Self {
-        Self { music: Music::default(), at: 1.0, before: [0; 2], after: [0; 2] }
+        Self { music: Music::default(), gain: 1.0, at: 1.0, before: [0; 2], after: [0; 2] }
     }
 }
 
@@ -110,7 +112,7 @@ impl Tune {
             }
             let [left, right] = [0, 1].map(|side| {
                 let (before, after) = (f64::from(self.before[side]), f64::from(self.after[side]));
-                ((before + (after - before) * self.at) / 32768.0) as f32
+                ((before + (after - before) * self.at) / 32768.0) as f32 * self.gain
             });
             if let [first, second, ..] = frame {
                 *first += left;
@@ -201,6 +203,10 @@ impl Score {
             units: HashMap::new(),
             modifiers: 0,
         }
+    }
+
+    pub fn set_gain(&mut self, gain: f32) {
+        self.tune.lock().unwrap_or_else(PoisonError::into_inner).gain = gain;
     }
 
     /// The track and the flags of a unit, read once.

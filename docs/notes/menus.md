@@ -1,4 +1,4 @@
-# The title and the main menu
+# The title, the menus and the pause
 
 What the original shows before a game, and how the engine does it. Everything
 is read from the user's own install: `PIX\*.DDS`, `TEX\FONT*.DDS`,
@@ -6,7 +6,8 @@ is read from the user's own install: `PIX\*.DDS`, `TEX\FONT*.DDS`,
 them is in this repository.
 
 Code: `src/engine/title.rs` (pages, keys, fades, faces),
-`src/engine/title_view.rs` (drawing), `src/engine/letters.rs` (letters).
+`src/engine/title_view.rs` (drawing), `src/engine/letters.rs` (letters),
+`src/engine/settings.rs` (what the options keep).
 
 ## 1. The screen
 
@@ -43,7 +44,7 @@ A text that these letters cannot write uses the window's own font.
 ## 3. The title
 
 - Two lines around x = 325, on the base lines 153 and 165, at size 0.48 (0.35
-  in one language): the word of line `0x22` and the key.
+  in French): the word of line `0x22` and the key.
 - Their colour goes from grey (192, 210, 210) to yellow (192, 192, 64) and back in
   60 frames: 10 still, 20 to change, 10 still, 20 to go back.
 - The key takes 20 frames to go to black. The menu takes 20 to come from it.
@@ -52,7 +53,7 @@ A text that these letters cannot write uses the window's own font.
 
 | Fact | Status |
 |---|---|
-| Main menu: around x = 121 from y = 30, 190 wide, 14 for each line and 2 between items; one language begins 2 higher (which one: not known) | CONFIRMED |
+| Main menu: around x = 121 from y = 30, 190 wide, 14 for each line and 2 between items; Spanish begins 2 higher | CONFIRMED |
 | Items: start `0x2E`, load `0x16`, options `0x1F`, launcher `0x199`, quit `0x26` | CONFIRMED |
 | Up and down go round and pass over what cannot be chosen. Back leaves every page but the first | CONFIRMED |
 | Chosen (128, 128, 128), plain (64, 64, 64), heading (88, 88, 104), not ready (16, 16, 24), where 128 is the letter as it is | CONFIRMED |
@@ -68,10 +69,45 @@ waits 6 seconds. Then it has one chance in 1500 on each frame to change: it goes
 through its pictures, two frames each, and stays with eyes open until the same
 chance takes it back.
 
-## 5. What the engine does not have yet
+## 5. The pause
+
+`Esc` holds the game with the player's camera. The picture stays, its sounds and
+voices wait and the music goes on (INFERRED).
+
+| Fact | Status |
+|---|---|
+| Around x = 256 from y = 60, 256 wide, for it and for the options opened from it | CONFIRMED |
+| Items: `0x21` as heading, resume `0x27`, save `0x29`, options `0x1F`, quit `0x26`. Quitting asks first: `0x25`, no `0x1A`, yes `0x3C` | CONFIRMED |
+| Back on the first page resumes | CONFIRMED |
+| A panel goes behind the text, 12 points past it at the sides and 5 above and below. It halves the picture twice. Its corners go down 40, 30, 20, 15, 10, 8, 6, 5, 4, 3, 2, 2, 1, 1, 1, 0 points, one column each | CONFIRMED |
+
+Quitting goes to the title, and a game started from there is a new one.
+
+## 6. The options
+
+Only the left and right arrows change a value.
+
+| Page | Items |
+|---|---|
+| `0x11E` | compass `0x124`, hints `0x125`, hints about what can be used `0x126`, day and night `0x127` |
+| `0x11F` | sound `0x2C`, music `0x18`, speech `0x39`, from 0 to 10 |
+| `0x120` | language `0x12B`, speech `0x39`, subtitles `0x12A` |
+| `0x121` | keyboard `0x5A`, pad and vibration (`COMMON.TXT`), sensitivity `0x133` from 1 to 10, the two axes `0x135` and `0x134` |
+
+- A volume `n` is `(127 n + 9) / 10` of 127, and it is squared (CONFIRMED for
+  speech; the drivers square the others).
+- The languages go round in the order EN, DE, FR, IT, ES, JA, CN, RU, PT. There are
+  no voices in Chinese.
+- The values are kept in `.sr1_settings.txt`, in the user's folder. `--lang` goes
+  over the languages in it. A headless run does not read it.
+- The values it starts with (volumes at 10, sensitivity 5) are ours. 5 is the speed
+  the mouse had.
+
+## 7. What the engine does not have yet
 
 - Saved games: every slot is empty, and choosing one does nothing.
-- The options: the item shows as not ready.
+- The compass, the hints about what can be used, the day and night, the vibration
+  and the pages of the keys: their items show as not ready.
 - There is no launcher, so both ways out close the window.
 - The version of the game in the corner, the company logos and the intro film.
 - The keys cannot be changed, and the pad is not read.

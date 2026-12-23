@@ -66,6 +66,7 @@ pub mod subtitles;
 pub mod hint;
 /// The original's letters, the title and the main menu.
 pub mod letters;
+pub mod settings;
 pub mod title;
 pub mod title_view;
 /// The camera that follows Raziel.
