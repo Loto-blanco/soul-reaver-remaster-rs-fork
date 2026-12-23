@@ -126,6 +126,26 @@ const GLYPH: usize = 36;
 const CUT: usize = 28;
 /// From here on the characters are the buttons of a pad.
 const PAD: u32 = 0x12_0000;
+/// The buttons of an Xbox pad in their order. The other pads come after them.
+const BUTTONS: [&str; 18] = [
+    "home", "a", "b", "x", "y", "dpad", "dpad-up", "dpad-right", "dpad-down", "dpad-left", "lb", "rb", "lt", "rt", "lstick", "rstick",
+    "view", "menu",
+];
+
+/// The characters of a text. A button of the pad is one: `<joy-a>`.
+fn characters(text: &str) -> impl Iterator<Item = u32> + '_ {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        let tag = rest.strip_prefix("<joy-").and_then(|tag| tag.split_once('>'));
+        if let Some((button, after)) = tag.and_then(|(name, after)| Some((BUTTONS.iter().position(|known| *known == name)?, after))) {
+            rest = after;
+            return Some(PAD + button as u32);
+        }
+        let letter = rest.chars().next()?;
+        rest = &rest[letter.len_utf8()..];
+        Some(letter as u32)
+    })
+}
 
 impl Serif {
     /// Glyphs in the order of their characters, from the space on, and after
@@ -157,17 +177,17 @@ impl Serif {
     }
 
     pub fn writes(&self, text: &str) -> bool {
-        text.chars().all(|letter| self.glyph(letter).is_some())
+        characters(text).all(|letter| self.glyph(letter).is_some())
     }
 
-    fn glyph(&self, letter: char) -> Option<&(u32, f32, Vec<[i32; 3]>)> {
-        self.glyphs.binary_search_by_key(&(letter as u32), |glyph| glyph.0).ok().map(|at| &self.glyphs[at])
+    fn glyph(&self, letter: u32) -> Option<&(u32, f32, Vec<[i32; 3]>)> {
+        self.glyphs.binary_search_by_key(&letter, |glyph| glyph.0).ok().map(|at| &self.glyphs[at])
     }
 
     /// The cuts of `text`, from its base line, and how wide it is.
     pub fn lay(&self, text: &str) -> (Vec<Cut>, f32) {
         let (mut cuts, mut pen) = (Vec::new(), 0.0);
-        for (_, wide, pieces) in text.chars().filter_map(|letter| self.glyph(letter)) {
+        for (_, wide, pieces) in characters(text).filter_map(|letter| self.glyph(letter)) {
             for &[cut, x, y] in pieces {
                 let Some(&[sheet, u, v, width, height, right, down]) = self.cuts.get(cut as usize) else { continue };
                 cuts.push(Cut {
@@ -228,6 +248,14 @@ pub(crate) mod tests {
         let (cuts, wide) = letters.serif.lay("Hi");
         assert_eq!((cuts[1].to, cuts[1].sheet, wide), ([11.0, -15.0], 1, 20.0));
         assert!(Letters::of(&[0; 4096]).gothic.cuts.is_empty(), "another file");
+    }
+
+    #[test]
+    fn a_button_of_the_pad_is_one_letter() {
+        let read = |text: &str| characters(text).collect::<Vec<_>>();
+        assert_eq!(read("<joy-a>+<joy-menu>"), [PAD + 1, '+' as u32, PAD + 17]);
+        assert_eq!(read("<joy-z>").len(), 7, "not a button");
+        assert_eq!(read("é<"), ['é' as u32, '<' as u32]);
     }
 
     #[test]

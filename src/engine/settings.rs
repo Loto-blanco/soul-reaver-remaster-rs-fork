@@ -31,6 +31,8 @@ pub struct Settings {
     /// The saved game used last, from 0.
     pub slot: usize,
     pub keys: Keys,
+    /// The buttons of the pad.
+    pub pad: Keys,
 }
 
 /// One that the options change.
@@ -65,6 +67,7 @@ impl Default for Settings {
             voices: 0,
             slot: 0,
             keys: Keys::default(),
+            pad: Keys::pad(),
         }
     }
 }
@@ -157,6 +160,8 @@ impl Settings {
                 name => {
                     if let Some(action) = name.strip_prefix("key_") {
                         settings.keys.read(action, value);
+                    } else if let Some(action) = name.strip_prefix("pad_") {
+                        settings.pad.read(action, value);
                     }
                 }
             }
@@ -166,7 +171,7 @@ impl Settings {
 
     fn text(&self) -> String {
         format!(
-            "sound={}\nmusic={}\nspeech={}\nsensitivity={}\ncompass={}\nhints={}\nsubtitles={}\ninvert_across={}\ninvert_up={}\ntexts={}\nvoices={}\nslot={}\n{}",
+            "sound={}\nmusic={}\nspeech={}\nsensitivity={}\ncompass={}\nhints={}\nsubtitles={}\ninvert_across={}\ninvert_up={}\ntexts={}\nvoices={}\nslot={}\n{}{}",
             self.sound,
             self.music,
             self.speech,
@@ -179,7 +184,8 @@ impl Settings {
             LANGUAGES[self.texts],
             LANGUAGES[self.voices],
             self.slot,
-            self.keys.text(),
+            self.keys.text("key"),
+            self.pad.text("pad"),
         )
     }
 }
@@ -197,6 +203,8 @@ mod tests {
     fn what_is_saved_comes_back_and_what_is_wrong_does_not_break_it() {
         let mut settings = Settings { music: 3, slot: 31, hints: false, invert_up: true, ..Settings::default() };
         settings.speak("ES");
+        settings.pad.read("4", "joy-x");
+        assert_ne!(settings.pad, Keys::pad());
         assert_eq!(Settings::parse(&settings.text()), settings);
         let odd = Settings::parse("sound=99\nmusic=loud\nvoices=CN\ntexts=XX\nrubbish\nsensitivity=0\nslot=32");
         assert_eq!(odd, Settings { sensitivity: 1, ..Settings::default() });

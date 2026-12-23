@@ -1,24 +1,32 @@
-//! The keys and mouse buttons that move Raziel, as the player chose them
-//! (`docs/notes/menus.md` §7).
+//! The keys, mouse buttons and buttons of a pad that move Raziel, as the player
+//! chose them (`docs/notes/menus.md` §7).
 
 use winit::event::MouseButton;
 use winit::keyboard::{Key, NamedKey};
 
 use crate::engine::input::InputButton;
+use crate::engine::pad::PadButton;
 
-/// A key or a button of the mouse: its number in the original's list.
+/// A key, a button of the mouse or one of a pad. The keys have the number they
+/// have in the original's list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeyId(u8);
 
 const FUNCTIONS: u8 = 62;
-const NAMES: [&str; 95] = [
+/// The first button of a pad.
+const PAD: u8 = 95;
+const NAMES: [&str; 111] = [
     "Left", "Right", "Up", "Down", "Space", "Tab", "Enter", "Esc", "Shift", "Ctrl", "Alt", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
     "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
     "Num 0", "Num 1", "Num 2", "Num 3", "Num 4", "Num 5", "Num 6", "Num 7", "Num 8", "Num 9", "Num +", "Num -", "Num *", "Num /", "Num .",
     "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
     "-", "+", "[", "]", "/", "\\", ",", ".", "~", ":", "'", "PgUp", "PgDn", "Home", "End", "Del", "Ins", "Backspace",
     "Mouse L", "Mouse R", "Mouse M",
+    "joy-a", "joy-b", "joy-x", "joy-y", "joy-lb", "joy-rb", "joy-lt", "joy-rt", "joy-view",
+    "joy-menu", "joy-lstick", "joy-rstick", "joy-dpad-up", "joy-dpad-down", "joy-dpad-left", "joy-dpad-right",
 ];
+/// The first of the pad that the game keeps for itself, and all after it.
+const PAD_KEPT: u8 = PAD + 9;
 
 impl KeyId {
     pub const ESCAPE: Self = Self(7);
@@ -89,13 +97,45 @@ impl KeyId {
         })
     }
 
+    pub fn of_pad(button: PadButton) -> Option<Self> {
+        Self::named(match button {
+            PadButton::A => "joy-a",
+            PadButton::B => "joy-b",
+            PadButton::X => "joy-x",
+            PadButton::Y => "joy-y",
+            PadButton::LeftBumper => "joy-lb",
+            PadButton::RightBumper => "joy-rb",
+            PadButton::LeftTrigger => "joy-lt",
+            PadButton::RightTrigger => "joy-rt",
+            PadButton::View => "joy-view",
+            PadButton::Menu => "joy-menu",
+            PadButton::LeftStick => "joy-lstick",
+            PadButton::RightStick => "joy-rstick",
+            PadButton::Up => "joy-dpad-up",
+            PadButton::Down => "joy-dpad-down",
+            PadButton::Left => "joy-dpad-left",
+            PadButton::Right => "joy-dpad-right",
+        })
+    }
+
     pub fn name(self) -> &'static str {
         NAMES[self.0 as usize]
     }
 
-    /// Whether an action can have it: Enter, Esc and the F keys are the game's.
+    fn is_pad(self) -> bool {
+        self.0 >= PAD
+    }
+
+    /// How a text has it: `[E]`, or `<joy-a>`, which the letters show as the
+    /// button.
+    pub fn label(self) -> String {
+        if self.is_pad() { format!("<{}>", self.name()) } else { format!("[{}]", self.name()) }
+    }
+
+    /// Whether an action can have it: Enter, Esc and the F keys are the game's,
+    /// and so are the cross, the sticks and the menu button.
     fn free(self) -> bool {
-        !matches!(self.0, 6 | 7) && !(FUNCTIONS..FUNCTIONS + 12).contains(&self.0)
+        self.0 < PAD_KEPT && !matches!(self.0, 6 | 7) && !(FUNCTIONS..FUNCTIONS + 12).contains(&self.0)
     }
 }
 
@@ -168,6 +208,20 @@ impl Default for Keys {
 }
 
 impl Keys {
+    /// The buttons of the pad, as the original has them.
+    pub fn pad() -> Self {
+        let names = [
+            "joy-dpad-up", "joy-dpad-left", "joy-dpad-down", "joy-dpad-right", "joy-a", "joy-x", "joy-b", "joy-y", "joy-lb", "joy-lt",
+            "joy-rt", "joy-rb", "joy-view",
+        ];
+        Self(names.map(|name| KeyId::named(name).unwrap_or(KeyId::ESCAPE)))
+    }
+
+    /// Whether they are the pad's.
+    fn is_pad(&self) -> bool {
+        self.0[0].is_pad()
+    }
+
     pub fn of(&self, action: Action) -> KeyId {
         self.0[action as usize]
     }
@@ -180,7 +234,7 @@ impl Keys {
     /// Give a key to an action. The one that had it takes the old key.
     /// Returns whether it can be given.
     pub fn assign(&mut self, action: Action, key: KeyId) -> bool {
-        if !key.free() {
+        if !key.free() || key.is_pad() != self.is_pad() {
             return false;
         }
         let old = std::mem::replace(&mut self.0[action as usize], key);
@@ -200,8 +254,9 @@ impl Keys {
         }
     }
 
-    pub fn text(&self) -> String {
-        ACTIONS.iter().map(|action| format!("key_{}={}\n", *action as u8, self.of(*action).name())).collect()
+    /// The lines of [`Self::read`], which begin with `name`.
+    pub fn text(&self, name: &str) -> String {
+        ACTIONS.iter().map(|action| format!("{name}_{}={}\n", *action as u8, self.of(*action).name())).collect()
     }
 }
 
@@ -220,6 +275,23 @@ mod tests {
     }
 
     #[test]
+    fn the_pad_has_its_own_and_keeps_the_cross() {
+        let mut pad = Keys::pad();
+        let id = |button| KeyId::of_pad(button).expect("a button");
+        assert_eq!(pad.button(id(PadButton::X)), Some(InputButton::Action));
+        assert_eq!((pad.button(id(PadButton::Up)), pad.button(id(PadButton::LeftBumper))), (Some(InputButton::Forward), None));
+        assert!(pad.assign(Action::Jump, id(PadButton::B)));
+        assert_eq!((pad.of(Action::Devour).label(), pad.of(Action::Jump).label()), ("<joy-a>".to_string(), "<joy-b>".to_string()));
+        for kept in [PadButton::Menu, PadButton::LeftStick, PadButton::RightStick, PadButton::Up, PadButton::Right] {
+            assert!(!pad.assign(Action::Jump, id(kept)), "{kept:?}");
+        }
+        assert!(pad.assign(Action::Jump, id(PadButton::View)));
+        let key = KeyId::named("E").expect("a key");
+        assert_eq!(key.label(), "[E]");
+        assert!(!pad.assign(Action::Jump, key) && !Keys::default().assign(Action::Jump, id(PadButton::A)));
+    }
+
+    #[test]
     fn no_key_is_for_two_actions_and_some_are_for_none() {
         let mut keys = Keys::default();
         let named = |name: &str| KeyId::named(name).expect("a key");
@@ -232,7 +304,7 @@ mod tests {
         assert_eq!(keys.button(named("W")), None);
 
         let mut back = Keys::default();
-        for line in keys.text().lines() {
+        for line in keys.text("key").lines() {
             let (action, key) = line.strip_prefix("key_").and_then(|line| line.split_once('=')).expect("a line");
             back.read(action, key);
         }

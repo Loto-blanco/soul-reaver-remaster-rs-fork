@@ -31,6 +31,19 @@ long to say no. Without the focus of the window the pad does nothing (both ours)
 In the menus `A` accepts and `B` goes back. That the menu button accepts there
 too is ours.
 
+The options have a page to change them, like the one of the keys (`menus.md` §7):
+
+| Fact | Status |
+|---|---|
+| Heading `CTRL_CONF_CONTROLLER` of `COMMON.TXT`, and the same lines without the four directions | CONFIRMED |
+| The cross, both sticks and the menu button cannot be chosen. `Esc` leaves the old one | CONFIRMED |
+| A button is written `<joy-a>`, without brackets, and the serif letters show its picture: from character `0x120000` on, home, `A`, `B`, `X`, `Y`, cross, its four sides from the top clockwise, `LB`, `RB`, `LT`, `RT`, the two sticks, view, menu | CONFIRMED |
+| While the pad was used last, the prompts, the advice and the title show its buttons. The title has one line then, at y = 158 | CONFIRMED |
+| Here a key or a button of the mouse brings the keys back; moving the mouse does not | ours |
+
+The game has pictures for the PlayStation and Nintendo pads too. XInput does not
+tell which one it is, so the Xbox ones show, as in the original without Steam.
+
 ## 3. The left stick
 
 How far it is pushed goes from 0 to `0x1000`: 32 times a quick length of its two
@@ -70,7 +83,6 @@ across), and the options that turn the axes round count for both.
 
 ## 5. Not there yet
 
-- The page of the options with its buttons, their names in the advice and the
-  prompts, vibration, and `A` and `B` the other way round.
+- Vibration, and `A` and `B` the other way round.
 - Whether he jumps in another way from the slow gait is not read.
 - A real pad has not been tried: the tests give the numbers of one.
