@@ -3,7 +3,9 @@
 
 use crate::engine::live::LiveId;
 use crate::engine::monster_fight::Play;
+use crate::engine::perception::facing_toward;
 use crate::engine::player_physics::TIME_MULT_PER_TICK as T;
+use crate::monster_moves::Spikes;
 use crate::player_moves::Grips;
 
 /// He takes a stunned monster this near, within this height and in front of
@@ -48,18 +50,9 @@ pub fn upright(rotation: [i16; 3]) -> bool {
 /// angle the body flies along (monster convention), the one it then faces,
 /// and its flight; `None` when the marker is out of reach, too far aside or
 /// would need too steep a throw.
-pub fn aim(spikes: &crate::monster_moves::Spikes, from: [i32; 3], throw: i64, marker: &Impaler) -> Option<(i64, i64, Flight)> {
-    let gap = [0, 1, 2].map(|axis| i64::from(marker.position[axis]) - i64::from(from[axis]));
-    let squared: i64 = gap.iter().map(|part| part * part).sum();
-    let range = |limit: i16| i64::from(limit).pow(2);
-    if squared >= range(spikes.max_range) || squared <= range(spikes.min_range) {
-        return None;
-    }
-    let toward = crate::engine::perception::facing_toward(from, marker.position);
-    if fold(throw - toward).abs() >= i64::from(spikes.max_angle) {
-        return None;
-    }
-    let (mut speed, facing) = if upright(marker.rotation) {
+pub fn aim(spikes: &Spikes, from: [i32; 3], throw: i64, marker: &Impaler) -> Option<(i64, i64, Flight)> {
+    let toward = facing_toward(from, marker.position);
+    let (speed, facing) = if upright(marker.rotation) {
         (i64::from(spikes.min_speed), 0)
     } else {
         let back = (toward - 0x800) & 0xfff;
@@ -68,9 +61,29 @@ pub fn aim(spikes: &crate::monster_moves::Spikes, from: [i32; 3], throw: i64, ma
         }
         let tilt = fold(i64::from(marker.rotation[0]));
         let fast = i64::from(spikes.max_speed);
-        let speed = if tilt < 1 { fast + (fast - i64::from(spikes.min_speed)) * tilt / 0x380 } else { fast };
-        (speed, back)
+        (if tilt < 1 { fast + (fast - i64::from(spikes.min_speed)) * tilt / 0x380 } else { fast }, back)
     };
+    Some((toward, facing, reach(spikes, from, throw, marker.position, speed)?))
+}
+
+/// The same aim at a fire, a ray of sun or falling water at `target`: it flies
+/// there slowly and goes on facing where it was thrown from.
+pub fn aim_at(spikes: &Spikes, from: [i32; 3], throw: i64, target: [i32; 3]) -> Option<Flight> {
+    reach(spikes, from, throw, target, i64::from(spikes.min_speed))
+}
+
+/// The flight from `from` to `target` at `speed` or less, if it is in reach.
+fn reach(spikes: &Spikes, from: [i32; 3], throw: i64, target: [i32; 3], mut speed: i64) -> Option<Flight> {
+    let gap = [0, 1, 2].map(|axis| i64::from(target[axis]) - i64::from(from[axis]));
+    let squared: i64 = gap.iter().map(|part| part * part).sum();
+    let range = |limit: i16| i64::from(limit).pow(2);
+    if squared >= range(spikes.max_range) || squared <= range(spikes.min_range) {
+        return None;
+    }
+    let toward = facing_toward(from, target);
+    if fold(throw - toward).abs() >= i64::from(spikes.max_angle) {
+        return None;
+    }
     let rise = gap[2];
     if rise != 0 {
         let reach = (GRAVITY * squared / (rise * 2)).abs();
@@ -84,7 +97,7 @@ pub fn aim(spikes: &crate::monster_moves::Spikes, from: [i32; 3], throw: i64, ma
     if lift.abs() >= i64::from(spikes.max_lift) {
         return None;
     }
-    Some((toward, facing, Flight::along(toward - 0x400, speed + 1, lift)))
+    Some(Flight::along(toward - 0x400, speed + 1, lift))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,7 +181,7 @@ impl Flight {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -185,8 +198,8 @@ mod tests {
         assert!(flight.fall() < -40);
     }
 
-    fn spikes() -> crate::monster_moves::Spikes {
-        crate::monster_moves::Spikes { min_range: 640, max_range: 3200, max_angle: 300, min_speed: 90, max_speed: 500, max_lift: 200 }
+    pub(crate) fn spikes() -> Spikes {
+        Spikes { min_range: 640, max_range: 3200, max_angle: 300, min_speed: 90, max_speed: 500, max_lift: 200 }
     }
 
     /// Where a flight from `from` crosses the height `z` coming down.

@@ -169,7 +169,10 @@ variant's six spike values (file `+0x42`, all monsters alike):
   gravity (-8 a frame). Past the fastest up, the marker is skipped.
 - The body flies straight at it. An upright marker turns the body to 0;
   another turns it to face back.
-- With no marker found, the throw is the usual one (`vampire-grab.md`).
+- With no marker found, it looks for the first object of the level that gives fire, sun
+  or water (§5), also for a monster that does not fear it. The distances and the widest
+  turn are the same. It flies there at the slowest speed, or less, and is not turned.
+- With nothing found, the throw is the usual one (`vampire-grab.md`).
 
 **The impaling.** Flying, when the body lands, or hits a face of the level,
 within three radii of its widest body sphere of a free marker:
@@ -185,7 +188,7 @@ within three radii of its widest body sphere of a free marker:
 ## 7. In the engine
 
 - `MonsterMoves` reads `Spikes` and the bone 3 rest position (`impaled_at`).
-- `grip::aim` is the aim.
+- `grip::aim` is the aim at a marker, and `grip::aim_at` at a fire, sun or water.
 - `FrameState::throw_monster` tries the unit's free markers first.
 - `FrameState::impale_on_marker` runs when a flying body lands or is blocked.
 - `MonsterBrain::impale` is state 29. The body goes 246 ticks after its clip
@@ -237,7 +240,6 @@ within three radii of its widest body sphere of a free marker:
 - The marks that the fire leaves on the skin while it burns are missing. In a unit seen
   through a doorway the dead body is not black.
 - Not reproduced:
-  - throws aimed at sun, fire or water objects;
   - a soul that is never born, which fades the body;
   - the marker's tilt on the body (it only turns).
 - The monster sinks and floats by its own physics in the original. Here it
