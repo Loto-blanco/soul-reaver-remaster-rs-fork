@@ -454,9 +454,46 @@ pub fn grasped(at: [i32; 3], yaw: f32, bone: &PoseMatrix) -> ([i32; 3], [i16; 3]
     (there.translation.map(|axis| axis.round() as i32), pose::placed_angles(there.rotation))
 }
 
+/// Where a body he holds is drawn, and its angles: its bone 3 in his hand and
+/// its bone 2 turned as the hand is (`docs/notes/vampire-grab.md` §2).
+pub fn clutched(at: [i32; 3], yaw: f32, hand: &PoseMatrix, body: &[PoseMatrix]) -> Option<([i32; 3], [i16; 3])> {
+    let stand = PoseMatrix {
+        rotation: pose::rotation_from_binary_angles(0.0, 0.0, yaw),
+        translation: at.map(|axis| axis as f32),
+        ..PoseMatrix::identity()
+    };
+    let there = stand.then(hand);
+    let back = crate::monster_moves::hung_from(body)?.map(|axis| -axis);
+    let place = there.then(&PoseMatrix { translation: back, ..PoseMatrix::identity() });
+    let straight = [0, 1, 2].map(|row| [0, 1, 2].map(|column| body[2].rotation[column][row]));
+    Some((place.translation.map(|axis| axis.round() as i32), pose::placed_angles(pose::mat3_mul(there.rotation, straight))))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_body_in_his_hand_turns_with_it_and_hangs_by_its_bone_3() {
+        let node = |angles: [f32; 3], translation: [f32; 3]| PoseMatrix {
+            rotation: pose::rotation_from_binary_angles(angles[0], angles[1], angles[2]),
+            translation,
+            ..PoseMatrix::identity()
+        };
+        let hand = node([300.0, 900.0, 200.0], [40.0, -250.0, 700.0]);
+        let body = [PoseMatrix::identity(), PoseMatrix::identity(), node([100.0, 50.0, 700.0], [0.0, 10.0, 400.0]), node([0.0; 3], [5.0, 30.0, 650.0])];
+        let (at, turn) = clutched([1000, 2000, 30], 512.0, &hand, &body).expect("bones");
+        let stand = node([0.0, 0.0, 512.0], [1000.0, 2000.0, 30.0]).then(&hand);
+        let near = |a: [i32; 3], b: [f32; 3]| (0..3).all(|axis| (a[axis] as f32 - b[axis]).abs() < 3.0);
+        assert!(near(turned_point(at, turn, [5, 30, 650]), stand.translation));
+        let turned = pose::mat3_mul(pose::placed_turn(turn), body[2].rotation);
+        assert!((0..9).all(|cell| (turned[cell / 3][cell % 3] - stand.rotation[cell / 3][cell % 3]).abs() < 0.01), "{turned:?}");
+        // The game's own place for it is the same.
+        let point = crate::monster_moves::hung_from(&body).expect("bones").map(|axis| -axis);
+        let hung = hand.then(&node([0.0; 3], point)).translation.map(|axis| axis.round() as i32);
+        assert!(near(in_hand([1000, 2000, 30], 512 - 0x400, hung), at.map(|axis| axis as f32)));
+        assert!(clutched([0; 3], 0.0, &hand, &body[..3]).is_none());
+    }
 
     #[test]
     fn only_a_physical_object_of_the_weapon_family_is_a_weapon() {

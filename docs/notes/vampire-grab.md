@@ -29,7 +29,8 @@ the PC binary. The monster states are the KAIN2 `MonsterState` numbers.
 - His data block's pointer at file `+0x14` is a table of throw records. The
   seventh is a held monster's: `57, 6, …, 10`.
   - He plays clip 57 with blend 6 (section 2 stands, clip 0 with blend 3).
-  - When it ends, clip 55 loops with blend 3: he holds it.
+  - When it ends, clip 55 loops with blend 3, on his legs only (section 0). His torso
+    (section 1) stays at the end of clip 57, so he holds the monster over his head.
   - Byte 9 (10) is the blend back to the idle state.
 - A blow that lands on him makes him let go: it falls at power 10.
 - The attack button while he holds it throws it at power 100 (the binding is
@@ -40,9 +41,12 @@ the PC binary. The monster states are the KAIN2 `MonsterState` numbers.
 
 **State 10, in his grip:**
 - action 4, then action 14 (struggling) in a loop;
-- it faces him;
+- it hangs from his hand (CONFIRMED), linked to him at his bone 49 like a weapon:
+  - its bone 2 is turned as his bone 49 is;
+  - its bone 3 is where his bone 49 is. So its clip moves the body around the hand;
 - it breaks free when its combat block's `+0x08` ms have passed (state 14,
-  action 15, then it fights on).
+  action 15). It hangs from the hand until that clip ends. Then he lets go, and it
+  falls from there (state 4). He can still throw it in state 14.
 
 | Monster | Grip (variant 0 / others), ms |
 |---|---|
@@ -57,6 +61,7 @@ the PC binary. The monster states are the KAIN2 `MonsterState` numbers.
 | `sluagh`, `vwraith`, `kain` | 0: never taken |
 
 **`0x1000003`, the throw:**
+- it leaves from where it hangs, upright;
 - across at the power along his facing, up at 50;
 - falling by 8 a frame;
 - it turns back toward him;
@@ -103,12 +108,16 @@ as near as it moves across in a frame. It is put on the floor.
   14 and 15.
 - `FrameState::tick_grip`:
   - takes a stunned monster on the attack button, before the attack;
-  - holds it 200 in front of him.
+  - hangs it from his hand (`Grips::held_at`, `MonsterBrain::hung_by`) in states 10 and 14.
+- `play::hang_body` draws it turned with his hand (`weapons::clutched`).
+- `PlayerClip.kept` keeps his torso at the end of the grab.
 - `FrameState::tick_flights` moves the thrown body:
   - a wall stops it, and it drops when the clip of the blow ends (`MonsterBrain::falls`);
   - the floor lands it (`Flight::lands`).
 - Tests:
   - `a_stunned_vampire_in_his_grip_breaks_free_after_its_time`;
+  - `a_body_he_holds_hangs_from_his_hand_until_it_breaks_free`;
+  - `a_body_in_his_hand_turns_with_it_and_hangs_by_its_bone_3`;
   - `thrown_against_a_wall_it_is_hurt_and_lands`;
   - `a_throw_flies_about_twelve_hundred_across`;
   - `a_body_lands_a_little_above_the_floor_once_it_left_it`.
@@ -117,14 +126,19 @@ as near as it moves across in a frame. It is put on the floor.
   - he took it; clip 57 then 55;
   - the button threw it 1250 across, up to 136 above the floor;
   - it landed, rolled with its clip, and was stunned again.
+- Headless `huba17`, `huba16` and `cathy22`, with a temporary probe that put a `skinner`, a
+  `ronin` and a `wallcr` in his grip:
+  - the root of each hangs 280 to 415 above his feet;
+  - thrown, they fly from there, and land or hit a wall;
+  - left alone, they struggle, drop from the hand and land.
 - Headless `fill1`: a blow landed on him while he held a stunned `morlock`, and it fell at power 10 (the drop).
 
 ## Limits
 
-- He holds it 200 in front of him (INFERRED), not from his hand. The hold
-  clip plays on two sections; the original keeps section 1 on the grab's
-  last frame.
+- A monster without the bones or clips to hang by is held 200 in front of him (ours).
+- In the simulation the place of the hand changes at once from the grab to the hold. Only
+  the picture blends.
 - The flight's travel is truncated to whole units each tick, as in the original.
-- A throw leaves from the floor here, not from his hand. So the 100 of the floor only count
-  once the body has been higher than that (INFERRED).
+- The 100 of the floor only count once the body has been higher than that (ours). It matters
+  only for a body let go lower.
 - A monster placed in the air starts in state 4 too, but does not fall here.

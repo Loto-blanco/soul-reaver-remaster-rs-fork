@@ -158,6 +158,7 @@ impl Swing {
             serial: self.play.serial(),
             torso: self.running(),
             sections: None,
+            kept: false,
         })
     }
 }

@@ -849,6 +849,8 @@ pub struct StateClip {
     pub torso: bool,
     /// A clip for each section when they differ; `None` plays `clip` on all.
     pub sections: Option<[usize; 3]>,
+    /// The torso stays at the end of its clip.
+    pub kept: bool,
 }
 
 impl From<PlayerClip> for StateClip {
@@ -862,6 +864,7 @@ impl From<PlayerClip> for StateClip {
             serial: clip.serial,
             torso: clip.torso,
             sections: clip.sections,
+            kept: clip.kept,
         }
     }
 }
@@ -1337,10 +1340,12 @@ impl ActorAnimation {
         };
         let mut poses = self.clip_poses(clip, time, policy)?;
         if let Some(plan) = &self.sections {
-            for (range, &section_clip) in plan.ranges.iter().zip(clips.iter()).skip(1) {
+            let kept = self.forced.is_some_and(|(state, at)| state.kept && (state.clip, at) == (clip, start));
+            for (section, (range, &section_clip)) in plan.ranges.iter().zip(clips.iter()).enumerate().skip(1) {
                 if section_clip == clip {
                     continue;
                 }
+                let (time, policy) = if kept && section == 1 { (u64::MAX, PlaybackLoop::Once) } else { (time, policy) };
                 let Some(other) = self.clip_poses(section_clip, time, policy) else {
                     continue;
                 };
@@ -2711,7 +2716,7 @@ mod tests {
         assert_eq!(actor.playing.map(|(clip, _)| clip), Some(0));
 
         let once = crate::sra::PlaybackLoop::Once;
-        let state = |clip, interp_frames| super::StateClip { clip, interp_frames, first: 0, mode: once, leave_frames: 0, serial: 0, torso: false, sections: None };
+        let state = |clip, interp_frames| super::StateClip { clip, interp_frames, first: 0, mode: once, leave_frames: 0, serial: 0, torso: false, sections: None, kept: false };
         actor.force_clip(3, Some(state(34, 2)));
         actor.poses(3, fps, loop_);
         assert!(actor.blend.is_some(), "the switch interpolates from the idle pose");
@@ -2751,6 +2756,7 @@ mod tests {
             serial: 1,
             torso: false,
             sections: None,
+            kept: false,
         };
         assert!(actors.force_clip_by_name("UNDHOST", 5, Some(clip)));
         assert_eq!(actors.resolved()[0].forced, Some((clip, 5)));

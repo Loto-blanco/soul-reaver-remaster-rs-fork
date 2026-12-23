@@ -138,18 +138,24 @@ impl AttackClip {
 
     /// Where a point of a held weapon is at a clip time, in the model's frame.
     pub fn held_at(&self, point: [i32; 3], time: i64) -> Option<[i32; 3]> {
-        let place = |node: &[[i32; 4]; 3]| {
-            node.map(|row| ((0..3).map(|axis| i64::from(row[axis]) * i64::from(point[axis])).sum::<i64>() >> 12) as i32 + row[3])
-        };
-        let step = self.motion.key_time.max(1);
-        let key = usize::try_from(time / step).ok()?.min(self.held.len().checked_sub(1)?);
-        let (from, to) = (place(&self.held[key]), place(self.held.get(key + 1).unwrap_or(&self.held[key])));
-        let part = (time - key as i64 * step).min(step);
-        Some([0, 1, 2].map(|axis| {
-            let (from, to) = (i64::from(from[axis]), i64::from(to[axis]));
-            (from + (to - from) * part / step) as i32
-        }))
+        held_at(&self.held, self.motion.key_time, point, time)
     }
+}
+
+/// Where a point that hangs from a bone is at a clip time, by the bone's
+/// matrices at every key.
+fn held_at(keys: &[[[i32; 4]; 3]], key_time: i64, point: [i32; 3], time: i64) -> Option<[i32; 3]> {
+    let place = |node: &[[i32; 4]; 3]| {
+        node.map(|row| ((0..3).map(|axis| i64::from(row[axis]) * i64::from(point[axis])).sum::<i64>() >> 12) as i32 + row[3])
+    };
+    let step = key_time.max(1);
+    let key = usize::try_from(time / step).ok()?.min(keys.len().checked_sub(1)?);
+    let (from, to) = (place(&keys[key]), place(keys.get(key + 1).unwrap_or(&keys[key])));
+    let part = (time - key as i64 * step).min(step);
+    Some([0, 1, 2].map(|axis| {
+        let (from, to) = (i64::from(from[axis]), i64::from(to[axis]));
+        (from + (to - from) * part / step) as i32
+    }))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -410,20 +416,56 @@ fn rows(node: &pose::PoseMatrix) -> [[i32; 4]; 3] {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Grips {
     pub grab: Gait,
+    /// His legs stand; his torso stays at the end of the grab.
     pub hold: Gait,
     /// The blend back to the idle state after the throw.
     pub release_blend: u8,
+    /// Bone 49, which the monster hangs from, at every key of both clips.
+    pub hands: [Vec<[[i32; 4]; 3]>; 2],
 }
 
-fn grips(data: &[u8], block: usize, animation: &SraAnimation) -> Option<Grips> {
+impl Grips {
+    /// Where a point that hangs from his hand is while he holds (or takes) a
+    /// monster, in his model's frame.
+    pub fn held_at(&self, holding: bool, point: [i32; 3], time: i64) -> Option<[i32; 3]> {
+        let gait = if holding { &self.hold } else { &self.grab };
+        held_at(&self.hands[usize::from(holding)], gait.motion.key_time, point, time)
+    }
+}
+
+/// Every bone's matrix at every key of a clip. With `torso`, the bones of
+/// Raziel's torso stay at the end of that clip.
+pub(crate) fn bone_keys(model: &ObjectModel, animation: &SraAnimation, clip: usize, torso: Option<usize>) -> Option<Vec<Vec<pose::PoseMatrix>>> {
+    let hierarchy = BoneHierarchy::from_parents(model.bones.iter().map(|bone| bone.parent as i16).collect());
+    let locals: Vec<[f32; 3]> = model.bones.iter().map(|bone| bone.local.map(f32::from)).collect();
+    let slots = |clip, key| Some(animation.poses(&animation.decode_clip_index(clip, key).ok()?));
+    let kept = match torso {
+        Some(torso) => Some(slots(torso, animation.frame_count_of(torso).ok()?.checked_sub(1)?)?),
+        None => None,
+    };
+    let pose = |key| {
+        let mut slots = slots(clip, key)?;
+        if let Some(kept) = &kept {
+            let torso = crate::engine::actors::RAZIEL_SECTIONS[1].clone();
+            slots.get_mut(torso.clone())?.copy_from_slice(kept.get(torso)?);
+        }
+        Some(pose::compose_with_locals(&hierarchy, &slots, &locals))
+    };
+    (0..animation.frame_count_of(clip).ok()?).map(pose).collect()
+}
+
+fn grips(data: &[u8], block: usize, model: &ObjectModel, animation: &SraAnimation) -> Option<Grips> {
     let table = u32_at(data, block + THROWS).filter(|&table| table != 0)?;
     let record = u32_at(data, table + 4 * MONSTER_THROW).filter(|&record| record != 0)?;
     let byte = |at: usize| data.get(record + at).copied();
     let (clip, blend) = (usize::from(byte(0)?), byte(1)?);
     Some(Grips {
         grab: Gait { clips: [clip, clip, 0], ..Gait::of([clip; 3], blend, animation)? },
-        hold: Gait { clips: [GRIP_HOLD, GRIP_HOLD, 0], looping: true, ..Gait::of([GRIP_HOLD; 3], GRIP_HOLD_BLEND, animation)? },
+        hold: Gait { clips: [GRIP_HOLD, clip, 0], looping: true, ..Gait::of([GRIP_HOLD; 3], GRIP_HOLD_BLEND, animation)? },
         release_blend: byte(9)?,
+        hands: [(clip, None), (GRIP_HOLD, Some(clip))].map(|(clip, torso)| {
+            bone_keys(model, animation, clip, torso).unwrap_or_default().iter().filter_map(|bones| bones.get(HAND).map(rows)).collect()
+        }),
     })
 }
 
@@ -558,7 +600,7 @@ impl PlayerMoves {
         let pelvis = rest_height(model, 1);
         let swims = swims(data, block, animation);
         let devours = devours(model, animation);
-        let grips = grips(data, block, animation);
+        let grips = grips(data, block, model, animation);
         let torso = |clips: &[usize]| clips.iter().map(|&clip| (clip != 0).then(|| Gait::of([clip; 3], LIFT_BLEND, animation)).flatten()).collect();
         let (lifts, drops) = (torso(&LIFTS), torso(&DROPS));
         let stab = Gait::of([STAB; 3], LIFT_BLEND, animation).map(|gait| Gait { clips: [STAB, STAB, 0], ..gait });
