@@ -17,6 +17,7 @@ pub struct Settings {
     pub speech: u8,
     /// From 1 to 10.
     pub sensitivity: u8,
+    pub compass: bool,
     pub hints: bool,
     pub subtitles: bool,
     pub invert_across: bool,
@@ -33,6 +34,7 @@ pub enum Setting {
     Music,
     Speech,
     Sensitivity,
+    Compass,
     Hints,
     Subtitles,
     InvertAcross,
@@ -48,6 +50,7 @@ impl Default for Settings {
             music: MOST,
             speech: MOST,
             sensitivity: 5,
+            compass: true,
             hints: true,
             subtitles: true,
             invert_across: false,
@@ -82,6 +85,7 @@ impl Settings {
             Setting::Music => stepped(&mut self.music, up, 0),
             Setting::Speech => stepped(&mut self.speech, up, 0),
             Setting::Sensitivity => stepped(&mut self.sensitivity, up, 1),
+            Setting::Compass => flipped(&mut self.compass),
             Setting::Hints => flipped(&mut self.hints),
             Setting::Subtitles => flipped(&mut self.subtitles),
             Setting::InvertAcross => flipped(&mut self.invert_across),
@@ -134,6 +138,7 @@ impl Settings {
                 "music" => settings.music = number(settings.music, 0),
                 "speech" => settings.speech = number(settings.speech, 0),
                 "sensitivity" => settings.sensitivity = number(settings.sensitivity, 1),
+                "compass" => settings.compass = flag(settings.compass),
                 "hints" => settings.hints = flag(settings.hints),
                 "subtitles" => settings.subtitles = flag(settings.subtitles),
                 "invert_across" => settings.invert_across = flag(settings.invert_across),
@@ -148,11 +153,12 @@ impl Settings {
 
     fn text(&self) -> String {
         format!(
-            "sound={}\nmusic={}\nspeech={}\nsensitivity={}\nhints={}\nsubtitles={}\ninvert_across={}\ninvert_up={}\ntexts={}\nvoices={}\n",
+            "sound={}\nmusic={}\nspeech={}\nsensitivity={}\ncompass={}\nhints={}\nsubtitles={}\ninvert_across={}\ninvert_up={}\ntexts={}\nvoices={}\n",
             self.sound,
             self.music,
             self.speech,
             self.sensitivity,
+            self.compass,
             self.hints,
             self.subtitles,
             self.invert_across,

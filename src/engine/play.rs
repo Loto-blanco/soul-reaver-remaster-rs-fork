@@ -35,6 +35,7 @@ use crate::engine::gaze::{self, Head};
 use crate::engine::noises::Listener;
 use crate::engine::soundscape::{self, Soundscape};
 use crate::engine::hint::Advice;
+use crate::engine::compass::{self, Compass};
 use crate::engine::display::Shown;
 use crate::engine::spiral::Spiral;
 use crate::engine::subtitles::Spoken;
@@ -3064,6 +3065,7 @@ fn open_window(
         spoken: None,
         advice: None,
         spiral: Spiral::default(),
+        compass: Compass::default(),
         spiral_frame: 0,
         title_menu: options.title.then(|| Title::open(&options.bigfile, settings.clone())),
         title_view: None,
@@ -3861,6 +3863,7 @@ struct PlayApp {
     advice: Option<Advice>,
     /// The health display, and the frame of the game that it shows.
     spiral: Spiral,
+    compass: Compass,
     spiral_frame: u64,
     /// The title and the main menu, until a game starts, and what draws them.
     title_menu: Option<Title>,
@@ -5037,9 +5040,13 @@ impl ApplicationHandler for PlayApp {
                     self.spiral_frame = tick / 2;
                     if let Some(bar) = bar {
                         (0..frames).for_each(|_| self.spiral.tick(bar));
+                        let realm = self.frame.realm();
+                        (0..frames).for_each(|_| self.compass.tick(realm.morph_time(), realm.morph_type() != 0));
                     }
                     let health = bar.map(|_| &self.spiral);
-                    let shown = Shown { health, black: self.frame.fade().black(), spoken: text, advice };
+                    let turn = self.frame.follow_view().map_or(0.0, |view| compass::turn(view.eye, view.target));
+                    let compass = bar.filter(|_| self.settings.compass).map(|_| (self.compass, turn));
+                    let shown = Shown { health, compass, black: self.frame.fade().black(), spoken: text, advice };
                     let drawn = if let (Some(title), 1.., 1..) = (&self.title_menu, size.width, size.height) {
                         let view = self.title_view.get_or_insert_with(|| TitleView::new(backend, &self.bigfile));
                         let mut layer = view.show(backend, title, health, [size.width, size.height]);

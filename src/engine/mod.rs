@@ -25,6 +25,7 @@ pub mod clock;
 pub mod collision;
 // The shipped voice timeline behind `--cutscene` (`docs/notes/cutscene-player.md`).
 #[allow(dead_code)]
+pub mod compass;
 pub mod cutscene;
 pub mod display;
 pub mod cast;
