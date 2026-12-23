@@ -87,6 +87,14 @@ pub const DYING_AT: i64 = 0x20D;
 /// Health after a spectral death.
 pub const RESPAWN_HEALTH: i64 = 50_000;
 
+/// Below this his heart is felt: half a bar over the one of the spectral realm.
+const WEAK: i64 = BAR + 50_000;
+
+/// What the time to the next beat loses in a frame, and its least. A beat takes
+/// as long as he has health left.
+const BEAT_RATE_PER_FRAME: i64 = -1000;
+const SHORTEST_BEAT: i64 = 18_750;
+
 /// What one health update decided.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HealthEvent {
@@ -98,6 +106,8 @@ pub enum HealthEvent {
     /// Spectral health dropped below zero: death; health is reset to
     /// [`RESPAWN_HEALTH`].
     Died,
+    /// His heart beats, with less than half a bar in material.
+    Beat,
 }
 
 /// `value * mult >> 12` with C truncation toward zero.
@@ -130,6 +140,8 @@ pub struct Health {
     perished: bool,
     /// In the dying state (a player-flag bit in the original).
     dying: bool,
+    /// Time to the next beat of his heart.
+    beat: i64,
 }
 
 impl Health {
@@ -138,7 +150,7 @@ impl Health {
     pub fn for_unit(unit: &str, plane: Plane) -> Self {
         let enabled = !crate::engine::realm::Realm::is_underworld_unit(unit);
         let mut health =
-            Self { value: 0, upgrades: START_UPGRADES, pieces: 0, pause: 0, enabled, perished: false, dying: false };
+            Self { value: 0, upgrades: START_UPGRADES, pieces: 0, pause: 0, enabled, perished: false, dying: false, beat: 0 };
         health.value = if !enabled {
             UNDER_HEALTH
         } else {
@@ -240,11 +252,22 @@ impl Health {
                 if self.value < BAR {
                     self.pause = FORCED_SHIFT_PAUSE;
                     HealthEvent::ForcedShift
+                } else if self.value < WEAK && self.beats() {
+                    HealthEvent::Beat
                 } else {
                     HealthEvent::None
                 }
             }
         }
+    }
+
+    fn beats(&mut self) -> bool {
+        self.beat += per_tick(BEAT_RATE_PER_FRAME);
+        let beats = self.beat < 0;
+        if beats {
+            self.beat = (self.value - BAR).max(SHORTEST_BEAT);
+        }
+        beats
     }
 
     /// A hit of `damage` (fixed point, `0x1000` per unit): removes
@@ -254,7 +277,9 @@ impl Health {
         if !self.can_be_hit() {
             return false;
         }
-        self.value -= scale12(damage, HIT_HEALTH_PER_UNIT);
+        let lost = scale12(damage, HIT_HEALTH_PER_UNIT);
+        self.value -= lost;
+        self.beat -= lost;
         self.pause = HIT_PAUSE;
         true
     }
@@ -386,6 +411,19 @@ mod tests {
         assert_eq!(health.value(), 200_000, "full material health");
         health.shifted_from(Plane::Material);
         assert_eq!(health.value(), BAR, "a full material bar keeps full spectral health");
+    }
+
+    #[test]
+    fn his_heart_beats_faster_with_less_health() {
+        let mut health = Health::for_unit("cathy28", Plane::Material);
+        let ticks_to_beat = |health: &mut Health| (1..200).find(|_| health.tick(Plane::Material) == HealthEvent::Beat);
+        assert_eq!(ticks_to_beat(&mut health), None);
+        health.value = BAR + 45_000;
+        assert_eq!(ticks_to_beat(&mut health), Some(1));
+        assert_eq!(ticks_to_beat(&mut health), Some(90), "45 frames");
+        health.value = BAR + 10_000;
+        ticks_to_beat(&mut health);
+        assert_eq!(ticks_to_beat(&mut health), Some(38), "never faster");
     }
 
     #[test]

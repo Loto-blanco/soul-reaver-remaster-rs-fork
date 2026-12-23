@@ -25,6 +25,7 @@ pub struct Settings {
     pub subtitles: bool,
     pub invert_across: bool,
     pub invert_up: bool,
+    pub vibration: bool,
     /// Numbers of [`LANGUAGES`]: the texts' and the voices'.
     pub texts: usize,
     pub voices: usize,
@@ -47,6 +48,7 @@ pub enum Setting {
     Subtitles,
     InvertAcross,
     InvertUp,
+    Vibration,
     Texts,
     Voices,
 }
@@ -63,6 +65,7 @@ impl Default for Settings {
             subtitles: true,
             invert_across: false,
             invert_up: false,
+            vibration: true,
             texts: 0,
             voices: 0,
             slot: 0,
@@ -101,6 +104,7 @@ impl Settings {
             Setting::Subtitles => flipped(&mut self.subtitles),
             Setting::InvertAcross => flipped(&mut self.invert_across),
             Setting::InvertUp => flipped(&mut self.invert_up),
+            Setting::Vibration => flipped(&mut self.vibration),
             Setting::Texts => {
                 turned(&mut self.texts, up);
                 true
@@ -154,6 +158,7 @@ impl Settings {
                 "subtitles" => settings.subtitles = flag(settings.subtitles),
                 "invert_across" => settings.invert_across = flag(settings.invert_across),
                 "invert_up" => settings.invert_up = flag(settings.invert_up),
+                "vibration" => settings.vibration = flag(settings.vibration),
                 "slot" => settings.slot = value.parse().ok().filter(|slot| *slot < SLOTS).unwrap_or(settings.slot),
                 "texts" => settings.texts = language.unwrap_or(settings.texts),
                 "voices" if value != NO_VOICE => settings.voices = language.unwrap_or(settings.voices),
@@ -171,7 +176,7 @@ impl Settings {
 
     fn text(&self) -> String {
         format!(
-            "sound={}\nmusic={}\nspeech={}\nsensitivity={}\ncompass={}\nhints={}\nsubtitles={}\ninvert_across={}\ninvert_up={}\ntexts={}\nvoices={}\nslot={}\n{}{}",
+            "sound={}\nmusic={}\nspeech={}\nsensitivity={}\ncompass={}\nhints={}\nsubtitles={}\ninvert_across={}\ninvert_up={}\nvibration={}\ntexts={}\nvoices={}\nslot={}\n{}{}",
             self.sound,
             self.music,
             self.speech,
@@ -181,6 +186,7 @@ impl Settings {
             self.subtitles,
             self.invert_across,
             self.invert_up,
+            self.vibration,
             LANGUAGES[self.texts],
             LANGUAGES[self.voices],
             self.slot,
@@ -201,7 +207,7 @@ mod tests {
 
     #[test]
     fn what_is_saved_comes_back_and_what_is_wrong_does_not_break_it() {
-        let mut settings = Settings { music: 3, slot: 31, hints: false, invert_up: true, ..Settings::default() };
+        let mut settings = Settings { music: 3, slot: 31, hints: false, invert_up: true, vibration: false, ..Settings::default() };
         settings.speak("ES");
         settings.pad.read("4", "joy-x");
         assert_ne!(settings.pad, Keys::pad());

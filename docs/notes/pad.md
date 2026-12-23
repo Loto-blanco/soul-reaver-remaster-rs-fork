@@ -81,8 +81,41 @@ and in a frame of 1/30 s:
 The numbers are CONFIRMED. The side it goes to is the mouse's (INFERRED for
 across), and the options that turn the axes round count for both.
 
-## 5. Not there yet
+## 5. Vibration
 
-- Vibration, and `A` and `B` the other way round.
+`engine/rumble.rs`. A request names a motor, how fast it rises and a time `t`. The
+motors move 30 times a second:
+
+| Fact | Status |
+|---|---|
+| The motor rises by its step from where it is, stops at `0x1000`, holds 2 steps and falls by `0x1000000 / t`, or `0x800` without a time | CONFIRMED |
+| The strength is only in the rise: `0x1000` times it in the small motor, 8 times it in the big one. The top is always the same | CONFIRMED |
+| Windows gets twice the level, so a motor never turns at more than an eighth | CONFIRMED |
+| It is on from the start. The options turn it off (`CTRL_VIBRATION`) | CONFIRMED |
+| It works while he plays with the keys too, if there is a pad | CONFIRMED |
+| Without the focus of the window it stops | ours |
+
+What asks for it (a frame is `0x1000`):
+
+| Event | Motor, strength, time | Status |
+|---|---|---|
+| A blow that lands on Raziel | small, 1, 9000 | CONFIRMED |
+| The world changes realm, in every frame of it | big, `0x40`, 15 frames | CONFIRMED |
+| His heart, under half a bar in material (`player-health.md` §2) | big, `0x80`, 5 frames | CONFIRMED |
+| The camera shakes (`game.42.5D`) | big, half of the strength of 4096 but at most `0xFF`; its time, at least 4 frames | CONFIRMED |
+| `game.A2(a, b, c, d)`, 102 times in 19 units | small, a, b frames; big, c, d frames | CONFIRMED |
+| Effect 19 of a clip `(19, a, b)` | small, a, b frames | CONFIRMED |
+| Effect 20 | big, a, b frames | CONFIRMED |
+| Effect 21, only `skinbos` | as 20, weaker with the distance to the eye and nothing from 8000 on | CONFIRMED |
+
+Raziel's clips have 37 of these effects: mostly his blows and his spells.
+`tools/py/clip_effects.py` lists them.
+
+## 6. Not there yet
+
+- The vibration of things that the engine does not have: the special attacks of
+  some monsters, and the Soul Reaver while it gathers its force.
+- The colour of the light of a PlayStation pad.
+- `A` and `B` the other way round.
 - Whether he jumps in another way from the slow gait is not read.
 - A real pad has not been tried: the tests give the numbers of one.

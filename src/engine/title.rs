@@ -359,7 +359,7 @@ impl Title {
                 line(CONTROL_OPTIONS, Does::Nothing),
                 line(KEYBOARD, Does::Open(Page::Keys)),
                 (self.pad[0].clone(), Does::Open(Page::Pad)),
-                (format!("{}: {}", self.pad[1], flag(false)), Does::Nothing),
+                (format!("{}: {}", self.pad[1], flag(set.vibration)), Does::Change(Setting::Vibration)),
                 with(SENSITIVITY, set.sensitivity.to_string(), Does::Change(Setting::Sensitivity)),
                 with(INVERT_ACROSS, answer(set.invert_across), Does::Change(Setting::InvertAcross)),
                 with(INVERT_UP, answer(set.invert_up), Does::Change(Setting::InvertUp)),

@@ -36,7 +36,7 @@ The other types, read only as far as how they start:
 | 17 | the object breaks into pieces (`weapons.md` §10) |
 | 4, 9 | nothing |
 
-Types 8, 10, 11 and 19–21 were not followed.
+Types 19–21 make the pad vibrate (`pad.md` §5). Types 8, 10 and 11 were not followed.
 
 A weapon that burns starts its effects when it is lit and ends them when it
 goes out. `tools/py/effect_census.py` lists the effects of every object, and with
