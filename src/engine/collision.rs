@@ -114,6 +114,14 @@ const MAX_QUERY_CELLS: i64 = 1 << 18;
 /// Maximum slide iterations for one sweep.
 const MAX_SLIDE_ITERATIONS: usize = 4;
 
+/// A slide along a wall is rounded, and may point into it by this much
+/// (subunits): that is no contact.
+const SLIDE_SLACK: i64 = 4;
+
+/// The most a sweep takes a body out of a wall that the rounding to whole
+/// units let it into, in world units.
+const MAX_PUSH_OUT: i64 = 4;
+
 /// Extra precision used when projecting a leftover delta onto a tangent.
 const PROJECT_SCALE: i128 = 1 << 20;
 
@@ -709,6 +717,7 @@ impl CollisionMesh {
             remaining = slid;
         }
 
+        current = self.pushed_out(current, fixed_radius, body);
         let mut end = direct;
         end[HORIZONTAL_A] = to_world(current[0]);
         end[HORIZONTAL_B] = to_world(current[1]);
@@ -894,6 +903,24 @@ impl CollisionMesh {
         }
     }
 
+    /// `at`, a little further from the wall it is in the deepest, unless
+    /// another wall is behind it.
+    fn pushed_out(&self, at: [i64; 2], radius: i64, body: BodySpan) -> [i64; 2] {
+        let world_radius = ((radius + SUBUNITS - 1) / SUBUNITS) as i32;
+        let ids = self.candidates([to_world_floor(at[0]), to_world_floor(at[1])], [to_world_ceil(at[0]), to_world_ceil(at[1])], world_radius);
+        let edges = ids.iter().map(|&id| &self.walls[id as usize]).filter(|wall| body.overlaps(wall.min_up, wall.max_up)).flat_map(|wall| {
+            (0..3).map(|edge| [wall.horizontal[edge], wall.horizontal[(edge + 1) % 3]])
+        });
+        let nearest = edges.filter_map(|[a, b]| away_from(at, a, b)).min_by_key(|(distance, _)| *distance);
+        let Some((distance, away)) = nearest.filter(|(distance, _)| *distance > 0 && radius - *distance > SUBUNITS) else {
+            return at;
+        };
+        let push = (radius - distance).min(MAX_PUSH_OUT * SUBUNITS);
+        let delta = [0, 1].map(|axis| away[axis] * push / distance);
+        let to = [at[0] + delta[0], at[1] + delta[1]];
+        if self.first_contact(at, to, delta, radius, body).is_some() { at } else { to }
+    }
+
     /// Earliest contact along one horizontal sweep, using the broad phase.
     ///
     /// `body` is the vertical span of the moving player; a wall whose source
@@ -1006,7 +1033,7 @@ fn edge_contact(
             }
         } else {
             // Already within the radius slab: block only if moving deeper.
-            let deeper = (s0 > 0 && sd < 0) || (s0 < 0 && sd > 0);
+            let deeper = ((s0 > 0 && sd < 0) || (s0 < 0 && sd > 0)) && sd.abs() > i128::from(SLIDE_SLACK) * normal_len;
             deeper.then_some((0i128, 1i128))
         };
         if let Some((num, den)) = signed {
@@ -1043,7 +1070,8 @@ fn edge_contact(
         let candidate = if c_coef <= 0 {
             // Already touching the cap: block and let the tangent slide, unless
             // the move leads away from it.
-            (b_coef < 0).then_some((0i128, 1i128, [-i128::from(mq[1]), i128::from(mq[0])]))
+            let away = isqrt_ceil(i128::from(mq[0]) * i128::from(mq[0]) + i128::from(mq[1]) * i128::from(mq[1]));
+            (b_coef < -2 * i128::from(SLIDE_SLACK) * away).then_some((0i128, 1i128, [-i128::from(mq[1]), i128::from(mq[0])]))
         } else {
             let discriminant = b_coef * b_coef - 4 * a_coef * c_coef;
             if discriminant < 0 {
@@ -1077,6 +1105,22 @@ fn edge_contact(
     }
 
     best
+}
+
+/// How far `p` is from the segment `a..b`, and the way there from its nearest
+/// point.
+fn away_from(p: [i64; 2], a: [i32; 2], b: [i32; 2]) -> Option<(i64, [i64; 2])> {
+    let [a, b] = [a, b].map(|end| end.map(|axis| i64::from(axis) * SUBUNITS));
+    let edge = [0, 1].map(|axis| i128::from(b[axis] - a[axis]));
+    let length2 = edge[0] * edge[0] + edge[1] * edge[1];
+    if length2 == 0 {
+        return None;
+    }
+    let from_a = [0, 1].map(|axis| i128::from(p[axis] - a[axis]));
+    let along = (from_a[0] * edge[0] + from_a[1] * edge[1]).clamp(0, length2);
+    let away = [0, 1].map(|axis| saturate_i64(from_a[axis] - edge[axis] * along / length2));
+    let distance = isqrt_ceil(i128::from(away[0]) * i128::from(away[0]) + i128::from(away[1]) * i128::from(away[1]));
+    Some((saturate_i64(distance), away))
 }
 
 /// Advance `p` by `t * d`, truncating toward zero so the result never passes
@@ -1322,6 +1366,39 @@ mod tests {
         let mesh = CollisionMesh::from_room_triangles(&vertices, &faces);
         assert_eq!(mesh.wall_count(), 2, "the two wall triangles are kept");
         assert_eq!(mesh.skipped_faces(), 2, "the floor is not a barrier");
+    }
+
+    #[test]
+    fn a_push_at_an_angle_always_slides_along_a_wall() {
+        let body = Body { radius: 108, from: 0, to: 500 };
+        let turn = |x: f64, y: f64, angle: f64| {
+            let (sin, cos) = angle.sin_cos();
+            [(x * cos - y * sin).round() as i32, (x * sin + y * cos).round() as i32]
+        };
+        let mut stuck = Vec::new();
+        for degrees in 0..360 {
+            let angle = f64::from(degrees).to_radians();
+            // A wall 200 ahead of him, seen from this angle.
+            let [[ax, ay], [bx, by]] = [turn(200.0, -4000.0, angle), turn(200.0, 4000.0, angle)];
+            let vertices = [[ax, ay, -100], [bx, by, -100], [bx, by, 900], [ax, ay, 900]];
+            let mesh = CollisionMesh::from_room_triangles(&vertices, &[[0, 1, 2], [0, 2, 3]]);
+            for push in [-50, -30, 30, 50] {
+                let [dx, dy] = turn(30.0, 0.0, angle + f64::from(push).to_radians());
+                let mut at = [0; 3];
+                for tick in 0..60 {
+                    let next = mesh.sweep(at, [dx, dy, 0], body);
+                    if tick > 10 && (next[0] - at[0]).abs() + (next[1] - at[1]).abs() < 10 {
+                        stuck.push((degrees, push, tick));
+                        break;
+                    }
+                    at = next;
+                }
+                let (sin, cos) = angle.sin_cos();
+                let depth = f64::from(at[0]) * cos + f64::from(at[1]) * sin;
+                assert!(depth < 200.0 - 100.0, "{degrees} {push}: {depth} into the wall");
+            }
+        }
+        assert!(stuck.is_empty(), "{} of 1440 stop: {:?}", stuck.len(), &stuck[..stuck.len().min(8)]);
     }
 
     #[test]

@@ -1362,6 +1362,17 @@ impl FrameState {
         self.player_moving
     }
 
+    /// What his legs do: against a wall he walks on the spot, as his walk only
+    /// ends with the stick. A crack or a low step between two floors is no fall
+    /// yet: that starts at the speed at which a jump becomes one.
+    pub fn player_footing(&self) -> crate::engine::actors::Footing {
+        let stepping = self.player_jump.is_none() && self.player_vertical_velocity >= FALL_STATE_BELOW;
+        crate::engine::actors::Footing {
+            grounded: self.player_grounded || stepping,
+            moving: self.player_moving || self.stride == Stride::Walk,
+        }
+    }
+
     /// The player's signed vertical velocity in fixed-point subunits per tick.
     /// Positive is rising; negative is falling; zero is grounded or at the apex.
     /// Diagnostic only.
