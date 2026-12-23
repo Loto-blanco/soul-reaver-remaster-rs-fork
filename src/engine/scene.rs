@@ -272,6 +272,8 @@ pub struct RenderScene {
     pub beams: Vec<crate::engine::glows::Beam>,
     /// Light over the whole picture; 1 is white.
     pub flash: [f32; 3],
+    /// The warp gate that shows another room.
+    pub gate: Option<crate::engine::next_rooms::GateCut>,
 }
 
 impl RenderScene {
@@ -867,6 +869,7 @@ impl SceneAssets {
             sprites: Vec::new(),
             beams: Vec::new(),
             flash: [0.0; 3],
+            gate: None,
         }
     }
 

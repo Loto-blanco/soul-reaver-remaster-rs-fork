@@ -21,6 +21,8 @@ pub const TORCH: u32 = 1 << 8;
 pub const AIM: u32 = 1 << 9;
 pub const GATE: u32 = 1 << 11;
 pub const PORTAL: u32 = 1 << 13;
+/// He has heard that a warp gate is closed.
+pub const REFUSED: u32 = 1 << 17;
 
 /// The mark in the middle of a warp gate, and how near it he has to be.
 const GATE_MARK: &str = "warpg";
@@ -64,7 +66,7 @@ impl FrameState {
             mark(if weapon.sets_fire() { TORCH } else { SPEAR }, true);
         }
         mark(AIM, self.player_toss.is_some());
-        mark(GATE, self.at_warp_gate(at));
+        mark(GATE, self.warp_mark(at).is_some());
         mark(PORTAL, !material && self.player_at_planar_portal(player));
         near
     }
@@ -80,12 +82,13 @@ impl FrameState {
         })
     }
 
-    /// Whether he stands in the middle of a warp gate.
-    fn at_warp_gate(&self, at: [i32; 3]) -> bool {
+    /// The middle of the warp gate he stands in, and which way it looks.
+    pub(super) fn warp_mark(&self, at: [i32; 3]) -> Option<([i32; 3], i16)> {
         let placed = &self.world.placed;
-        placed.by_name(GATE_MARK).iter().filter_map(|&slot| placed.record(slot)).any(|object| {
-            let gap = [0, 1, 2].map(|axis| i64::from(i32::from(object.position[axis]) - at[axis]).pow(2));
-            gap.iter().sum::<i64>() < GATE_REACH.pow(2)
+        placed.by_name(GATE_MARK).iter().filter_map(|&slot| placed.record(slot)).find_map(|object| {
+            let place = object.position.map(i32::from);
+            let gap = [0, 1, 2].map(|axis| i64::from(place[axis] - at[axis]).pow(2));
+            (gap.iter().sum::<i64>() < GATE_REACH.pow(2)).then_some((place, object.rotation[2]))
         })
     }
 
@@ -97,6 +100,7 @@ impl FrameState {
         if let Some(switch) = self.player_use.as_ref().and_then(|used| self.switches.get(&used.target())) {
             note(if switch.is_door() { DOOR } else { SWITCH }, true);
         }
+        note(GATE, self.gate.is_some());
         note(WEAPON, self.player_lift.as_ref().is_some_and(|lift| !lift.dropping));
         note(MONSTER, self.player_swing.is_some());
         note(STUNNED, self.player_grip.is_some());

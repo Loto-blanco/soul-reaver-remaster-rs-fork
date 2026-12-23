@@ -76,6 +76,19 @@ impl Cue {
         Self::new(0x1d9, 0, 127, 32767, at)
     }
 
+    /// He looks through a warp gate, turns to another room, and lets go.
+    pub const fn gate_entered(at: [i32; 3]) -> Self {
+        Self::new(0x16f, -200, 0x70, 32767, at)
+    }
+
+    pub const fn gate_turned(at: [i32; 3]) -> Self {
+        Self::new(0x183, -250, 0x75, 32767, at)
+    }
+
+    pub const fn gate_left(at: [i32; 3]) -> Self {
+        Self::new(0x182, -200, 0x70, 32767, at)
+    }
+
     /// His material health ran out and throws him to the spectral realm.
     pub const fn thrown(at: [i32; 3]) -> [Self; 4] {
         [

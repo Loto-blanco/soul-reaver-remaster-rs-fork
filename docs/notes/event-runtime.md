@@ -11,7 +11,7 @@ the units around him, once per tick, inside the simulation: with a window and
   fails the slot). When the condition passes, the slot's action record runs.
 - Supported condition/action values: numeric literals, `Event.attr 3 idx`
   (target signal's saved `i16` variable, written on assignment), `Game.attr
-  0x1B` (P1 controller command word derived from the held buttons; the
+  0x1B` (P1 controller command word derived from the held buttons: 1 forward, 2 back, 4 left, 8 right, `0x20` action; the
   original `0x90` mask is applied), `Instance.attr 5` position for the player
   and placed type-1 descriptors (`==`/`!=` on vectors and numbers, `<`, `&`).
   Unsupported attributes or comparisons fail closed (condition false).
@@ -68,7 +68,7 @@ its objects on its own, so a value belongs to the object's authored id.
 |---|---|---|
 | `player.2B == group` | he stands on that terrain group. Every warp gate starts so: its platform is a group | CONFIRMED |
 | `player.97 == unit` | he is in that unit, asked by the units around too | CONFIRMED |
-| `player.13 == n` | bit `n` of what he does now: 5 the start of a running jump, 18 swims, 29 strikes | CONFIRMED |
+| `player.13 == n` | bit `n` of what he does now: 5 the start of a running jump, 18 swims, 29 strikes, 31 looks through a warp gate | CONFIRMED |
 | `player.9F` | his health is full | CONFIRMED |
 | `game.9B == n` | bit `n` of what he did at least once: 12 ate a soul (also set when the game does not start in an `under*` unit), 15 ran out of spectral health; the rest below | CONFIRMED |
 | `game.9A == n` | bit `n` of what he could do here (below) | CONFIRMED |

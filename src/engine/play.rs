@@ -4858,6 +4858,7 @@ impl ApplicationHandler for PlayApp {
                     }
                 }
                 scene.flash = flash;
+                scene.gate = next_rooms::gate_cut(self.region.places(), &scene.camera.mvp, &self.assets.transform());
                 if let Some(backend) = &mut self.backend {
                     backend.set_black(self.frame.fade().black());
                     let tick = self.frame.ticks();

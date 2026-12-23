@@ -100,6 +100,7 @@ impl App {
             sprites: Vec::new(),
             beams: Vec::new(),
             flash: [0.0; 3],
+            gate: None,
         };
         let scene = match &mut self.editor.open {
             None => &empty,

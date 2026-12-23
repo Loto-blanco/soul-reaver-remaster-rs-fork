@@ -1616,6 +1616,9 @@ pub fn show_mesh(
 
 // --- `mesh-textures` + `mesh-batch` paths ---
 
+/// The size of its uniforms.
+pub(crate) const TEXTURED_UNIFORM_BYTES: u64 = 208;
+
 pub(crate) const MESH_TEXTURED_SHADER_SRC: &str = r#"
 struct VOut {
     @builtin(position) clip: vec4<f32>,
@@ -1623,12 +1626,14 @@ struct VOut {
     @location(1) uv: vec2<f32>,
     @location(2) color: vec4<f32>,
     @location(3) view_depth: f32,
+    @location(4) screen: vec3<f32>,
 };
 
 struct Uniforms {
     mvp: mat4x4<f32>,
     fog_color: vec4<f32>,
     fog_params: vec4<f32>,
+    gate: array<vec4<f32>, 7>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -1645,7 +1650,19 @@ fn vs(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) colo
     out.uv = uv;
     out.color = color;
     out.view_depth = out.clip.w;
+    out.screen = out.clip.xyw;
     return out;
+}
+
+// A warp gate shows another room in the place of this one. `gate` has the three
+// sides of both triangles of the opening and its plane, over x, y and w of a
+// point on the screen; `gate[0].w` is 1 for this room and -1 for the other.
+fn cut_by_gate(p: vec3<f32>) -> bool {
+    if (u.gate[0].w == 0.0) { return false; }
+    let one = dot(u.gate[0].xyz, p) >= 0.0 && dot(u.gate[1].xyz, p) >= 0.0 && dot(u.gate[2].xyz, p) >= 0.0;
+    let two = dot(u.gate[3].xyz, p) >= 0.0 && dot(u.gate[4].xyz, p) >= 0.0 && dot(u.gate[5].xyz, p) >= 0.0;
+    let beyond = dot(u.gate[6].xyz, p) > u.gate[6].w && (one || two);
+    return beyond == (u.gate[0].w > 0.0);
 }
 
 // How much of a face that mixes is drawn, and how much of what is behind it hides.
@@ -1703,13 +1720,15 @@ fn solid(in: VOut) -> vec4<f32> {
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-    return solid(in);
+    let face = solid(in);
+    if (cut_by_gate(in.screen)) { discard; }
+    return face;
 }
 
 @fragment
 fn fs_holes(in: VOut) -> @location(0) vec4<f32> {
     let face = solid(in);
-    if (textureSample(tex_d, samp, in.uv).a < 0.5) { discard; }
+    if (textureSample(tex_d, samp, in.uv).a < 0.5 || cut_by_gate(in.screen)) { discard; }
     return face;
 }
 
@@ -1717,7 +1736,7 @@ fn fs_holes(in: VOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_mixed(in: VOut) -> @location(0) vec4<f32> {
     let face = shade(in);
-    if (textureSample(tex_d, samp, in.uv).a < 0.5) { discard; }
+    if (textureSample(tex_d, samp, in.uv).a < 0.5 || cut_by_gate(in.screen)) { discard; }
     var colour = face.rgb * face.a;
     if (cover > 0.0) { colour = mix(u.fog_color.rgb, face.rgb, face.a); }
     return vec4<f32>(colour * light, cover);
@@ -2058,7 +2077,7 @@ impl<'window> TexturedMeshState<'window> {
 
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("srm textured mvp"),
-            size: 96,
+            size: TEXTURED_UNIFORM_BYTES,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });

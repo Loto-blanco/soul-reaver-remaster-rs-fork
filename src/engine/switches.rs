@@ -198,11 +198,11 @@ pub struct UseTick {
 
 /// His clip while he walks on through a door, and its blend-in.
 pub const WALK_CLIP: usize = 123;
-const WALK_BLEND: u8 = 6;
+pub const WALK_BLEND: u8 = 6;
 /// Steps of 1/30 s he walks more than the record says.
 const WALK_MORE: i64 = 6;
 /// How far he walks in a tick: 16 in 1/30 s. The clip itself stays in place.
-const WALK_SPEED: i32 = 8;
+pub const WALK_SPEED: i32 = 8;
 
 impl Use {
     /// Begin: where he stands and looks, and his gesture. The switch is worked.

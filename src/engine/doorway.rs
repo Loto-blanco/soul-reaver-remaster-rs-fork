@@ -12,6 +12,9 @@ const PORTAL_NAME: usize = 16;
 /// The signal that changes the level unit.
 const CHANGE_UNIT: u32 = 18;
 
+/// The target of a doorway whose warp gate shows no room.
+pub const WARP_GATE: &str = "warpgate";
+
 /// One way out of a unit.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Doorway {
@@ -24,15 +27,22 @@ pub struct Doorway {
     /// The low corner of the opening. The same corner of the twin doorway gives
     /// the shift between the two units' coordinates.
     pub corner: [i32; 3],
+    /// The way through a warp gate: its target is the room chosen there.
+    pub warp: bool,
     /// The invisible faces across the opening; their front is inside the unit.
     pub faces: Vec<[[i32; 3]; 3]>,
 }
 
 impl Doorway {
+    /// A warp gate that shows no room: its faces do nothing.
+    pub fn is_shut(&self) -> bool {
+        self.warp && self.target == WARP_GATE
+    }
+
     /// Whether going `from`..`to` leaves the unit here: in front of a face
     /// before, behind it after, and through the triangle.
     pub fn crossed(&self, from: [i32; 3], to: [i32; 3]) -> bool {
-        self.faces.iter().any(|face| crosses(face, from, to))
+        !self.is_shut() && self.faces.iter().any(|face| crosses(face, from, to))
     }
 }
 
@@ -56,6 +66,7 @@ pub fn doorways(data: &[u8]) -> Result<Vec<Doorway>, LevelError> {
         let Some((target, target_number)) = doorway_name(&record[..PORTAL_NAME]) else { continue };
         let corner = [24, 26, 28].map(|axis| i32::from(level::read_i16(data, at + axis).unwrap_or(0)));
         doors.push(Doorway {
+            warp: target == WARP_GATE,
             target,
             target_number,
             number: long(at + 16).unwrap_or(0),
@@ -178,6 +189,7 @@ mod tests {
         assert_eq!(
             doors,
             [Doorway {
+                warp: false,
                 target: "under2".to_string(),
                 target_number: 7,
                 number: 3,
@@ -187,6 +199,16 @@ mod tests {
             }]
         );
         assert_eq!(doorways(&[0; 64]), Ok(Vec::new()), "no room");
+    }
+
+    #[test]
+    fn a_gate_that_shows_no_room_leads_nowhere() {
+        let faces = vec![[[5, 0, 0], [5, 0, 9], [5, 9, 0]]];
+        let mut door = Doorway { warp: true, target: super::WARP_GATE.into(), faces, ..Doorway::default() };
+        let through = |door: &Doorway| door.crossed([9, 2, 2], [1, 2, 2]) || door.crossed([1, 2, 2], [9, 2, 2]);
+        assert!(!through(&door));
+        door.target = "huba8".into();
+        assert!(through(&door));
     }
 
     #[test]
