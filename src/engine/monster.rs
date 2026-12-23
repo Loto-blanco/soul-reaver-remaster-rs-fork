@@ -417,20 +417,20 @@ impl MonsterBrain {
         self.clock += 1;
         let target = prey.position;
         let mut act = MonsterAct { step: self.advance_clip(prey), damage: None };
-        if matches!(self.state, 3 | 7..=12 | 14..=17 | 23 | 29) {
+        if matches!(self.state, 3 | 7..=12 | 14..=17 | 23 | 29) || self.falls() {
             if std::mem::take(&mut self.entry_pending) {
                 self.enter_hurt(position);
             }
             let push = self.pushed();
             act.step = [0, 1].map(|axis| act.step[axis] + push[axis]);
             // Held or flying, his hand and the throw move it, not its clip.
-            if matches!(self.state, 3 | 7 | 10 | 11 | 12 | 29) {
+            if matches!(self.state, 3 | 7 | 10 | 11 | 12 | 29) || self.falls() {
                 act.step = [0; 2];
             }
             self.tick_hurt();
             self.heal();
             // The entries of these same states wait for the next tick.
-            if !matches!(self.state, 3 | 7..=12 | 14..=17 | 29) {
+            if !matches!(self.state, 3 | 7..=12 | 14..=17 | 29) && !self.falls() {
                 self.run_pending_entry();
             }
             return act;

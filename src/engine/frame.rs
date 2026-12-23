@@ -2274,6 +2274,9 @@ impl FrameState {
     /// Thrown monsters fly: a wall stops them and they drop, the floor
     /// lands them.
     fn tick_flights(&mut self) {
+        for (&id, _) in self.monsters.iter().filter(|(_, brain)| brain.falls()) {
+            self.flights.entry(id).or_insert_with(Flight::dropped);
+        }
         let ids: Vec<LiveId> = self.flights.keys().copied().collect();
         for id in ids {
             let (Some(brain), Ok(object), Some(flight)) = (self.monsters.get_mut(&id), self.live.get_mut(id), self.flights.get_mut(&id)) else {
@@ -2310,13 +2313,22 @@ impl FrameState {
                 }
                 flight.stop();
             }
+            // It stays at the wall until the clip of the blow ends.
+            let stays = brain.state() == crate::engine::monster_hurt::IMPACT;
+            if stays {
+                self.flights.remove(&id);
+                object.position = to;
+                self.wound(wound);
+                self.impale_on_marker(id);
+                continue;
+            }
             to[UP] = from[UP] + travel[UP];
             let ground = if self.world.collision.has_ground() {
                 self.world.collision.ground_height(to[0], to[1], from[UP].max(to[UP]) + MONSTER_STEP_HEIGHT)
             } else {
                 None
             };
-            let landed = travel[UP] < 0 && ground.is_some_and(|ground| ground >= to[UP]);
+            let landed = ground.is_some_and(|ground| flight.lands(to[UP] - ground, travel));
             if landed {
                 to[UP] = ground.unwrap_or(to[UP]);
                 brain.land(flight.fall());
@@ -6995,7 +7007,7 @@ pub(crate) mod tests {
         tick(&mut frame, 1);
         frame.throw_monster(vampire, 0x400 + aside, crate::engine::grip::THROW_POWER);
         let mut index = 2;
-        while index < 300 && (index < 5 || frame.flights.contains_key(&vampire)) {
+        while index < 300 && (index < 5 || frame.monsters[&vampire].flying()) {
             tick(&mut frame, index);
             index += 1;
         }
