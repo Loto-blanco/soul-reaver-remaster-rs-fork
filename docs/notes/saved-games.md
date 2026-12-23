@@ -45,7 +45,10 @@ standing, and a dead one lies dead.
   scripts then put the level as he left it, as the original's do
   ([event-runtime](event-runtime.md)).
 - A file that is cut or changed is refused whole.
-- `--load-save <FILE>` goes on from a saved game, and `--write-save <FILE>`
+- The menus keep the games in `.sr1_save_NN.txt`, in the user's folder, from 01 to
+  32. An experience has its own, `.sr1_save_<title>_NN.txt`: its levels are others.
+- A file that is not a saved game shows as an empty slot, but saving there asks.
+- `--load-save <FILE>` goes on from a saved game in the chosen unit, and `--write-save <FILE>`
   writes one at the end of a run with `--input-script`.
 
 Differences from the original:

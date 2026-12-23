@@ -3,7 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::engine::cutscene;
+use crate::engine::cutscene::{self, TICKS_PER_SECOND};
+use crate::engine::memory::{SLOTS, Shelf, Slot};
 use crate::engine::settings::{LANGUAGES, Setting, Settings};
 
 /// The original's frames in a second.
@@ -12,7 +13,6 @@ pub const FRAMES: f32 = 30.0;
 const FADE: i32 = 20;
 /// The lines of a menu that fit in the frame.
 const SHOWN: usize = 10;
-const SLOTS: usize = 32;
 
 /// Lines of `STRINGS.TXT`, from 0.
 const DONE: usize = 0x0E;
@@ -20,6 +20,7 @@ const LOAD: usize = 0x16;
 const MUSIC: usize = 0x18;
 const NO: usize = 0x1A;
 const OPTIONS: usize = 0x1F;
+const OVERWRITE: usize = 0x20;
 const PAUSED: usize = 0x21;
 const PRESS: usize = 0x22;
 const SURE: usize = 0x25;
@@ -67,6 +68,9 @@ pub enum Order {
     Resume,
     /// Leave it for the title.
     ToTitle,
+    /// Go on from the game of a slot, or keep this one there.
+    Load(usize),
+    Save(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,6 +79,9 @@ pub enum Page {
     Main,
     Load,
     Pause,
+    Save,
+    /// Whether to write over the game of a slot.
+    Overwrite(usize),
     Sure,
     Options,
     Game,
@@ -144,6 +151,10 @@ pub struct Title {
     fade: i32,
     after: Option<After>,
     order: Option<Order>,
+    shelf: Shelf,
+    /// What the slots had when their page was opened.
+    slots: [Slot; SLOTS],
+    can_save: bool,
     faces: [Face; FACES],
     seed: u32,
     time: f32,
@@ -151,17 +162,17 @@ pub struct Title {
 
 impl Title {
     /// The menu in the chosen language, from the folder of the level data.
-    pub fn open(bigfile: &Path, settings: Settings) -> Self {
+    pub fn open(bigfile: &Path, settings: Settings, shelf: Shelf) -> Self {
         let mut title = Self::new("", "");
-        (title.folder, title.settings) = (bigfile.with_file_name("TEXT"), settings);
+        (title.folder, title.settings, title.shelf) = (bigfile.with_file_name("TEXT"), settings, shelf);
         title.read();
         title
     }
 
-    /// The menu over a game that waits.
-    pub fn pause(bigfile: &Path, settings: Settings) -> Self {
-        let mut title = Self::open(bigfile, settings);
-        (title.pages, title.fade) = (vec![(Page::Pause, 1)], 0);
+    /// The menu over a game that waits. It cannot be kept while a scene runs.
+    pub fn pause(bigfile: &Path, settings: Settings, shelf: Shelf, can_save: bool) -> Self {
+        let mut title = Self::open(bigfile, settings, shelf);
+        (title.pages, title.fade, title.can_save) = (vec![(Page::Pause, 1)], 0, can_save);
         title
     }
 
@@ -201,6 +212,9 @@ impl Title {
             pad: Default::default(),
             languages: Vec::new(),
             order: None,
+            shelf: Shelf::default(),
+            slots: [Slot::Empty; SLOTS],
+            can_save: false,
             pages: vec![(Page::Title, 0)],
             pulse: 0,
             fade: FADE,
@@ -221,6 +235,13 @@ impl Title {
         self.pages.last().map_or(Page::Title, |page| page.0)
     }
 
+    /// The number of a slot, from 1, and how long its game was played.
+    fn slot(&self, slot: usize) -> String {
+        let Slot::Used(ticks) = self.slots[slot] else { return format!("{}: --:--:--", slot + 1) };
+        let seconds = ticks / TICKS_PER_SECOND;
+        format!("{}: {:02}:{:02}:{:02}", slot + 1, seconds / 3600, seconds / 60 % 60, seconds % 60)
+    }
+
     fn items(&self) -> Vec<(String, Does)> {
         let line = |line: usize, does: Does| (self.line(line), does);
         let done = || line(DONE, Does::Leave);
@@ -239,13 +260,30 @@ impl Title {
                 line(QUIT, Does::Order(Order::Quit)),
             ],
             Page::Load => {
-                let slots = (1..=SLOTS).map(|slot| (format!("{slot}: --:--:--"), Does::Empty));
+                let does = |slot: usize| match self.slots[slot] {
+                    Slot::Used(_) => Does::Order(Order::Load(slot)),
+                    _ => Does::Empty,
+                };
+                let slots = (0..SLOTS).map(|slot| (self.slot(slot), does(slot)));
                 std::iter::once(line(LOAD, Does::Nothing)).chain(slots).chain([done()]).collect()
+            }
+            Page::Save => {
+                let does = |slot: usize| match self.slots[slot] {
+                    Slot::Empty => Does::Order(Order::Save(slot)),
+                    _ => Does::Open(Page::Overwrite(slot)),
+                };
+                let chosen = self.pages.last().map_or(0, |page| page.1);
+                let name = |slot: usize| if slot + 1 == chosen { format!("[{}]", self.slot(slot)) } else { self.slot(slot) };
+                let slots = (0..SLOTS).map(|slot| (name(slot), does(slot)));
+                std::iter::once(line(SAVE, Does::Nothing)).chain(slots).chain([done()]).collect()
+            }
+            Page::Overwrite(slot) => {
+                vec![line(OVERWRITE, Does::Nothing), line(YES, Does::Order(Order::Save(slot))), line(NO, Does::Leave)]
             }
             Page::Pause => vec![
                 line(PAUSED, Does::Nothing),
                 line(RESUME, Does::Order(Order::Resume)),
-                line(SAVE, Does::Nothing),
+                line(SAVE, if self.can_save { Does::Open(Page::Save) } else { Does::Nothing }),
                 line(OPTIONS, Does::Open(Page::Options)),
                 line(QUIT, Does::Open(Page::Sure)),
             ],
@@ -390,7 +428,17 @@ impl Title {
                         self.choose_first();
                     }
                     Does::Order(order @ (Order::Resume | Order::ToTitle)) => self.order = Some(order),
-                    Does::Order(order) => self.leave_for(After::Order(order)),
+                    Does::Order(order @ Order::Save(slot)) => {
+                        self.pages.truncate(1);
+                        self.keep_slot(slot);
+                        self.order = Some(order);
+                    }
+                    Does::Order(order) => {
+                        if let Order::Load(slot) = order {
+                            self.keep_slot(slot);
+                        }
+                        self.leave_for(After::Order(order));
+                    }
                     Does::Leave => drop(self.pages.pop()),
                 }
                 return true;
@@ -406,8 +454,19 @@ impl Title {
         *chosen != before
     }
 
-    /// A page begins on its first line that can be chosen.
+    /// The slots open next time on this one.
+    fn keep_slot(&mut self, slot: usize) {
+        self.changed |= std::mem::replace(&mut self.settings.slot, slot) != slot;
+    }
+
+    /// A page begins on its first line that can be chosen, and the slots on the
+    /// one used last.
     fn choose_first(&mut self) {
+        if let Some(page) = self.pages.last_mut().filter(|page| matches!(page.0, Page::Load | Page::Save)) {
+            page.1 = self.settings.slot + 1;
+            self.slots = self.shelf.slots();
+            return;
+        }
         let first = self.items().iter().position(|item| item.1 != Does::Nothing).unwrap_or(0);
         if let Some(page) = self.pages.last_mut() {
             page.1 = first;
@@ -486,6 +545,7 @@ fn window(lines: usize, chosen: usize) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::memory::Memory;
 
     fn title() -> Title {
         Title::new(&(0..420).map(|line| format!("line {line}\r\n")).collect::<String>(), "CONFIRMED=No\r\nCONFIRM=Yes\r\nBACK=Back\r\n")
@@ -596,10 +656,55 @@ mod tests {
         }
         assert_eq!((title.page(), title.tick(0.0)), (Page::Sure, Some(Order::ToTitle)));
         let mut title = paused();
+        title.can_save = false;
         for press in [Press::Down, Press::Accept, Press::Back] {
             assert!(title.press(press));
         }
         assert_eq!((title.page(), title.over_game()), (Page::Pause, true), "saving was passed over");
+    }
+
+    #[test]
+    fn a_game_is_kept_in_a_slot_and_an_older_one_only_after_asking() {
+        let folder = std::env::temp_dir().join(format!("sr1_slots_{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let shelf = Shelf::new(&folder, "");
+        let played = (3600 + 120 + 3) * TICKS_PER_SECOND;
+        Memory { ticks: played, ..Memory::default() }.save(&shelf.file(4)).expect("saved");
+        std::fs::write(shelf.file(5), "rubbish").expect("written");
+
+        let paused = |slot: usize| {
+            let mut title = title();
+            (title.pages, title.fade, title.can_save) = (vec![(Page::Pause, 1)], 0, true);
+            (title.shelf, title.settings.slot) = (shelf.clone(), slot);
+            assert!(title.press(Press::Down) && title.press(Press::Accept));
+            title
+        };
+        let mut title = paused(3);
+        let chosen = |title: &Title| title.shown().into_iter().find(|line| line.1 == Look::Chosen).expect("a line").0;
+        assert_eq!((title.page(), chosen(&title)), (Page::Save, "[4: --:--:--]".to_string()));
+        assert!(title.press(Press::Accept), "it is empty");
+        assert_eq!((title.page(), title.tick(0.0), title.take_change()), (Page::Pause, Some(Order::Save(3)), false));
+
+        let mut title = paused(4);
+        assert_eq!(chosen(&title), "[5: 01:02:03]");
+        assert!(title.press(Press::Accept));
+        assert_eq!((title.page(), chosen(&title)), (Page::Overwrite(4), "line 60".to_string()));
+        assert!(title.press(Press::Down) && title.press(Press::Accept));
+        assert_eq!((title.page(), title.tick(0.0)), (Page::Save, None), "no");
+        assert!(title.press(Press::Down) && title.press(Press::Accept));
+        assert_eq!(title.page(), Page::Overwrite(5), "it is not a game, but it asks");
+        assert!(title.press(Press::Accept));
+        assert_eq!((title.page(), title.tick(0.0), title.take_change()), (Page::Pause, Some(Order::Save(5)), true));
+
+        let mut title = main_menu();
+        (title.shelf, title.settings.slot) = (shelf.clone(), 5);
+        assert!(title.press(Press::Down) && title.press(Press::Accept));
+        assert_eq!(chosen(&title), "6: --:--:--");
+        assert!(!title.press(Press::Accept), "it is not a game");
+        assert!(title.press(Press::Up) && title.press(Press::Accept));
+        let orders: Vec<_> = (0..FADE).filter_map(|_| title.frame()).collect();
+        assert_eq!((orders, title.settings.slot), (vec![Order::Load(4)], 4));
+        std::fs::remove_dir_all(&folder).expect("removed");
     }
 
     #[test]

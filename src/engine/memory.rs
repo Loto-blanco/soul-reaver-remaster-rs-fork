@@ -2,9 +2,54 @@
 //! [`crate::engine::frame`] takes it from a unit and gives it back.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const HEAD: &str = "soul-reaver-save 1";
+/// How many games can be kept.
+pub const SLOTS: usize = 32;
+
+/// Where the games are kept: beside the player's options. Each experience has
+/// its own, for its levels are others.
+#[derive(Debug, Clone, Default)]
+pub struct Shelf {
+    folder: PathBuf,
+    experience: String,
+}
+
+/// What is in a slot.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Slot {
+    #[default]
+    Empty,
+    /// How long the game was played, in ticks.
+    Used(u64),
+    /// There is a file that is not a saved game.
+    Broken,
+}
+
+impl Shelf {
+    pub fn new(folder: &Path, experience: &str) -> Self {
+        let experience = experience.chars().filter(char::is_ascii_alphanumeric).collect::<String>();
+        let experience = if experience.is_empty() { experience } else { format!("{}_", experience.to_ascii_lowercase()) };
+        Self { folder: folder.into(), experience }
+    }
+
+    /// The file of a slot, from 0.
+    pub fn file(&self, slot: usize) -> PathBuf {
+        self.folder.join(format!(".sr1_save_{}{:02}.txt", self.experience, slot + 1))
+    }
+
+    pub fn slots(&self) -> [Slot; SLOTS] {
+        std::array::from_fn(|slot| {
+            let file = self.file(slot);
+            match Memory::load(&file) {
+                Some(memory) => Slot::Used(memory.ticks),
+                None if file.exists() => Slot::Broken,
+                None => Slot::Empty,
+            }
+        })
+    }
+}
 
 /// What Raziel is and has done.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -182,6 +227,13 @@ impl UnitMemory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_experience_has_its_own_slots() {
+        let shelf = |experience: &str| Shelf::new(Path::new("home"), experience).file(0);
+        assert_eq!(shelf(""), Path::new("home").join(".sr1_save_01.txt"));
+        assert_eq!(shelf("Soul Reaver: Plus"), Path::new("home").join(".sr1_save_soulreaverplus_01.txt"));
+    }
 
     fn memory() -> Memory {
         let thing = Thing { at: [-5, 6, 7], turned: [0, -1, 2048], undrawn: true, ..Thing::default() };

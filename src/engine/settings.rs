@@ -3,6 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::engine::memory::SLOTS;
+
 /// The languages in the original's order.
 pub const LANGUAGES: [&str; 9] = ["EN", "DE", "FR", "IT", "ES", "JA", "CN", "RU", "PT"];
 /// The one without voices.
@@ -25,6 +27,8 @@ pub struct Settings {
     /// Numbers of [`LANGUAGES`]: the texts' and the voices'.
     pub texts: usize,
     pub voices: usize,
+    /// The saved game used last, from 0.
+    pub slot: usize,
 }
 
 /// One that the options change.
@@ -57,6 +61,7 @@ impl Default for Settings {
             invert_up: false,
             texts: 0,
             voices: 0,
+            slot: 0,
         }
     }
 }
@@ -143,6 +148,7 @@ impl Settings {
                 "subtitles" => settings.subtitles = flag(settings.subtitles),
                 "invert_across" => settings.invert_across = flag(settings.invert_across),
                 "invert_up" => settings.invert_up = flag(settings.invert_up),
+                "slot" => settings.slot = value.parse().ok().filter(|slot| *slot < SLOTS).unwrap_or(settings.slot),
                 "texts" => settings.texts = language.unwrap_or(settings.texts),
                 "voices" if value != NO_VOICE => settings.voices = language.unwrap_or(settings.voices),
                 _ => {}
@@ -153,7 +159,7 @@ impl Settings {
 
     fn text(&self) -> String {
         format!(
-            "sound={}\nmusic={}\nspeech={}\nsensitivity={}\ncompass={}\nhints={}\nsubtitles={}\ninvert_across={}\ninvert_up={}\ntexts={}\nvoices={}\n",
+            "sound={}\nmusic={}\nspeech={}\nsensitivity={}\ncompass={}\nhints={}\nsubtitles={}\ninvert_across={}\ninvert_up={}\ntexts={}\nvoices={}\nslot={}\n",
             self.sound,
             self.music,
             self.speech,
@@ -165,6 +171,7 @@ impl Settings {
             self.invert_up,
             LANGUAGES[self.texts],
             LANGUAGES[self.voices],
+            self.slot,
         )
     }
 }
@@ -180,10 +187,10 @@ mod tests {
 
     #[test]
     fn what_is_saved_comes_back_and_what_is_wrong_does_not_break_it() {
-        let mut settings = Settings { music: 3, hints: false, invert_up: true, ..Settings::default() };
+        let mut settings = Settings { music: 3, slot: 31, hints: false, invert_up: true, ..Settings::default() };
         settings.speak("ES");
         assert_eq!(Settings::parse(&settings.text()), settings);
-        let odd = Settings::parse("sound=99\nmusic=loud\nvoices=CN\ntexts=XX\nrubbish\nsensitivity=0");
+        let odd = Settings::parse("sound=99\nmusic=loud\nvoices=CN\ntexts=XX\nrubbish\nsensitivity=0\nslot=32");
         assert_eq!(odd, Settings { sensitivity: 1, ..Settings::default() });
     }
 
