@@ -61,6 +61,10 @@ impl Switch {
         self.play.is_some()
     }
 
+    pub fn is_door(&self) -> bool {
+        self.model.record.is_door()
+    }
+
     /// Whether the way is free: a door while it is open, a hatch while it is on.
     pub fn passable(&self) -> bool {
         if self.model.record.is_door() { self.open } else { self.state & ON != 0 }

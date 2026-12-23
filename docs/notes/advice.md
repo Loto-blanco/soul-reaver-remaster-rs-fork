@@ -36,7 +36,6 @@ INFERRED.
 - An advice about an action without a key is not drawn. The scripts still see it.
 - `7` also grabs monsters in the original. Here `E` does, so that advice names the
   wrong key.
-- Many wait for what is near Raziel (`game.9A`), which is not answered yet.
-- The code itself shows three (shifting, casting, phasing through gates). They are
-  not there yet.
+- The code itself shows three. The one about shifting is there: by a portal, in the
+  spectral realm, until he has shifted at one. Casting and going through gates are not.
 - The letters are not those of the original's font.
