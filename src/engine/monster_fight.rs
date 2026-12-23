@@ -103,6 +103,10 @@ impl Play {
         self.time >> 12
     }
 
+    pub(super) fn anim(&self) -> usize {
+        self.anim
+    }
+
     pub(super) fn serial(&self) -> u64 {
         self.serial
     }

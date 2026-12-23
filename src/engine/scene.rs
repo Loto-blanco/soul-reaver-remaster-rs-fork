@@ -788,8 +788,10 @@ impl SceneAssets {
                 if part.is_some() && !object.visible {
                     continue;
                 }
-                // Raziel and the monsters are posed facing where they look.
-                let turns = matches!(object.class, RenderClass::Raziel | RenderClass::Monster);
+                // Raziel and the monsters are posed facing where they look,
+                // but not a body that hangs from his hand.
+                let hangs = posed_by_id.get(&id).is_some_and(|pose| pose.rotation.is_some());
+                let turns = matches!(object.class, RenderClass::Raziel | RenderClass::Monster) && !hangs;
                 let mut posed = posed_by_id.get(&id).and_then(|pose| {
                     self.posed_mesh(&object.name, pose.yaw_binary, pose.animation.as_deref())
                 });
@@ -901,7 +903,7 @@ impl SceneAssets {
         let (bones, _) = self.bones_of(&object.name, slots, 0)?;
         let at = pose.and_then(|pose| pose.position).unwrap_or(object.position);
         let turn = match pose {
-            Some(pose) if matches!(object.class, RenderClass::Raziel | RenderClass::Monster) => [0, 0, pose.yaw_binary as i16],
+            Some(pose) if pose.rotation.is_none() && matches!(object.class, RenderClass::Raziel | RenderClass::Monster) => [0, 0, pose.yaw_binary as i16],
             pose => pose.and_then(|pose| pose.rotation).unwrap_or(object.rotation),
         };
         let body = crate::pose::placed_turn(turn);

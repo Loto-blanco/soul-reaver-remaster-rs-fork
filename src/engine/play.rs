@@ -3672,8 +3672,25 @@ fn turn_monsters(poses: &mut Vec<ActorPose>, unit: &FrameState) {
     }
 }
 
+/// The monster he holds hangs from his hand.
+fn hang_body(assets: &mut SceneAssets, poses: &mut [ActorPose], unit: &FrameState) -> Option<()> {
+    let (body, holder) = unit.gripped()?;
+    let mut bones = |id: LiveId, bone: usize| {
+        let object = unit.live().get(id).ok()?;
+        let pose = poses.iter().find(|pose| pose.actor == id)?;
+        let (bones, _) = assets.bones_of(&object.name, pose.animation.as_ref()?, bone)?;
+        Some((pose.position.unwrap_or(object.position), pose.yaw_binary, bones))
+    };
+    let ((at, yaw, arm), (_, _, hung)) = (bones(holder, crate::player_moves::HAND)?, bones(body, 3)?);
+    let (position, rotation) = weapons::clutched(at, yaw, arm.get(crate::player_moves::HAND)?, &hung)?;
+    let pose = poses.iter_mut().find(|pose| pose.actor == body)?;
+    (pose.yaw_binary, pose.position, pose.rotation) = (0.0, Some(position), Some(rotation));
+    Some(())
+}
+
 /// A weapon in a hand or a body moves with the bone it hangs from.
 fn hang_weapons(assets: &mut SceneAssets, poses: &mut Vec<ActorPose>, unit: &FrameState) {
+    hang_body(assets, poses, unit);
     for (weapon, holder, bone) in unit.hanging_weapons() {
         let Ok(body) = unit.live().get(holder) else { continue };
         let Some(pose) = poses.iter().find(|pose| pose.actor == holder) else { continue };
@@ -3876,7 +3893,7 @@ impl PlayApp {
                 let mode = if clip.looping { PlaybackLoop::Loop } else { PlaybackLoop::Once };
                 actor.force_cutscene_clip(
                     tick,
-                    StateClip { clip: clip.clip, interp_frames: clip.blend, first: clip.start, mode, leave_frames: 0, serial, torso: false, sections: None },
+                    StateClip { clip: clip.clip, interp_frames: clip.blend, first: clip.start, mode, leave_frames: 0, serial, torso: false, sections: None, kept: false },
                 );
             }
         }
@@ -4188,6 +4205,7 @@ impl PlayApp {
                         serial: 0,
                         torso: false,
                         sections: None,
+                        kept: false,
                     };
                     actor.force_cutscene_clip(tick, clip);
                 }
@@ -4218,6 +4236,7 @@ impl PlayApp {
                 serial: cursor as u64 + 1,
                 torso: false,
                 sections: None,
+                kept: false,
             };
             actor.force_clip(tick, Some(clip));
             self.actors.force_clip_by_name(&host, tick, Some(clip));

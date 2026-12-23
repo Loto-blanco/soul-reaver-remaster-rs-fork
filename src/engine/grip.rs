@@ -13,8 +13,8 @@ use crate::player_moves::Grips;
 pub const REACH: i64 = 640;
 pub const HEIGHT: i64 = 256;
 pub const ARC: i64 = 0x555;
-/// Where he holds it, in front of him (INFERRED: the original hangs it from
-/// his hand).
+/// Where he holds a monster that has no bones to hang by: in front of him
+/// (ours). Any other hangs from his hand.
 pub const HELD_AHEAD: i64 = 200;
 /// The throw: across at the power, up at 50, falling by 8 a frame. A blow
 /// that makes him let go drops it at power 10.
@@ -148,8 +148,8 @@ const NEAR_FLOOR: i32 = 100;
 pub struct Flight {
     pub velocity: [i64; 3],
     gravity: i64,
-    /// It has been higher than [`NEAR_FLOOR`] (INFERRED: the original throws
-    /// it from his hand, higher than here).
+    /// It has been higher than [`NEAR_FLOOR`]: a body let go lower than that
+    /// does not land at once (ours).
     clear: bool,
 }
 

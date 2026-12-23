@@ -133,11 +133,13 @@ pub struct PlayerClip {
     pub torso: bool,
     /// A clip for each section when they differ; `None` plays `clip` on all.
     pub sections: Option<[usize; 3]>,
+    /// The torso stays at the end of its clip.
+    pub kept: bool,
 }
 
 impl PlayerClip {
     const fn once(clip: usize, interp_frames: u8) -> Self {
-        Self { clip, interp_frames, looping: false, leave_frames: 0, serial: 0, torso: false, sections: None }
+        Self { clip, interp_frames, looping: false, leave_frames: 0, serial: 0, torso: false, sections: None, kept: false }
     }
 
     const fn looped(clip: usize, interp_frames: u8) -> Self {
@@ -1444,7 +1446,7 @@ impl FrameState {
         }
         if let Some(used) = &self.player_use {
             let (clip, interp_frames, looping) = used.clip();
-            return Some(PlayerClip { clip, interp_frames, looping, leave_frames: 3, serial: used.serial(), torso: false, sections: None });
+            return Some(PlayerClip { clip, interp_frames, looping, leave_frames: 3, serial: used.serial(), torso: false, sections: None, kept: false });
         }
         if let Some(swing) = &self.player_swing {
             return swing.clip(&self.player_moves);
@@ -2353,7 +2355,7 @@ impl FrameState {
         let facing = self.player_facing.unwrap_or(1024);
         let pressed = self.current_input.is_pressed(InputButton::Action);
         if let Some(mut grip) = self.player_grip.take() {
-            let held = self.monsters.get(&grip.monster).is_some_and(|brain| brain.state() == crate::engine::monster_hurt::GRABBED);
+            let held = self.monsters.get(&grip.monster).is_some_and(|brain| brain.held());
             if !held {
                 return false;
             }
@@ -2369,9 +2371,18 @@ impl FrameState {
                 self.throw_monster(grip.monster, facing, THROW_POWER);
                 return true;
             }
-            let [x, y] = step_ahead(feet, facing, HELD_AHEAD);
+            // It hangs from his hand by its bone 3.
+            let point = self.monsters.get(&grip.monster).and_then(|brain| brain.hung_by()).map(|at| at.map(|axis| -axis));
+            let hand = point.and_then(|point| grips.held_at(grip.stage == Stage::Hold, point, grip.play.time()));
+            let place = hand.map_or_else(
+                || {
+                    let [x, y] = step_ahead(feet, facing, HELD_AHEAD);
+                    [x, y, feet[UP]]
+                },
+                |hand| crate::engine::weapons::in_hand(feet, facing, hand),
+            );
             if let Ok(object) = self.live.get_mut(grip.monster) {
-                object.position = [x, y, feet[UP]];
+                object.position = place;
             }
             if let Some(brain) = self.monsters.get_mut(&grip.monster) {
                 brain.face(facing + 0x400 + 0x800);
@@ -2833,11 +2844,18 @@ impl FrameState {
         }
     }
 
+    /// The monster he holds, and himself.
+    pub fn gripped(&self) -> Option<(LiveId, LiveId)> {
+        let grip = self.player_grip.as_ref()?;
+        self.monsters.get(&grip.monster).filter(|brain| brain.held())?;
+        Some((grip.monster, self.player?))
+    }
+
     fn grip_clip(&self) -> Option<PlayerClip> {
         let (grips, grip) = (self.player_moves.grips.as_ref()?, self.player_grip.as_ref()?);
         let gait = grip.gait(grips);
         let clip = if gait.looping { PlayerClip::looped(gait.clips[0], gait.blend) } else { PlayerClip::once(gait.clips[0], gait.blend) };
-        Some(PlayerClip { serial: grip.play.serial(), sections: Some(gait.clips), leave_frames: grips.release_blend, ..clip })
+        Some(PlayerClip { serial: grip.play.serial(), sections: Some(gait.clips), kept: grip.stage == crate::engine::grip::Stage::Hold, leave_frames: grips.release_blend, ..clip })
     }
 
     fn queue_spawn_soul(&mut self, soul: Soul) {
@@ -7013,6 +7031,42 @@ pub(crate) mod tests {
         }
         let burns = frame.monsters[&vampire].bleeding().iter().any(|what| matches!(what, crate::engine::blood::Bleeding::Fire(_)));
         (frame.live.get(vampire).expect("vampire").position, burns)
+    }
+
+    #[test]
+    fn a_body_he_holds_hangs_from_his_hand_until_it_breaks_free() {
+        use crate::engine::monster_hurt::{BREAK_HOLD, GRABBED};
+        let (mut frame, vampire) = vampire_on(0, [0, 2000, 0]);
+        let gait = |clip| crate::player_moves::Gait { clips: [clip; 3], blend: 0, looping: false, motion: crate::monster_moves::tests::clip() };
+        // His hand is 300 ahead and 900 up, and does not turn.
+        let hand = vec![[[4096, 0, 0, 0], [0, 4096, 0, -300], [0, 0, 4096, 900]]; 3];
+        let grips = crate::player_moves::Grips { grab: gait(57), hold: gait(55), release_blend: 0, hands: [hand.clone(), hand] };
+        std::sync::Arc::make_mut(&mut frame.player_moves).grips = Some(grips.clone());
+        let feet = frame.player_position().expect("player");
+        frame.player_facing = Some(0);
+        let brain = frame.monsters.get_mut(&vampire).expect("vampire");
+        let moves = std::sync::Arc::make_mut(brain.setup.moves.as_mut().expect("moves"));
+        moves.hung.insert(0, vec![[0, 0, 700]]);
+        brain.grab(0);
+        frame.player_grip = Some(crate::engine::grip::Grip::start(&grips, vampire, 1));
+        let mut states = Vec::new();
+        for index in 1..200 {
+            tick(&mut frame, index);
+            let state = frame.monsters[&vampire].state();
+            if frame.monsters[&vampire].falls() {
+                break;
+            }
+            assert_eq!(frame.gripped(), Some((vampire, frame.player.expect("player"))));
+            states.push(state);
+            let clip = frame.player_clip().expect("his clip");
+            assert_eq!(clip.kept, clip.clip == 55, "his torso stays at the end of the grab");
+            if index > 2 {
+                let at = frame.live.get(vampire).expect("vampire").position;
+                assert_eq!([at[0] - feet[0], at[1] - feet[1], at[2] - feet[2]], [300, 0, 200], "bone 3 is in his hand");
+            }
+        }
+        assert!(states.contains(&GRABBED) && states.ends_with(&[BREAK_HOLD]), "{states:?}");
+        assert!(frame.monsters[&vampire].falls() && frame.gripped().is_none(), "it drops from there");
     }
 
     #[test]

@@ -321,14 +321,22 @@ impl MonsterBrain {
         self.switch(THROWN);
     }
 
-    /// It hangs in his grip.
+    /// It hangs in his grip, also while it breaks free.
     pub fn held(&self) -> bool {
-        self.state() == GRABBED
+        matches!(self.state(), GRABBED | BREAK_HOLD)
     }
 
     /// It flies: thrown or knocked against a wall.
     pub fn flying(&self) -> bool {
         matches!(self.state(), THROWN | IMPACT) || self.falls()
+    }
+
+    /// The point he holds it by at this moment of its clip, seen from its bone 2.
+    pub fn hung_by(&self) -> Option<[i32; 3]> {
+        let (play, moves) = (self.fight.play.as_ref()?, self.setup.moves.as_ref()?);
+        let (keys, clip) = (moves.hung.get(&play.anim())?, moves.clip(play.anim())?);
+        let key = usize::try_from(play.time() / clip.key_time.max(1)).ok()?;
+        keys.get(key).or(keys.last()).copied()
     }
 
     /// It drops after hitting a wall or breaking out of his grip.

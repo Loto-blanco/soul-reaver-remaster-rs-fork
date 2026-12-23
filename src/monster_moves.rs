@@ -5,11 +5,16 @@
 //! the bodies move by the root bone's travel in the clip they play, so the
 //! clips are read from the model's `.SRA` file.
 
+use std::collections::BTreeMap;
+
 use crate::object;
+use crate::pose::PoseMatrix;
 use crate::sra::SraAnimation;
 
 const ATTACK_LIST: usize = 0x38;
 const ANIM_LIST: usize = 0x40;
+/// What it plays in his grip: caught, struggling, breaking free.
+const GRIP_ACTIONS: [usize; 3] = [4, 14, 15];
 const VARIANT_LIST: usize = 0x30;
 /// In a variant: its sun, fire, water and impaling bytes.
 const VULNS: usize = 0x38;
@@ -195,6 +200,9 @@ pub struct MonsterMoves {
     pub pelvis: i32,
     /// Its bone 3 at rest: the point an impaling marker holds.
     pub impaled_at: [i32; 3],
+    /// Where its bone 3 is, seen from its bone 2, at every key of the clips it
+    /// plays in his grip, by animation record: the point he holds.
+    pub hung: BTreeMap<usize, Vec<[i32; 3]>>,
     /// `+0x18` and `+0x22`: the bone a dead body bleeds from, and the one that
     /// wounds without a striking body are at.
     pub bleeds: [usize; 2],
@@ -296,16 +304,26 @@ impl MonsterMoves {
         let attacks = (0..count)
             .map(|index| MonsterAttack::parse(data, list + index * ATTACK_STRIDE))
             .collect::<Option<Vec<_>>>()?;
-        let list = u32_at(data, record + ANIM_LIST)?;
+        let list_of_clips = u32_at(data, record + ANIM_LIST)?;
+        let animation = clips;
         let variants = fill_reach(variants, &attacks);
         let clips = (0..usize::from(*data.get(record + 0x2C)?))
-            .map(|index| parse_clip(data.get(list + index * ANIM_STRIDE..)?.get(..ANIM_STRIDE)?, clips?))
+            .map(|index| parse_clip(data.get(list_of_clips + index * ANIM_STRIDE..)?.get(..ANIM_STRIDE)?, clips?))
             .collect();
         let model = object::parse_object(bytes).ok();
         let bone = |index: usize| model.as_ref().and_then(|model| object::bone_rest_position(model, index)).unwrap_or_default();
         let (pelvis, impaled_at) = (bone(1)[2], bone(3));
+        let gripped = variants.iter().flat_map(|variant| GRIP_ACTIONS.map(|action| variant.enums.get(action).copied()));
+        let hung = gripped
+            .filter_map(|anim| {
+                let anim = usize::try_from(anim?).ok()?;
+                let clip = usize::try_from(*data.get(list_of_clips + anim * ANIM_STRIDE + 0x0C)? as i8).ok()?;
+                let keys = crate::player_moves::bone_keys(model.as_ref()?, animation?, clip, None)?;
+                Some((anim, keys.iter().filter_map(|bones| hung_from(bones)).map(|at| at.map(|axis| axis.round() as i32)).collect()))
+            })
+            .collect();
         let bleeds = [usize::from(*data.get(record + 0x18)?), usize::from(*data.get(record + 0x22)?)];
-        Some(Self { attacks, variants, clips, body: object::body_spheres(bytes), pelvis, impaled_at, bleeds, burns: BurningBones::read(data, record)? })
+        Some(Self { attacks, variants, clips, body: object::body_spheres(bytes), pelvis, impaled_at, hung, bleeds, burns: BurningBones::read(data, record)? })
     }
 
     pub fn clip(&self, anim: usize) -> Option<&MonsterClip> {
@@ -342,6 +360,13 @@ impl MonsterMoves {
         }
         lines
     }
+}
+
+/// Where a body's bone 3 is, seen from its bone 2. He holds it by the first
+/// one, with the second turned as his hand is.
+pub fn hung_from(bones: &[PoseMatrix]) -> Option<[f32; 3]> {
+    let (turn, at) = (bones.get(2)?.rotation, bones.get(3)?.translation);
+    Some([0, 1, 2].map(|row| (0..3).map(|axis| turn[axis][row] * at[axis]).sum()))
 }
 
 fn fill_reach(mut variants: Vec<VariantMoves>, attacks: &[MonsterAttack]) -> Vec<VariantMoves> {
