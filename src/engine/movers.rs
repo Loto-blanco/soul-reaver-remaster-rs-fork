@@ -62,6 +62,22 @@ impl Mover {
         Self { path, home, rotation, header, shape, time: 0, playing, backwards: false, over: false, repeats, target: None, between: None }
     }
 
+    /// Where on its path it is and what it does there, as numbers.
+    pub fn note(&self) -> [i64; 8] {
+        let [first, last] = self.between.unwrap_or([-1; 2]);
+        let flags = [self.playing, self.backwards, self.over].map(i64::from);
+        let target = self.target.unwrap_or(-1);
+        [self.time, flags[0], flags[1], flags[2], self.repeats.into(), target, first, last]
+    }
+
+    pub fn recall(&mut self, [time, playing, backwards, over, repeats, target, first, last]: [i64; 8]) {
+        self.time = time.clamp(0, self.frames() * FRAME);
+        (self.playing, self.backwards, self.over) = (playing != 0, backwards != 0, over != 0);
+        self.repeats = repeats as u8;
+        self.target = (target >= 0).then_some(target);
+        self.between = (first >= 0).then_some([first, last]);
+    }
+
     pub fn playing(&self) -> bool {
         self.playing
     }

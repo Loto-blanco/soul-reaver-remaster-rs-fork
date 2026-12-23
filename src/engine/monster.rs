@@ -45,6 +45,8 @@ pub struct MonsterSetup {
     pub placed_soul: bool,
     /// Command 16: how a monster placed dead died; `0` is run through.
     pub death: u8,
+    /// The health it has lost before, in 1/4096 units.
+    pub lost: i64,
     /// The realm flag: the variant's spectral byte, toggled by command 3.
     pub spectral: bool,
     /// Model flag `0x10000`.
@@ -120,6 +122,7 @@ impl MonsterSetup {
             zones,
             soul,
             placed_soul,
+            lost: 0,
             death,
             spectral: variant.spectral,
             boss: attributes.flags & 0x10000 != 0,
@@ -265,6 +268,7 @@ impl MonsterBrain {
     pub fn new(setup: MonsterSetup) -> Self {
         let facing = setup.facing & 0xfff;
         Self {
+            hurt: Hurt::of(setup.lost),
             setup,
             state: NO_STATE,
             previous: NO_STATE,
@@ -277,7 +281,6 @@ impl MonsterBrain {
             home: [0; 3],
             duty: None,
             fight: Fight::new(0),
-            hurt: Hurt::default(),
         }
     }
 

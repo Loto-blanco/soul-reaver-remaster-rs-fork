@@ -3,6 +3,7 @@
 
 use crate::engine::blood::{Bleeding, Blood, Wound};
 use crate::engine::live::LiveId;
+use crate::engine::memory::Wounds;
 use crate::engine::monster::MonsterBrain;
 use crate::engine::perception::{self, Sensed};
 use crate::engine::player_physics::TIME_MULT_PER_TICK;
@@ -142,6 +143,12 @@ pub struct Hurt {
     rising: bool,
 }
 
+impl Hurt {
+    pub(super) fn of(lost: i64) -> Self {
+        Self { lost, ..Self::default() }
+    }
+}
+
 fn ticks(ms: i16) -> u64 {
     u64::try_from(ms).unwrap_or(0) * 60 / 1000
 }
@@ -153,6 +160,16 @@ impl MonsterBrain {
 
     fn mortal(&self) -> bool {
         self.setup.model_flags & HUMAN != 0
+    }
+
+    /// What a saved game keeps of it.
+    pub fn note(&self) -> Wounds {
+        Wounds { lost: self.hurt.lost, dead: self.defeated(), souled: self.hurt.souled }
+    }
+
+    /// Dead, and its body will go.
+    pub fn fades(&self) -> bool {
+        self.defeated() && !self.hurt.kept
     }
 
     /// What is left of its health, in the units of the damage.

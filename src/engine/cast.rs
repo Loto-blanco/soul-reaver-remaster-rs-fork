@@ -1,7 +1,7 @@
 //! What the scripts ask of the placed objects and monsters of a unit
 //! (`docs/notes/live-scenes.md`).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::engine::lighting::Shine;
 use crate::engine::live::LiveId;
@@ -100,6 +100,8 @@ impl Manner {
 pub struct Cast {
     roles: HashMap<usize, LiveId>,
     parts: BTreeMap<LiveId, Part>,
+    /// The records whose object is dead, broken or taken.
+    lost: BTreeSet<usize>,
     serial: u64,
 }
 
@@ -117,6 +119,25 @@ impl Cast {
             Shows::Loop(clip) => SceneClip { clip, looping: true, ..SceneClip::default() },
         };
         self.play(id, clip);
+    }
+
+    /// It is no more, here or anywhere.
+    pub fn lose_one(&mut self, id: LiveId) {
+        self.lost.extend(self.roles.iter().filter(|(_, role)| **role == id).map(|(slot, _)| *slot));
+        self.leave(id);
+    }
+
+    pub fn lose(&mut self, slots: &BTreeSet<usize>) {
+        self.lost.extend(slots);
+    }
+
+    pub fn lost(&self) -> &BTreeSet<usize> {
+        &self.lost
+    }
+
+    /// The records whose object is there.
+    pub fn roles(&self) -> impl Iterator<Item = (usize, LiveId)> + '_ {
+        self.roles.iter().map(|(slot, id)| (*slot, *id))
     }
 
     pub fn leave(&mut self, id: LiveId) {
