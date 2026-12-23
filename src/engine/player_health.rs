@@ -20,6 +20,9 @@ pub const BAR: i64 = 100_000;
 /// The health-upgrade count a new game starts with (one material bar).
 pub const START_UPGRADES: i64 = 1;
 
+/// Five pieces make a bar, and there are three bars to find.
+const MOST_PIECES: i64 = 15;
+
 /// Spectral health after a shift from a material bar that was not full.
 pub const SPECTRAL_AFTER_PARTIAL: i64 = 0x14586;
 
@@ -114,6 +117,8 @@ fn per_tick(rate: i64) -> i64 {
 pub struct Health {
     value: i64,
     upgrades: i64,
+    /// The pieces of further bars that he found.
+    pieces: i64,
     /// Remaining pause in time units; the update is skipped while non-zero.
     pause: i64,
     /// `false` until his first soul when the game starts in an `under*` unit:
@@ -131,7 +136,7 @@ impl Health {
     pub fn for_unit(unit: &str, plane: Plane) -> Self {
         let enabled = !crate::engine::realm::Realm::is_underworld_unit(unit);
         let mut health =
-            Self { value: 0, upgrades: START_UPGRADES, pause: 0, enabled, perished: false, dying: false };
+            Self { value: 0, upgrades: START_UPGRADES, pieces: 0, pause: 0, enabled, perished: false, dying: false };
         health.value = if !enabled {
             UNDER_HEALTH
         } else {
@@ -257,6 +262,20 @@ impl Health {
         if plane == Plane::Material {
             self.value = self.value.min(self.full(plane));
         }
+    }
+
+    /// He found a piece of another material bar. Every fifth adds the bar and
+    /// fills him.
+    pub fn piece(&mut self, plane: Plane) {
+        self.pieces = (self.pieces + 1).min(MOST_PIECES);
+        if self.upgrades < self.pieces / 5 + 1 {
+            self.upgrades += 1;
+            self.fill(plane);
+        }
+    }
+
+    pub fn fill(&mut self, plane: Plane) {
+        self.value = self.full(plane);
     }
 
     /// Deep water in material without the swim ability: health is set to

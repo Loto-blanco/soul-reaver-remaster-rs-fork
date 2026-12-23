@@ -23,7 +23,7 @@ game and its numbers are the same. Where something differs, the note says how.
 | Animations | **like the original** for what each one already does | Raziel starts and stops his walk and turns on the spot with the game's clips ([notes](docs/notes/raziel-animation.md)); [how they were deciphered](docs/how-it-was-deciphered.md) |
 | Material and spectral realm, deformation, colours and fog | **like the original** | [how they were deciphered](docs/how-it-was-deciphered.md) |
 | Light on rooms and objects | **like the original** in its data | rooms are as bright as their vertex colours say, with no light added ([notes](docs/notes/engine-render.md)); each object takes its group of the level's three lights in each realm, and Raziel and the monsters the colour of the floor under them; the scripts change both. The models' own normals and the time of day are not used ([notes](docs/notes/object-lighting.md)) |
-| Health, damage, dying | **like the original**, without coming back to life | [notes](docs/notes/player-health.md) |
+| Health, damage, dying | **like the original**, without coming back to life; souls and the health objects give what they should | [notes](docs/notes/player-health.md) |
 | Fighting with claws | **like the original** | combos standing and running, no held weapons ([notes](docs/notes/player-combat.md)) |
 | Monsters: see, hear, chase, attack, dodge, be stunned, die | **mostly** | no path around obstacles, projectiles, grabs or fleeing ([notes](docs/notes/monster-combat.md)) |
 | Doors, gates and switches | **partial** | doors, gates, hatches, cranks, valves and levers work as in the original, with Raziel's gesture, the scripts' conditions and their camera ([notes](docs/notes/physical-objects.md)). Lifts, bridges and sliding doors move when the scripts say so, and carry him ([notes](docs/notes/object-paths.md)). Pushed blocks do not work yet; how the original moves them is decoded ([notes](docs/notes/push-blocks.md)) |
@@ -488,6 +488,7 @@ realm and the deformation, with a table of which clip every character plays.
 - `tools/py/corpse_census.py`: every monster placed dead, how it died, its soul and what lies near it. Run it inside `tools/py` without `-I`.
 - `tools/py/paint_census.py`: how many faces are solid, have holes, cover half or add light, and the texels that prove it. Run it inside `tools/py` without `-I`.
 - `tools/py/effect_census.py`: the particle effects of every object and, with an object's name, its emitters, glows, rings, bolts, flashes and trails decoded. Run it inside `tools/py` without `-I`.
+- `tools/py/pickup_census.py`: what Raziel takes by walking up to it, what it gives and the levels that have it. Run it inside `tools/py` without `-I`.
 - `tools/py/wall_weapon_census.py`: the weapons stuck in walls, their records and their levels. Run it inside `tools/py` without `-I`.
 - `tools/py/clip_effects.py`: the effects that each object's animation clips start, and at which key. Run it inside `tools/py` without `-I`.
 - `tools/py/airborne_monsters.py`: the monsters placed in the air, how high they are and what they land on. Run it inside `tools/py` without `-I`.

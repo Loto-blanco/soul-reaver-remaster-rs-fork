@@ -11,6 +11,8 @@ use crate::player_moves::{Devours, Gait, DEVOUR_FROM};
 /// What a dead human's soul gives (`juice`): its health quartered, at most
 /// `0x1000`, which every human reaches. `0x1000` is a fifth of a bar.
 pub const HUMAN_JUICE: i16 = 0x1000;
+/// What a soul that a level has gives.
+pub const PLACED_JUICE: i16 = 0x2000;
 /// Born this far above the body.
 const RISE: i64 = 120;
 /// The birth state lasts 1500 ms, then it idles.
@@ -77,7 +79,7 @@ impl Soul {
 
     /// One that a level has: it floats where it is, in the spectral realm.
     pub fn placed(at: [i32; 3]) -> Self {
-        Self { fine: at.map(|axis| i64::from(axis) << 12), phase: Phase::Idle, spectral: true, ..Self::born(at, HUMAN_JUICE) }
+        Self { fine: at.map(|axis| i64::from(axis) << 12), phase: Phase::Idle, spectral: true, ..Self::born(at, PLACED_JUICE) }
     }
 
     pub fn position(&self) -> [i32; 3] {

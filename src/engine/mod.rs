@@ -87,6 +87,8 @@ pub mod doorway;
 pub mod next_rooms;
 pub mod play;
 /// Raziel's airborne physics from the original.
+pub mod pickups;
+#[allow(dead_code)]
 pub mod player_health;
 pub mod player_physics;
 #[allow(dead_code)]

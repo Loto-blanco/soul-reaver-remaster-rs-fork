@@ -214,6 +214,7 @@ use crate::engine::event_runtime::{EventRuntime, UNIT_ENTERED};
 use crate::engine::hint::Hint;
 use crate::level::TerrainGroup;
 use crate::engine::blocks::{self, Block, Hold};
+use crate::engine::pickups::{Gift, Pickup};
 use crate::engine::movers::Mover;
 use crate::engine::picture::{Fade, Shake};
 use crate::engine::cast::{Cast, CastOrder, Manner};
@@ -475,6 +476,7 @@ pub struct DeferredSpawn {
     pub fixture: Option<Arc<crate::switch_data::Fixture>>,
     /// What it does to the monsters by it.
     pub hazard: Option<Hazard>,
+    pub pickup: Option<Pickup>,
     /// The actor profile the loaded model carried, if any. It is copied from
     /// `ModelAsset::actor` and initialised here, **after** the class was
     /// captured; the class never comes from this profile.
@@ -724,6 +726,7 @@ pub struct FrameState {
     fixtures: BTreeMap<LiveId, Arc<crate::switch_data::Fixture>>,
     /// The fires, the sun and the water that kill the monsters by them.
     hazards: BTreeMap<LiveId, Hazard>,
+    pickups: BTreeMap<LiveId, Pickup>,
     /// The action press of this tick went to a pick-up.
     action_taken: bool,
     climb_plays: u64,
@@ -867,6 +870,7 @@ impl FrameState {
             missiles: BTreeMap::new(),
             fixtures: BTreeMap::new(),
             hazards: BTreeMap::new(),
+            pickups: BTreeMap::new(),
             action_taken: false,
             climb_plays: 0,
             let_go_of_wall: false,
@@ -1117,6 +1121,7 @@ impl FrameState {
         std::mem::swap(&mut self.weapons, &mut next.weapons);
         std::mem::swap(&mut self.fixtures, &mut next.fixtures);
         std::mem::swap(&mut self.hazards, &mut next.hazards);
+        std::mem::swap(&mut self.pickups, &mut next.pickups);
         std::mem::swap(&mut self.skewers, &mut next.skewers);
         std::mem::swap(&mut self.missiles, &mut next.missiles);
         std::mem::swap(&mut self.souls, &mut next.souls);
@@ -1283,6 +1288,7 @@ impl FrameState {
         self.wounds.clear();
         self.fixtures.clear();
         self.hazards.clear();
+        self.pickups.clear();
         self.sense_turns = SenseTurns::default();
         self.sense_turn = None;
         self.interaction.enter_unit();
@@ -1925,6 +1931,7 @@ impl FrameState {
             weapon: None,
             fixture: None,
             hazard: None,
+            pickup: None,
             actor,
             anchor: None,
             monster: None,
@@ -1972,6 +1979,7 @@ impl FrameState {
             weapon: None,
             fixture: None,
             hazard: None,
+            pickup: None,
             actor,
             anchor: RealmAnchor::new(position, spectral_offset),
             monster,
@@ -1991,6 +1999,34 @@ impl FrameState {
     pub fn furnish_weapon(&mut self, weapon: Option<crate::engine::weapons::Weapon>) {
         if let Some(spawn) = self.spawn_queue.last_mut() {
             spawn.weapon = weapon;
+        }
+    }
+
+    /// Make the spawn queued last something that he takes.
+    pub fn furnish_pickup(&mut self, pickup: Option<Pickup>) {
+        if let Some(spawn) = self.spawn_queue.last_mut() {
+            spawn.pickup = pickup;
+        }
+    }
+
+    pub(super) fn pickups(&self) -> impl Iterator<Item = (LiveId, Pickup)> {
+        self.pickups.iter().map(|(&id, &pickup)| (id, pickup))
+    }
+
+    /// His bone 1 at rest, over his feet.
+    pub(super) fn sight_point(&self) -> [i32; 3] {
+        self.player_sight_point
+    }
+
+    pub(super) fn take_pickup(&mut self, id: LiveId, gift: Gift) {
+        let plane = self.realm.player_plane();
+        match gift {
+            Gift::Piece => {
+                self.player_health.piece(plane);
+                self.pickups.remove(&id);
+                self.despawn_queue.push(id);
+            }
+            Gift::Fill => self.player_health.fill(plane),
         }
     }
 
@@ -3016,6 +3052,7 @@ impl FrameState {
             weapon: None,
             fixture: None,
             hazard: None,
+            pickup: None,
             actor: None,
             anchor: None,
             monster: None,
@@ -4213,6 +4250,7 @@ impl FrameState {
         if self.in_deep_water(plane) {
             self.player_health.drown();
         }
+        self.tick_pickups();
         match self.player_health.tick(plane) {
             HealthEvent::ForcedShift => {
                 self.realm.request_shift();
@@ -4975,6 +5013,7 @@ impl FrameState {
                 self.switches.remove(&id);
                 self.fixtures.remove(&id);
                 self.hazards.remove(&id);
+                self.pickups.remove(&id);
                 self.movers.remove(&id);
                 self.blocks.remove(&id);
                 self.solids.remove(&id);
@@ -5015,6 +5054,9 @@ impl FrameState {
             }
             if let Some(hazard) = spawn.hazard {
                 self.hazards.insert(id, hazard);
+            }
+            if let Some(pickup) = spawn.pickup {
+                self.pickups.insert(id, pickup);
             }
             if let Some(fixture) = spawn.fixture {
                 self.fixtures.insert(id, fixture);
@@ -6813,6 +6855,28 @@ pub(crate) mod tests {
         frame.player_grounded = true;
         frame.set_terrain(&[TerrainGroup { id: 3, flags: 0 }, TerrainGroup { id: 9, flags: TerrainGroup::OPEN }]);
         assert_eq!(frame.player_ground(), None, "an open group holds nobody, and the other floor is far below");
+    }
+
+    #[test]
+    fn five_pieces_of_health_make_another_bar() {
+        use super::{Gift, Pickup};
+        use crate::engine::realm::Plane;
+        let mut frame = FrameState::new(world_with_floor(0, 0));
+        run(&mut frame, 0, 10);
+        let bar = frame.player_health.full(Plane::Material);
+        for (index, x) in [300, 100, 100, 100, 100, 100].into_iter().enumerate() {
+            frame.queue_spawn_monster("healthu", None, [x, 0, 0], [0; 3], None, None);
+            frame.furnish_pickup(Some(Pickup { gift: Gift::Piece, reach: 165 }));
+            run(&mut frame, 10 + 5 * index as u64, 5);
+        }
+        assert_eq!(frame.pickups.len(), 1, "one is out of reach");
+        assert_eq!(frame.player_health.full(Plane::Material), bar + 100_000);
+        assert!(frame.player_health() > bar, "and it is full");
+        frame.player_health.hit(0x4000);
+        frame.queue_spawn_monster("healthr", None, [100, 0, 0], [0; 3], None, None);
+        frame.furnish_pickup(Some(Pickup { gift: Gift::Fill, reach: 150 }));
+        run(&mut frame, 40, 5);
+        assert!(frame.player_health() > bar && frame.pickups.len() == 2, "it stays");
     }
 
     #[test]

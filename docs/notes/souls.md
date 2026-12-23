@@ -10,6 +10,7 @@ Time is in milliseconds. Speeds are per 1/30 s frame, as in the original.
 
 - Every monster keeps a soul value, its **juice**. `MON_DefaultInit` sets it
   to `0x1000`.
+- A soul that a level has sets its own to `0x2000`, two fifths of a bar.
 - The human families set their own:
   - villagers (`vlgra`, `vlgrb`, `vlgrc`, model flags `0x8008`): `0x4000`;
   - `hunter` (`0x4008`) and `wrshp` (`0x2008`): `0x5000`, or `0x6000` for

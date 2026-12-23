@@ -68,6 +68,7 @@ pub struct ModelAsset {
     pub fixture: Option<std::sync::Arc<crate::switch_data::Fixture>>,
     /// What it does to the monsters by it.
     pub hazard: Option<crate::switch_data::Hazard>,
+    pub pickup: Option<crate::engine::pickups::Pickup>,
     /// The flags of its header, and what it is solid with.
     pub header: u32,
     pub shape: crate::engine::movers::Shape,
@@ -214,6 +215,7 @@ impl AssetSource for ImmediateSource {
                     weapon,
                     fixture,
                     hazard: crate::switch_data::Hazard::parse(&bytes),
+                    pickup: crate::engine::pickups::Pickup::parse(&bytes),
                     header: object::header_flags(&bytes),
                     manner: crate::engine::cast::Manner::of(&bytes, matches!(class, RenderClass::Raziel | RenderClass::Monster)),
                     shape: object::solid_triangles(&bytes).into(),
