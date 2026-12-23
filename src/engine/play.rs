@@ -18,9 +18,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
-use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{Key, NamedKey};
+use winit::keyboard::{Key, KeyLocation, NamedKey};
+use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::{Window, WindowId};
 
 use crate::cli_out::outln;
@@ -35,6 +36,7 @@ use crate::engine::gaze::{self, Head};
 use crate::engine::noises::Listener;
 use crate::engine::soundscape::{self, Soundscape};
 use crate::engine::hint::Advice;
+use crate::engine::keys::KeyId;
 use crate::engine::compass::{self, Compass};
 use crate::engine::display::Shown;
 use crate::engine::memory::{Memory, Shelf};
@@ -3172,29 +3174,10 @@ impl CameraKeys {
     }
 }
 
-/// Map a key to a player input button in the engine window.
-///
-/// Player mode is `WASD` for the direct translation axes, `Space` for the
-/// jump edge, `C` for crouch (held with `Space`: the high jump), `Q` for the
-/// plane shift, `V` to suck souls in and `X` to aim and throw. `C`, `Q`, `V`
-/// and `X` are our bindings. The rules themselves are stage 9; this
-/// binding only queues the edge. `Q` is our binding, not the remaster's.
-fn player_button(key: &Key) -> Option<InputButton> {
-    match key {
-        Key::Character(text) => match text.to_ascii_lowercase().as_str() {
-            "w" => Some(InputButton::Forward),
-            "s" => Some(InputButton::Back),
-            "a" => Some(InputButton::Left),
-            "d" => Some(InputButton::Right),
-            "q" => Some(InputButton::Shift),
-            "c" => Some(InputButton::Crouch),
-            "v" => Some(InputButton::Devour),
-            "x" => Some(InputButton::Throw),
-            _ => None,
-        },
-        Key::Named(NamedKey::Space) => Some(InputButton::Jump),
-        _ => None,
-    }
+/// The key of an event as if it went down alone: `Shift` and `Ctrl` are keys of
+/// their own here.
+fn key_id(event: &KeyEvent) -> Option<KeyId> {
+    KeyId::of(&event.key_without_modifiers(), event.location == KeyLocation::Numpad)
 }
 
 /// The yaw that draws Raziel looking where he goes.
@@ -4646,12 +4629,12 @@ impl PlayApp {
         }
     }
 
-    fn set_mode(&mut self, window: &Window, mode: CameraMode) {
+    fn set_mode(&mut self, mode: CameraMode) {
         self.mode = mode;
         for button in InputButton::ALL {
             self.frame.queue_input(InputEvent::release(button));
         }
-        render::set_fly_cursor(window, mode == CameraMode::Fly);
+        self.hold_mouse();
     }
 
     /// The title and the main menu fill the window.
@@ -4676,6 +4659,15 @@ impl PlayApp {
         };
         let Some(title) = &mut self.title_menu else { return };
         let heard = title.press(press);
+        self.keep_settings();
+        if heard && let Some(sounds) = &mut self.sounds {
+            sounds.menu();
+        }
+    }
+
+    /// Keep what changed in the options.
+    fn keep_settings(&mut self) {
+        let Some(title) = &mut self.title_menu else { return };
         if title.take_change() {
             self.settings = title.settings.clone();
             if let Err(error) = self.settings.save(&Settings::file()) {
@@ -4685,14 +4677,12 @@ impl PlayApp {
             (self.advice, self.title_view) = (None, None);
             self.apply_settings();
         }
-        if heard && let Some(sounds) = &mut self.sounds {
-            sounds.menu();
-        }
     }
 
     /// Give the volumes of the options to what plays; a game that waits is
     /// silent, but for its music.
     fn apply_settings(&mut self) {
+        self.hold_mouse();
         let held = self.title_menu.is_some();
         let Settings { sound, music, speech, .. } = self.settings;
         if let Some(sounds) = &mut self.sounds {
@@ -4704,8 +4694,8 @@ impl PlayApp {
     }
 
     /// Hold the game under its menu.
-    fn pause(&mut self, window: &Window) {
-        self.set_mode(window, self.mode);
+    fn pause(&mut self) {
+        self.set_mode(self.mode);
         self.keys = CameraKeys::default();
         let can_save = self.frame.events().is_none_or(|events| events.scenes_running() == 0);
         self.title_menu = Some(Title::pause(&self.bigfile, self.settings.clone(), shelf(&self.options), can_save));
@@ -4746,14 +4736,63 @@ impl PlayApp {
         Ok(())
     }
 
+    /// Whether the keys move Raziel.
+    fn plays(&self) -> bool {
+        self.control_mode() == CameraMode::Player && !self.script_camera_active()
+    }
+
+    /// A key or a button of the mouse that the player chose for Raziel. False
+    /// when it does nothing with him.
+    fn play_key(&mut self, key: KeyId, down: bool) -> bool {
+        let Some(button) = self.settings.keys.button(key).filter(|_| self.plays()) else { return false };
+        // The activation is logged; `about_to_wait` drains and prints it once.
+        // The original has one button: with nothing to use near him, Raziel
+        // attacks.
+        let used = button == InputButton::Action
+            && down
+            && !self.frame.player_held()
+            && self.frame.activate_nearest(InteractTrigger::Key).is_some();
+        if !used {
+            self.frame.queue_input(if down { InputEvent::press(button) } else { InputEvent::release(button) });
+        }
+        true
+    }
+
+    /// The new key of the action that waits for one in the options.
+    fn bind(&mut self, key: Option<KeyId>) {
+        let taken = self.title_menu.as_mut().zip(key).is_some_and(|(title, key)| title.take_key(key));
+        if taken {
+            self.keep_settings();
+        }
+        if taken && let Some(sounds) = &mut self.sounds {
+            sounds.menu();
+        }
+    }
+
+    /// Take the mouse to turn the camera, or give it back.
+    fn hold_mouse(&self) {
+        if let Some(window) = &self.window {
+            let playing = self.title_menu.is_none() && self.inspect.is_none() && self.mode == CameraMode::Player;
+            render::set_fly_cursor(window, self.title_menu.is_none() && self.mode == CameraMode::Fly || playing);
+        }
+    }
+
     /// Track held keys, cycle camera mode with `F`, move the player in player
     /// mode, and exit on `Esc`.
     fn handle_key(&mut self, window: &Window, event: &KeyEvent) -> bool {
         self.keys.update(event);
-        if self.title_menu.is_some() {
+        if let Some(title) = &self.title_menu {
             if event.state == ElementState::Pressed && !event.repeat {
-                self.press_title(&event.logical_key);
+                if title.waits() {
+                    self.bind(key_id(event));
+                } else {
+                    self.press_title(&event.logical_key);
+                }
             }
+            return false;
+        }
+        let known = key_id(event).is_some_and(|key| event.repeat && self.plays() || self.play_key(key, event.state == ElementState::Pressed));
+        if known && self.inspect.is_none() {
             return false;
         }
         if event.state == ElementState::Pressed && !event.repeat && self.inspect.is_some() {
@@ -4766,12 +4805,12 @@ impl PlayApp {
         if event.state == ElementState::Pressed && !event.repeat {
             match &event.logical_key {
                 Key::Named(NamedKey::Escape) if self.mode == CameraMode::Player && self.inspect.is_none() => {
-                    self.pause(window);
+                    self.pause();
                     return false;
                 }
                 Key::Named(NamedKey::Escape) => return true,
                 Key::Character(text) if text.eq_ignore_ascii_case("f") => {
-                    self.set_mode(window, self.mode.next());
+                    self.set_mode(self.mode.next());
                 }
                 Key::Character(text) if text.eq_ignore_ascii_case("r") => {
                     self.orbit.reset();
@@ -4782,39 +4821,7 @@ impl PlayApp {
                         return true;
                     }
                 }
-                Key::Character(text)
-                    if text.eq_ignore_ascii_case("e")
-                        && self.control_mode() == CameraMode::Player
-                        && !self.script_camera_active() =>
-                {
-                    // The activation is logged; `about_to_wait` drains and prints
-                    // it once, so the line is never duplicated here.
-                    // The original has one button: with nothing to use near
-                    // him, Raziel attacks.
-                    if self.frame.player_held() || self.frame.activate_nearest(InteractTrigger::Key).is_none() {
-                        self.frame.queue_input(InputEvent::press(InputButton::Action));
-                    }
-                }
                 _ => {}
-            }
-        }
-        if self.control_mode() == CameraMode::Player
-            && !self.script_camera_active()
-            && !event.repeat
-        {
-            // The press of `E` was dealt with above: it may open the stand-in.
-            let lets_go = event.state == ElementState::Released
-                && matches!(&event.logical_key, Key::Character(text) if text.eq_ignore_ascii_case("e"));
-            if lets_go {
-                self.frame.queue_input(InputEvent::release(InputButton::Action));
-            }
-            if let Some(button) = player_button(&event.logical_key) {
-                let input = if event.state == ElementState::Pressed {
-                    InputEvent::press(button)
-                } else {
-                    InputEvent::release(button)
-                };
-                self.frame.queue_input(input);
             }
         }
         false
@@ -4880,12 +4887,14 @@ impl PlayApp {
         let mode = self.control_mode();
         match event {
             WindowEvent::MouseInput { state, button, .. } => {
-                if matches!(mode, CameraMode::Orbit | CameraMode::Player) {
+                if mode == CameraMode::Orbit {
                     if *state == ElementState::Pressed {
                         self.drag = Some(*button);
                     } else if self.drag == Some(*button) {
                         self.drag = None;
                     }
+                } else if let Some(key) = KeyId::of_mouse(*button) {
+                    self.play_key(key, *state == ElementState::Pressed);
                 }
                 true
             }
@@ -4899,14 +4908,8 @@ impl PlayApp {
                             Some(MouseButton::Right) => self.orbit.apply_pan(dx, dy),
                             _ => {}
                         },
-                        CameraMode::Player => {
-                            if self.drag.is_some() && !self.script_camera_active() && !self.frame.player_held() {
-                                let speed = PLAYER_ORBIT_SENSITIVITY * f64::from(self.settings.sensitivity) / 5.0;
-                                let turned = |pixels: f32, back: bool| (f64::from(if back { -pixels } else { pixels }) * speed).round();
-                                let (across, up) = (turned(-dx, self.settings.invert_across), turned(dy, self.settings.invert_up));
-                                self.frame.turn_camera(across as i64, up as i32);
-                            }
-                        }
+                        // The mouse is held there: `device_event` has how it moves.
+                        CameraMode::Player => {}
                     }
                 }
                 self.mouse_last = Some(*position);
@@ -4951,9 +4954,9 @@ impl ApplicationHandler for PlayApp {
         };
         match WgpuBackend::new(window.clone(), bank) {
             Ok(backend) => {
-                render::set_fly_cursor(&window, self.control_mode() == CameraMode::Fly);
                 self.backend = Some(backend);
                 self.window = Some(window);
+                self.hold_mouse();
             }
             Err(error) => {
                 self.init_error = Some(error.to_string());
@@ -4973,6 +4976,11 @@ impl ApplicationHandler for PlayApp {
         };
         if window_id != window.id() {
             return;
+        }
+        if let (Some(title), WindowEvent::MouseInput { state: ElementState::Pressed, button, .. }) = (&self.title_menu, &event)
+            && title.waits()
+        {
+            return self.bind(KeyId::of_mouse(*button));
         }
         if self.title_menu.is_none() && self.handle_mouse(&event) {
             return;
@@ -5078,7 +5086,7 @@ impl ApplicationHandler for PlayApp {
                     };
                     let advice = self.frame.hint().filter(|_| self.settings.hints).and_then(|hint| {
                         let texts = self.advice.get_or_insert_with(|| Advice::load(&self.bigfile));
-                        Some((texts.text(hint.number)?, hint.risen()))
+                        Some((texts.text(hint.number, &self.settings.keys)?, hint.risen()))
                     });
                     let size = window.inner_size();
                     let bar = self.frame.health_bar().filter(|_| self.mode == CameraMode::Player && self.inspect.is_none());
@@ -5111,7 +5119,13 @@ impl ApplicationHandler for PlayApp {
                     }
                 }
             }
-            WindowEvent::Focused(false) => self.keys = CameraKeys::default(),
+            WindowEvent::Focused(false) => {
+                self.keys = CameraKeys::default();
+                for button in InputButton::ALL {
+                    self.frame.queue_input(InputEvent::release(button));
+                }
+            }
+            WindowEvent::Focused(true) => self.hold_mouse(),
             WindowEvent::KeyboardInput { event, .. } => {
                 if self.handle_key(&window, &event) {
                     event_loop.exit();
@@ -5119,6 +5133,18 @@ impl ApplicationHandler for PlayApp {
             }
             _ => {}
         }
+    }
+
+    /// The mouse turns the camera behind Raziel.
+    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+        let DeviceEvent::MouseMotion { delta: (dx, dy) } = event else { return };
+        if self.title_menu.is_some() || self.inspect.is_some() || !self.plays() || self.frame.player_held() {
+            return;
+        }
+        let speed = PLAYER_ORBIT_SENSITIVITY * f64::from(self.settings.sensitivity) / 5.0;
+        let turned = |pixels: f64, back: bool| ((if back { -pixels } else { pixels }) * speed).round();
+        let (across, up) = (turned(-dx, self.settings.invert_across), turned(dy, self.settings.invert_up));
+        self.frame.turn_camera(across as i64, up as i32);
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -5156,8 +5182,8 @@ impl ApplicationHandler for PlayApp {
                 Some(Order::Start | Order::Resume) => {
                     (self.title_menu, self.mouse_last) = (None, None);
                     self.apply_settings();
-                    if let (Some(Order::Start), Some(window)) = (order, self.window.clone()) {
-                        self.set_mode(&window, CameraMode::Player);
+                    if order == Some(Order::Start) {
+                        self.set_mode(CameraMode::Player);
                     }
                 }
                 Some(Order::Load(_)) | None => {}

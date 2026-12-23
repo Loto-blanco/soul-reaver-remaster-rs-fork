@@ -151,7 +151,7 @@ plays action `0x17`, its soul goes back and it fights again.
 ## 7. Throwing it (CONFIRMED unless marked)
 
 **Button.** While the special button is held he aims; when it is let go he
-throws. Crouching gives up. We bind it to `X`, since our `E` attacks. By a
+throws. Crouching gives up. It is `Q`, as in the original. By a
 vampire he can run through, both buttons do §6.
 
 **The records.** His data block's `+0x14` points at a table of throw records,

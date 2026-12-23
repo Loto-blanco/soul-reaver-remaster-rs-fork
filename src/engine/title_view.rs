@@ -30,6 +30,11 @@ const SHEET: f32 = 256.0;
 /// and over a game.
 const MENU: [f32; 3] = [121.0, 30.0, 190.0];
 const PAUSE: [f32; 3] = [MIDDLE, 60.0, 256.0];
+/// The page of the keys: its top, the left of its names, the right of its keys,
+/// their size, and their base line in a line of the menu.
+const KEYS: [f32; 5] = [32.0, 56.0, 370.0, 0.6, 11.0];
+/// The panel behind it, to each side of the middle.
+const KEYS_PANEL: f32 = 220.0;
 /// In Spanish the main menu begins this much higher.
 const SPANISH: f32 = 2.0;
 /// The height of a line, and what is between two items.
@@ -260,6 +265,27 @@ impl TitleView {
         [middle - half, top, middle + half, bottom]
     }
 
+    /// The page of the keys: the names at the left and the keys at the right.
+    fn keys(&mut self, title: &Title, painter: &egui::Painter, place: Place) -> Vec<Shape> {
+        let [top, left, right, size, base] = KEYS;
+        let mut lines = Vec::new();
+        let mut y = top;
+        for ((text, look), key) in title.shown().into_iter().zip(title.shown_keys()) {
+            let wide = self.letters.gothic.lay(&text).1;
+            let middle = if key.is_some() { left + (wide / 2.0).floor() } else { MIDDLE };
+            let edges = self.menu(&mut lines, painter, place, &[(text, look)], [middle, y, 400.0]);
+            if let Some(key) = key {
+                let middle = [right - self.width(&key, size) / 2.0, y + base];
+                let light = if look == Look::Chosen { 255 } else { 127 };
+                self.serif(&mut lines, painter, place, &key, middle, size, Color32::from_gray(light), false);
+            }
+            y = edges[3] + GAP + if look == Look::Heading { LINE / 2.0 } else { 0.0 };
+        }
+        let mut shapes = vec![panel(place, [MIDDLE - KEYS_PANEL + PANEL[0], top, MIDDLE + KEYS_PANEL - PANEL[0], y - GAP])];
+        shapes.append(&mut lines);
+        shapes
+    }
+
     fn shapes(&mut self, title: &Title, painter: &egui::Painter, place: Place) -> Vec<Shape> {
         let mut shapes = Vec::new();
         let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
@@ -270,6 +296,14 @@ impl TitleView {
                 let size = if cutscene::language() == "FR" { PRESS_SMALL } else { PRESS_SIZE };
                 self.serif(&mut shapes, painter, place, text, at, size, Color32::from_rgb(r, g, b), false);
             }
+            return shapes;
+        }
+        if title.page() == Page::Keys {
+            if !title.over_game() {
+                self.image(&mut shapes, "PIX/BIG_BKGDMENU_HD.DDS", place.area, whole);
+            }
+            shapes.extend(self.keys(title, painter, place));
+            self.serif(&mut shapes, painter, place, &title.prompt(), PROMPT, PROMPT_SIZE, Color32::from_gray(255), true);
             return shapes;
         }
         if title.over_game() {

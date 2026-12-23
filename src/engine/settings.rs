@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::engine::keys::Keys;
 use crate::engine::memory::SLOTS;
 
 /// The languages in the original's order.
@@ -29,6 +30,7 @@ pub struct Settings {
     pub voices: usize,
     /// The saved game used last, from 0.
     pub slot: usize,
+    pub keys: Keys,
 }
 
 /// One that the options change.
@@ -62,6 +64,7 @@ impl Default for Settings {
             texts: 0,
             voices: 0,
             slot: 0,
+            keys: Keys::default(),
         }
     }
 }
@@ -151,7 +154,11 @@ impl Settings {
                 "slot" => settings.slot = value.parse().ok().filter(|slot| *slot < SLOTS).unwrap_or(settings.slot),
                 "texts" => settings.texts = language.unwrap_or(settings.texts),
                 "voices" if value != NO_VOICE => settings.voices = language.unwrap_or(settings.voices),
-                _ => {}
+                name => {
+                    if let Some(action) = name.strip_prefix("key_") {
+                        settings.keys.read(action, value);
+                    }
+                }
             }
         }
         settings
@@ -159,7 +166,7 @@ impl Settings {
 
     fn text(&self) -> String {
         format!(
-            "sound={}\nmusic={}\nspeech={}\nsensitivity={}\ncompass={}\nhints={}\nsubtitles={}\ninvert_across={}\ninvert_up={}\ntexts={}\nvoices={}\nslot={}\n",
+            "sound={}\nmusic={}\nspeech={}\nsensitivity={}\ncompass={}\nhints={}\nsubtitles={}\ninvert_across={}\ninvert_up={}\ntexts={}\nvoices={}\nslot={}\n{}",
             self.sound,
             self.music,
             self.speech,
@@ -172,6 +179,7 @@ impl Settings {
             LANGUAGES[self.texts],
             LANGUAGES[self.voices],
             self.slot,
+            self.keys.text(),
         )
     }
 }

@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::engine::cutscene::{self, TICKS_PER_SECOND};
+use crate::engine::keys::{Action, KeyId, Keys};
 use crate::engine::memory::{SLOTS, Shelf, Slot};
 use crate::engine::settings::{LANGUAGES, Setting, Settings};
 
@@ -32,6 +33,7 @@ const START: usize = 0x2E;
 const SPEECH: usize = 0x39;
 const YES: usize = 0x3C;
 const KEYBOARD: usize = 0x5A;
+const RESET: usize = 0x4F;
 const GAME_OPTIONS: usize = 0x11E;
 const SOUND_OPTIONS: usize = 0x11F;
 const LANGUAGE_OPTIONS: usize = 0x120;
@@ -48,6 +50,23 @@ const SENSITIVITY: usize = 0x133;
 const INVERT_UP: usize = 0x134;
 const INVERT_ACROSS: usize = 0x135;
 const TO_LAUNCHER: usize = 0x199;
+
+/// The lines of the page of the keys: the name of each action.
+const KEYS: [(usize, Action); 13] = [
+    (0x6B, Action::Forward),
+    (0x6C, Action::Back),
+    (0x6D, Action::Left),
+    (0x6E, Action::Right),
+    (0x6F, Action::Jump),
+    (0x72, Action::Act),
+    (0x71, Action::Aim),
+    (0x70, Action::Devour),
+    (0x73, Action::Crouch),
+    (0x75, Action::Map),
+    (0x74, Action::Sneak),
+    (0x76, Action::Look),
+    (0x78, Action::Glyphs),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Press {
@@ -88,6 +107,7 @@ pub enum Page {
     Sound,
     Language,
     Control,
+    Keys,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +119,10 @@ enum Does {
     Open(Page),
     Order(Order),
     Change(Setting),
+    /// Wait for the new key of an action.
+    Bind(Action),
+    /// The keys as they came.
+    Reset,
     Leave,
 }
 
@@ -143,6 +167,7 @@ pub struct Title {
     keys: [String; 2],
     /// Words of `COMMON.TXT`: the pad's page, its vibration and the languages.
     pad: [String; 2],
+    shortcuts: String,
     languages: Vec<String>,
     /// The pages that are open, with the line chosen in each.
     pages: Vec<(Page, usize)>,
@@ -151,6 +176,8 @@ pub struct Title {
     fade: i32,
     after: Option<After>,
     order: Option<Order>,
+    /// The action that waits for its new key.
+    waiting: Option<Action>,
     shelf: Shelf,
     /// What the slots had when their page was opened.
     slots: [Slot; SLOTS],
@@ -188,6 +215,7 @@ impl Title {
         self.lines = strings.split('\n').map(|line| line.trim_end_matches('\r').replace('|', "\n")).collect();
         self.keys = ["CONFIRM", "BACK"].map(named);
         self.pad = ["CTRL_CONF_CONTROLLER", "CTRL_VIBRATION"].map(named);
+        self.shortcuts = named("OPT_SHORTCUTS");
         self.languages = LANGUAGES.iter().map(|language| named(&format!("LANG_{language}"))).collect();
     }
 
@@ -210,6 +238,8 @@ impl Title {
             lines: Vec::new(),
             keys: Default::default(),
             pad: Default::default(),
+            shortcuts: String::new(),
+            waiting: None,
             languages: Vec::new(),
             order: None,
             shelf: Shelf::default(),
@@ -321,15 +351,51 @@ impl Title {
             ],
             Page::Control => vec![
                 line(CONTROL_OPTIONS, Does::Nothing),
-                line(KEYBOARD, Does::Nothing),
+                line(KEYBOARD, Does::Open(Page::Keys)),
                 (self.pad[0].clone(), Does::Nothing),
                 (format!("{}: {}", self.pad[1], flag(false)), Does::Nothing),
                 with(SENSITIVITY, set.sensitivity.to_string(), Does::Change(Setting::Sensitivity)),
                 with(INVERT_ACROSS, answer(set.invert_across), Does::Change(Setting::InvertAcross)),
                 with(INVERT_UP, answer(set.invert_up), Does::Change(Setting::InvertUp)),
                 done(),
-            ]
+            ],
+            Page::Keys => {
+                let does = |action: Action| if action.button().is_some() { Does::Bind(action) } else { Does::Nothing };
+                let keys = KEYS.map(|(name, action)| line(name, does(action)));
+                // Its shortcuts are the switch to the older pictures and the photo mode.
+                let last = [line(RESET, Does::Reset), (self.shortcuts.clone(), Does::Nothing), done()];
+                std::iter::once(line(KEYBOARD, Does::Nothing)).chain(keys).chain(last).collect()
+            }
         }
+    }
+
+    /// The key of a line of the page of the keys, or that it waits for one.
+    fn key(&self, line: usize) -> Option<String> {
+        let (_, action) = KEYS.get(line.checked_sub(1)?).filter(|_| self.page() == Page::Keys)?;
+        Some(if self.waiting == Some(*action) { "???".to_string() } else { format!("[{}]", self.settings.keys.of(*action).name()) })
+    }
+
+    /// Whether the next key is for an action, and not for the menu.
+    pub fn waits(&self) -> bool {
+        self.waiting.is_some()
+    }
+
+    /// The new key of the action that waits. True when it takes it: `Esc` leaves
+    /// the old one, and it goes on waiting after one that cannot be.
+    pub fn take_key(&mut self, key: KeyId) -> bool {
+        let Some(action) = self.waiting else { return false };
+        let taken = self.settings.keys.assign(action, key);
+        if taken || key == KeyId::ESCAPE {
+            self.waiting = None;
+        }
+        self.changed |= taken;
+        taken
+    }
+
+    /// The keys by the lines of [`Self::shown`].
+    pub fn shown_keys(&self) -> Vec<Option<String>> {
+        let (first, end) = window(self.items().len(), self.pages.last().map_or(0, |page| page.1));
+        (0..end).filter(|&at| at == 0 || at >= first).map(|at| self.key(at)).collect()
     }
 
     /// The lines on the screen from top to bottom.
@@ -385,7 +451,7 @@ impl Title {
 
     /// A key. True when it is heard: every one sounds the same.
     pub fn press(&mut self, press: Press) -> bool {
-        if self.after.is_some() || self.order.is_some() {
+        if self.after.is_some() || self.order.is_some() || self.waits() {
             return false;
         }
         if self.page() == Page::Title {
@@ -438,6 +504,11 @@ impl Title {
                             self.keep_slot(slot);
                         }
                         self.leave_for(After::Order(order));
+                    }
+                    Does::Bind(action) => self.waiting = Some(action),
+                    Does::Reset => {
+                        self.settings.keys = Keys::default();
+                        self.changed = true;
                     }
                     Does::Leave => drop(self.pages.pop()),
                 }
@@ -705,6 +776,38 @@ mod tests {
         let orders: Vec<_> = (0..FADE).filter_map(|_| title.frame()).collect();
         assert_eq!((orders, title.settings.slot), (vec![Order::Load(4)], 4));
         std::fs::remove_dir_all(&folder).expect("removed");
+    }
+
+    #[test]
+    fn a_key_is_chosen_by_pressing_it() {
+        use winit::keyboard::Key;
+        let letter = |text: &str| KeyId::of(&Key::Character(text.into()), false).expect("a key");
+        let mut title = main_menu();
+        open(&mut title, Page::Keys);
+        let chosen = |title: &Title| {
+            let at = title.shown().iter().position(|line| line.1 == Look::Chosen).expect("a line");
+            (title.shown()[at].0.clone(), title.shown_keys()[at].clone())
+        };
+        let key = |line: &str, key: &str| (line.to_string(), Some(key.to_string()));
+        assert_eq!(chosen(&title), key("line 107", "[W]"));
+        assert_eq!((title.shown().len(), title.shown_keys().len(), title.shown_keys()[0].clone()), (10, 10, None));
+        assert!(title.press(Press::Accept) && title.waits());
+        assert_eq!(chosen(&title), key("line 107", "???"));
+        assert!(!title.press(Press::Down), "it waits");
+        assert!(!title.take_key(KeyId::ESCAPE) && !title.waits() && !title.take_change());
+        title.press(Press::Accept);
+        assert!(title.take_key(letter("e")) && !title.waits() && title.take_change());
+        assert_eq!(chosen(&title), key("line 107", "[E]"));
+        for _ in 0..7 {
+            title.press(Press::Down);
+        }
+        assert_eq!(chosen(&title), key("line 112", "[W]"), "the one that had it took the old one");
+        for _ in 0..3 {
+            title.press(Press::Down);
+        }
+        assert_eq!(chosen(&title), ("line 79".to_string(), None), "it passes over what the engine has not");
+        assert!(title.press(Press::Accept) && title.take_change());
+        assert_eq!(title.settings.keys, Keys::default());
     }
 
     #[test]

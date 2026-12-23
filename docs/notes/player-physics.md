@@ -239,7 +239,7 @@ stick is held: the facing snaps to the stick and the forward speed becomes
 | move state | 6 | `26`: end 200, plus 1 interpolation frame | 1176 units |
 
 **In the engine.**
-- `InputButton::Crouch`: window key `C` (our binding), script name `crouch`.
+- `InputButton::Crouch`: window key `Ctrl`, script name `crouch`.
 - `JumpKind::High { moving }`. Holding crouch on the ground does not stop
   walking.
 - The crouch state itself (its clips, and standing up when the stick is

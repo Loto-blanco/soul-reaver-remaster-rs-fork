@@ -99,7 +99,7 @@ body a hand touches takes the blow, and that attack hits no one else.
   against the monsters of his plane.
 - What the blow does: `monster-combat.md` §8. He stops 150 units from a standing
   monster instead of going through it.
-- The window uses `E`, which is also the button to use things, as in the
+- The window uses the action button, which is also the button to use things, as in the
   original: it attacks when there is nothing to use. Scripts use `action`.
 - The window shows his jump, fall and glide clips too; until now only `--sra` did.
 
