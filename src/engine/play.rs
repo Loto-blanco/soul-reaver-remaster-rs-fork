@@ -36,6 +36,7 @@ use crate::engine::gaze::{self, Head};
 use crate::engine::noises::Listener;
 use crate::engine::soundscape::{self, Soundscape};
 use crate::engine::hint::Advice;
+use crate::engine::pad::{self, Pad, PadButton};
 use crate::engine::keys::KeyId;
 use crate::engine::compass::{self, Compass};
 use crate::engine::display::Shown;
@@ -3059,6 +3060,8 @@ fn open_window(
         cutscene_restored: false,
         last_frame: Instant::now(),
         last_dt: 0.0,
+        pad: Pad::default(),
+        pad_turn: [0.0; 2],
         init_error: None,
         title: base_title.clone(),
         animation,
@@ -3804,6 +3807,9 @@ struct PlayApp {
     cutscene_restored: bool,
     last_frame: Instant,
     last_dt: f32,
+    pad: Pad,
+    /// What is left of the camera's turn by the pad: less than a unit.
+    pad_turn: [f32; 2],
     init_error: Option<String>,
     title: String,
     animation: Option<crate::sra::SraAnimation>,
@@ -3979,7 +3985,7 @@ impl PlayApp {
                 let mode = if clip.looping { PlaybackLoop::Loop } else { PlaybackLoop::Once };
                 actor.force_cutscene_clip(
                     tick,
-                    StateClip { clip: clip.clip, interp_frames: clip.blend, first: clip.start, mode, leave_frames: 0, serial, torso: false, sections: None, kept: false },
+                    StateClip { clip: clip.clip, interp_frames: clip.blend, first: clip.start, mode, leave_frames: 0, serial, torso: false, sections: None, kept: false, clock: None },
                 );
             }
         }
@@ -4292,6 +4298,7 @@ impl PlayApp {
                         torso: false,
                         sections: None,
                         kept: false,
+                        clock: None,
                     };
                     actor.force_cutscene_clip(tick, clip);
                 }
@@ -4323,6 +4330,7 @@ impl PlayApp {
                 torso: false,
                 sections: None,
                 kept: false,
+                clock: None,
             };
             actor.force_clip(tick, Some(clip));
             self.actors.force_clip_by_name(&host, tick, Some(clip));
@@ -4657,6 +4665,10 @@ impl PlayApp {
             Key::Named(NamedKey::Escape) => Press::Back,
             _ => return,
         };
+        self.press_menu(press);
+    }
+
+    fn press_menu(&mut self, press: Press) {
         let Some(title) = &mut self.title_menu else { return };
         let heard = title.press(press);
         self.keep_settings();
@@ -4696,7 +4708,7 @@ impl PlayApp {
     /// Hold the game under its menu.
     fn pause(&mut self) {
         self.set_mode(self.mode);
-        self.keys = CameraKeys::default();
+        self.let_go();
         let can_save = self.frame.events().is_none_or(|events| events.scenes_running() == 0);
         self.title_menu = Some(Title::pause(&self.bigfile, self.settings.clone(), shelf(&self.options), can_save));
         self.apply_settings();
@@ -4745,6 +4757,11 @@ impl PlayApp {
     /// when it does nothing with him.
     fn play_key(&mut self, key: KeyId, down: bool) -> bool {
         let Some(button) = self.settings.keys.button(key).filter(|_| self.plays()) else { return false };
+        self.play_button(button, down);
+        true
+    }
+
+    fn play_button(&mut self, button: InputButton, down: bool) {
         // The activation is logged; `about_to_wait` drains and prints it once.
         // The original has one button: with nothing to use near him, Raziel
         // attacks.
@@ -4755,7 +4772,64 @@ impl PlayApp {
         if !used {
             self.frame.queue_input(if down { InputEvent::press(button) } else { InputEvent::release(button) });
         }
-        true
+    }
+
+    /// Everything that is held is let go.
+    fn let_go(&mut self) {
+        self.keys = CameraKeys::default();
+        self.frame.set_stick([0; 2]);
+        for button in InputButton::ALL {
+            self.frame.queue_input(InputEvent::release(button));
+        }
+    }
+
+    /// What the player does on the pad, `seconds` after the last time.
+    fn play_pad(&mut self, seconds: f32) {
+        if self.window.as_ref().is_some_and(|window| window.has_focus()) { self.pad.poll() } else { self.pad.rest() }
+        if let Some(title) = &self.title_menu {
+            // The page of the keys waits for a key.
+            let waits = title.waits();
+            for button in self.pad.menu_presses().filter(|_| !waits) {
+                self.press_menu(match button {
+                    PadButton::Up => Press::Up,
+                    PadButton::Down => Press::Down,
+                    PadButton::Left => Press::Left,
+                    PadButton::Right => Press::Right,
+                    PadButton::A | PadButton::Menu => Press::Accept,
+                    PadButton::B => Press::Back,
+                    _ => continue,
+                });
+            }
+            return;
+        }
+        if !self.plays() || self.inspect.is_some() {
+            return;
+        }
+        for (button, down) in self.pad.changes() {
+            if (button, down) == (PadButton::Menu, true) {
+                return self.pause();
+            }
+            if let Some(button) = button.button() {
+                self.play_button(button, down);
+            }
+        }
+        let state = self.pad.state();
+        self.frame.set_stick(state.left);
+        if self.frame.player_held() {
+            return;
+        }
+        let turn = pad::camera_turn(state.right, self.settings.sensitivity);
+        let back = [!self.settings.invert_across, self.settings.invert_up];
+        let whole = [0, 1].map(|axis| {
+            let turned = turn[axis] * seconds * 30.0;
+            self.pad_turn[axis] += if back[axis] { -turned } else { turned };
+            let whole = self.pad_turn[axis].trunc();
+            self.pad_turn[axis] -= whole;
+            whole as i32
+        });
+        if whole != [0; 2] {
+            self.frame.turn_camera(i64::from(whole[0]), whole[1]);
+        }
     }
 
     /// The new key of the action that waits for one in the options.
@@ -5119,12 +5193,7 @@ impl ApplicationHandler for PlayApp {
                     }
                 }
             }
-            WindowEvent::Focused(false) => {
-                self.keys = CameraKeys::default();
-                for button in InputButton::ALL {
-                    self.frame.queue_input(InputEvent::release(button));
-                }
-            }
+            WindowEvent::Focused(false) => self.let_go(),
             WindowEvent::Focused(true) => self.hold_mouse(),
             WindowEvent::KeyboardInput { event, .. } => {
                 if self.handle_key(&window, &event) {
@@ -5152,6 +5221,7 @@ impl ApplicationHandler for PlayApp {
         let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
         self.last_frame = now;
         self.last_dt = dt;
+        self.play_pad(dt);
         if let Some(title) = &mut self.title_menu {
             let mut order = title.tick(dt);
             self.last_dt = 0.0;

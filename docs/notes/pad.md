@@ -1,0 +1,76 @@
+# pad - the pad
+
+`engine/pad.rs` reads it through Windows' own XInput, as the original does, and
+nothing has to be installed. `engine/pace.rs` has the walk.
+
+## 1. What is read
+
+| Fact | Status |
+|---|---|
+| Four pads are looked at in every frame. The last one touched is the one that plays | CONFIRMED |
+| A trigger counts as pressed over `0x1E` of `0xFF`, all or nothing | CONFIRMED |
+| An axis: its high byte times 1.1, cut to `-0x80..0x7F` | CONFIRMED |
+| The dead middle is 3 tenths of the half of its end: 18 of 127 or 19 of 128. What is left goes from 0 to the end again. The 3 is a setting without a line in the menus | CONFIRMED |
+| Up is turned round in a way that makes it a whole `0x80`. Down and right stay at `0x7F` | CONFIRMED |
+| An axis of the left stick is a direction from `0x38` on, as if the cross were pressed: in the menus, on a wall, with a block | CONFIRMED |
+| A key, or the cross, is an axis at `0x80` and goes before the stick | CONFIRMED |
+
+A pad that is not there is looked for once in 60 frames, because Windows takes
+long to say no. Without the focus of the window the pad does nothing (both ours).
+
+## 2. The buttons as they come
+
+| Button | Action |
+|---|---|
+| cross, left stick | walk |
+| `A`, `X`, `B`, `Y` | jump, action, devour, aim |
+| `LT`, view | crouch, glyphs (here: shift realm at once) |
+| `LB`, `RB`, `RT` | map, sneak, look around: the engine does not have them yet |
+| menu | pause |
+
+In the menus `A` accepts and `B` goes back. That the menu button accepts there
+too is ours.
+
+## 3. The left stick
+
+How far it is pushed goes from 0 to `0x1000`: 32 times a quick length of its two
+axes, at least `0x400`, and all the way when an axis is at `0x80`. It picks the
+gait and its speed (`player-physics.md` §5). Right alone gives `0xF80`, so he is
+a little slower than with a key, as in the original.
+
+| Fact | Status |
+|---|---|
+| From standing, a stick not at its end walks at once (3 blend frames) and has no start clip. A turn of more than `0x200` still comes first | CONFIRMED |
+| During the start clip, such a stick goes over to the walk from the clip's mark 0, without a blend | CONFIRMED |
+| Letting go in the slow and the medium gait stands him still at once (3 blend frames). Only the full one has the stop clip | CONFIRMED |
+| He changes gait only after a foot has come down in the present one, with 3 blend frames, or none with the stick at its end | CONFIRMED |
+
+The feet are marks in the clips: events of type 2 with the action 5 and a number.
+The new clip goes on from the key of the same foot:
+
+| Clip | Marks, in time units | Key it goes on from, by foot |
+|---|---|---|
+| 123 (slow) | 0 to 3 at 1200, 2000, 3200, 0 | 20, 32, 0, 12 |
+| 124 (medium) | 4 to 7 at 700, 1300, 2000, 2500 | 13, 20, 25, 7 |
+| 2 (full) | 8 to 11 at 500, 1100, 1700, 2300 | 23, 17, 11, 5 |
+
+The angle of the stick is not rounded to eight directions. The clip runs at the
+speed of the gait, so its steps sound faster or slower too.
+
+## 4. The right stick
+
+It turns the camera behind him. With `s` the sensitivity, `v = axis * 2s / 10`,
+and in a frame of 1/30 s:
+
+- across: `32 * clamp(2v / 128, -8, 8)`, 63 of 4096 at the end with 5;
+- up and down: `16 * clamp(v / 128, -4, 4)`.
+
+The numbers are CONFIRMED. The side it goes to is the mouse's (INFERRED for
+across), and the options that turn the axes round count for both.
+
+## 5. Not there yet
+
+- The page of the options with its buttons, their names in the advice and the
+  prompts, vibration, and `A` and `B` the other way round.
+- Whether he jumps in another way from the slow gait is not read.
+- A real pad has not been tried: the tests give the numbers of one.

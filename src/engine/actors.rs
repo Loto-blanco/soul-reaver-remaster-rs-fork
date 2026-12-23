@@ -858,6 +858,9 @@ pub struct StateClip {
     pub sections: Option<[usize; 3]>,
     /// The torso stays at the end of its clip.
     pub kept: bool,
+    /// The time units it has gone, its blend with them, when it does not go at
+    /// the speed of the ticks.
+    pub clock: Option<u64>,
 }
 
 impl From<PlayerClip> for StateClip {
@@ -865,7 +868,8 @@ impl From<PlayerClip> for StateClip {
         Self {
             clip: clip.clip,
             interp_frames: clip.interp_frames,
-            first: 0,
+            first: clip.paced.map_or(0, |paced| paced.first),
+            clock: clip.paced.map(|paced| paced.clock),
             mode: if clip.looping { PlaybackLoop::Loop } else { PlaybackLoop::Once },
             leave_frames: clip.leave_frames,
             serial: clip.serial,
@@ -934,7 +938,7 @@ impl ActorAnimation {
             !self.selector.is_fixed() && clip.clip < self.animation.clip_count()
         });
         self.forced = match (self.forced, clip) {
-            (Some((current, start)), Some(next)) if current == next => Some((current, start)),
+            (Some((current, start)), Some(next)) if (StateClip { clock: next.clock, ..current }) == next => Some((next, start)),
             (_, Some(next)) => Some((next, tick)),
             (_, None) => None,
         };
@@ -1335,7 +1339,8 @@ impl ActorAnimation {
             self.playing = Some((clip, start));
             self.playing_record = record;
         }
-        let elapsed = tick.saturating_sub(start).saturating_mul(per_tick(fps, record));
+        let paced = self.forced.filter(|(state, at)| (state.clip, *at) == (clip, start)).and_then(|(state, _)| state.clock);
+        let elapsed = paced.unwrap_or_else(|| tick.saturating_sub(start).saturating_mul(per_tick(fps, record)));
         let interp = self.blend.as_ref().map_or(0, |blend| blend.units);
         let time = first + elapsed.saturating_sub(interp);
         let prev = match self.event_clock {
@@ -2749,7 +2754,7 @@ mod tests {
         assert_eq!(actor.playing.map(|(clip, _)| clip), Some(0));
 
         let once = crate::sra::PlaybackLoop::Once;
-        let state = |clip, interp_frames| super::StateClip { clip, interp_frames, first: 0, mode: once, leave_frames: 0, serial: 0, torso: false, sections: None, kept: false };
+        let state = |clip, interp_frames| super::StateClip { clip, interp_frames, first: 0, mode: once, leave_frames: 0, serial: 0, torso: false, sections: None, kept: false, clock: None };
         actor.force_clip(3, Some(state(34, 2)));
         actor.poses(3, fps, loop_);
         assert!(actor.blend.is_some(), "the switch interpolates from the idle pose");
@@ -2790,6 +2795,7 @@ mod tests {
             torso: false,
             sections: None,
             kept: false,
+            clock: None,
         };
         assert!(actors.force_clip_by_name("UNDHOST", 5, Some(clip)));
         assert_eq!(actors.resolved()[0].forced, Some((clip, 5)));

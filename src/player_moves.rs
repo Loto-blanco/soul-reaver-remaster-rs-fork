@@ -20,6 +20,10 @@ const MAX_STEPS: usize = 8;
 const HAND_EVENT: u8 = 2;
 const HANDS_ON: u16 = 1;
 const HANDS_OFF: u16 = 2;
+/// The action of that event that marks a point of the clip.
+const MARK: u16 = 5;
+/// The clips of the three gaits, slowest first, and each one's first mark.
+const STEP_CLIPS: [(usize, u16); 3] = [(123, 0), (124, 4), (2, 8)];
 /// The bones of his two hands, in the order of the mask's bits.
 pub const HAND_BONES: [usize; 2] = [31, 41];
 
@@ -485,6 +489,50 @@ pub struct Gaits {
     pub start: Gait,
     pub stop: Gait,
     pub turn: [Gait; 2],
+    /// The feet of the three gaits' clips, slowest first.
+    pub steps: [Steps; 3],
+    /// When a stick that is not at its end cuts the start short.
+    pub start_until: i64,
+}
+
+/// When each foot comes down in a looping clip.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Steps {
+    pub length: i64,
+    /// Each time and its foot, from 0 to 3.
+    pub feet: Vec<(i64, usize)>,
+}
+
+impl Steps {
+    fn read(animation: &SraAnimation, clip: usize, first: u16) -> Option<Self> {
+        let length = animation.frame_count_of(clip).ok()? as i64 * i64::from(animation.divisor_of(clip).ok()?);
+        let feet = marks(animation, clip).filter_map(|(time, mark)| Some((time, usize::from(mark.checked_sub(first)?)))).filter(|foot| foot.1 < 4);
+        Some(Self { length, feet: feet.collect() })
+    }
+
+    /// The last foot that comes down after `from` and until `to`, times that go
+    /// on from one loop to the next.
+    pub fn crossed(&self, from: i64, to: i64) -> Option<usize> {
+        let since = |time: i64| (to - time).rem_euclid(self.length.max(1));
+        let feet = self.feet.iter().filter(|(time, _)| since(*time) < to - from);
+        feet.min_by_key(|(time, _)| since(*time)).map(|&(_, foot)| foot)
+    }
+}
+
+/// The marks that a clip leaves on its way, with their times.
+fn marks(animation: &SraAnimation, clip: usize) -> impl Iterator<Item = (i64, u16)> + '_ {
+    let word = |data: &[u8], at: usize| data.get(at..at + 2).map(|word| u16::from_le_bytes([word[0], word[1]]));
+    let events = animation.events_of(clip).iter().filter(|event| event.kind == HAND_EVENT);
+    events.filter_map(move |event| Some((event.time as i64, word(&event.data, 2).filter(|_| word(&event.data, 0) == Some(MARK))?)))
+}
+
+#[cfg(test)]
+impl Gaits {
+    /// Without any motion, for the tests.
+    pub fn still() -> Self {
+        let gait = || Gait { clips: [0; 3], blend: 0, looping: false, motion: MonsterClip { speed: 0x1000, blend: 0, start: 0, key_time: 100, tail: 100, root: vec![[0; 3]; 2] } };
+        Self { start: gait(), stop: gait(), turn: [gait(), gait()], steps: Default::default(), start_until: i64::MAX }
+    }
 }
 
 fn climbs(data: &[u8], block: usize, animation: &SraAnimation) -> Option<Climbs> {
@@ -520,8 +568,13 @@ fn gaits(data: &[u8], block: usize, animation: &SraAnimation) -> Option<Gaits> {
     let table = u32_at(data, block + GAITS).filter(|&table| table != 0)?;
     let record = |at: usize| data.get(table + at..table + at + 8);
     let turn = |side: usize| Gait::of([TURN_CLIPS[side]; 3], TURN_BLEND, animation);
+    let [slow, medium, full] = STEP_CLIPS.map(|(clip, first)| Steps::read(animation, clip, first));
+    let start = Gait::parse(record(START_GAIT)?, animation)?;
+    let start_until = marks(animation, start.clips[0]).find(|(_, mark)| *mark == 0).map_or(i64::MAX, |(time, _)| time);
     Some(Gaits {
-        start: Gait::parse(record(START_GAIT)?, animation)?,
+        steps: [slow?, medium?, full?],
+        start_until,
+        start,
         stop: Gait::parse(record(STOP_GAIT)?, animation)?,
         turn: [turn(0)?, turn(1)?],
     })

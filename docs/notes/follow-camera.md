@@ -60,7 +60,7 @@ the tilt. The same lens serves the scenes.
   more than 8000 away. A doorway only shifts its coordinates.
 - While a scene has its own camera, the stick is read from that one. Afterwards
   this one goes on from there.
-- Dragging with the mouse turns it. `--cam-distance` and `--cam-height` choose
+- The mouse and the right stick of a pad ([pad](pad.md) §4) turn it. `--cam-distance` and `--cam-height` choose
   another place.
 
 ## 5. Not the same yet

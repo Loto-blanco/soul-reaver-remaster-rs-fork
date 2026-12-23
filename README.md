@@ -18,7 +18,7 @@ game and its numbers are the same. Where something differs, the note says how.
 | Levels, textures, models, objects | **done** | all 373 levels of the archive, the cut ones and the 1998 demo; glass, water, light and textures with holes are see-through as in the original ([notes](docs/notes/transparent-faces.md)) |
 | Going from level to level | **done** | the levels around Raziel are loaded, alive and visible. Doorways join 369 of the 373 from `under1` ([notes](docs/notes/unit-doorways.md)) |
 | Raziel: walk, jump, high jump, crouch, glide, fall, hang from ledges | **like the original** | [notes](docs/notes/player-physics.md); a jump or fall by a ledge hangs from it, and he pulls himself up or lets go ([notes](docs/notes/ledges.md)) |
-| Camera behind Raziel, steering | **like the original** | `W` goes away from the camera, the mouse (button held) turns it; how it keeps off walls is ours ([notes](docs/notes/follow-camera.md)) |
+| Camera behind Raziel, steering | **like the original** | `W` goes away from the camera, the mouse or the right stick of a pad turns it; how it keeps off walls is ours ([notes](docs/notes/follow-camera.md)) |
 | Raziel against walls, steps and slopes | **works** | his real size, as one simple shape |
 | Animations | **like the original** for what each one already does | Raziel starts and stops his walk and turns on the spot with the game's clips ([notes](docs/notes/raziel-animation.md)); [how they were deciphered](docs/how-it-was-deciphered.md) |
 | Material and spectral realm, deformation, colours and fog | **like the original** | [how they were deciphered](docs/how-it-was-deciphered.md) |
@@ -48,8 +48,9 @@ cargo run --release -- --play --bigfile <BIGFILE.DAT> --textures <TEXTURES.BIG>
 
 With `--unit under1 --camera player` it goes straight to where a new game starts.
 
-`WASD` moves and the mouse turns the camera. `Space` jumps (again in the air, and held,
-it glides), `Ctrl` crouches, a left click uses or attacks, `E` held sucks souls in, `Q`
+`WASD` moves and the mouse turns the camera. An Xbox pad works too: how far its stick is
+pushed makes him walk slowly, walk or run ([notes](docs/notes/pad.md)). `Space` jumps
+(again in the air, and held, it glides), `Ctrl` crouches, a left click uses or attacks, `E` held sucks souls in, `Q`
 held aims, `Tab` shifts between realms and `Esc` pauses. These are the original's keys;
 the options change them.
 
@@ -285,7 +286,7 @@ follows it. `Esc` pauses with `player` and exits 0 with the others. A missing te
 opens.
 
 In player camera, `W`/`A`/`S`/`D` drive `raziel` as the camera sees it: `W` is
-away from it. Dragging with the mouse turns the camera. Walls
+away from it. The mouse turns the camera. Walls
 from the loaded room triangles are solid: the movement is a deterministic
 fixed-point swept circle that stops before a wall and slides along it. It is not
 the original's four-step solver; see `docs/notes/engine-collision.md`.

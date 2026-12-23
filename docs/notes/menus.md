@@ -139,4 +139,4 @@ The keyboard item of `0x121` opens a page with a line for each action. `keys.rs`
 - The hints about what can be used, the day and night and the vibration: their items show as not ready. So do the map, sneaking, looking around and the page of the shortcuts among the keys.
 - There is no launcher, so both ways out close the window.
 - The version of the game in the corner, the company logos and the intro film.
-- The pad is not read.
+- The page of the pad's buttons, and their names in the prompts. The pad itself works ([pad](pad.md)).

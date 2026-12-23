@@ -124,13 +124,34 @@ pub const GAITS: [Gait; 3] = [
 pub const KEYBOARD_MAGNITUDE: i64 = 0x1000;
 
 /// The gait the move state picks for a stick magnitude (`0..=0x1000`):
-/// below `0xADF` slow, below `0xEB9` medium, otherwise full.
-pub fn gait_for(magnitude: i64) -> Gait {
+/// up to `0xADF` slow, below `0xEB9` medium, otherwise full.
+pub fn gait_index(magnitude: i64) -> usize {
     match magnitude {
-        m if m < 0x0adf => GAITS[0],
-        m if m < 0x0eb9 => GAITS[1],
-        _ => GAITS[2],
+        m if m < 0x0ae0 => 0,
+        m if m < 0x0eb9 => 1,
+        _ => 2,
     }
+}
+
+/// The gait of [`gait_index`].
+pub fn gait_for(magnitude: i64) -> Gait {
+    GAITS[gait_index(magnitude)]
+}
+
+/// How far a stick is pushed, from its two axes of up to `0x80`: an axis at its
+/// end is all the way, whatever the other does.
+pub fn stick_magnitude(stick: [i32; 2]) -> i64 {
+    let [x, y] = stick.map(|axis| i64::from(axis.abs()));
+    if x * x + y * y < 0x400 {
+        return 0;
+    }
+    if x.max(y) >= 0x80 {
+        return KEYBOARD_MAGNITUDE;
+    }
+    // The original's quick length: near the root of the sum of the squares.
+    let (long, short) = (x.max(y), x.min(y) + x.min(y) / 2);
+    let length = long + short / 4 + short / 64 - long / 128 - long / 32;
+    (length * 0x20).clamp(0x400, KEYBOARD_MAGNITUDE)
 }
 
 /// Animation speed of a gait at a stick magnitude: linear between the low
@@ -164,9 +185,14 @@ pub fn ground_forward_per_tick(magnitude: i64) -> i64 {
 }
 
 /// Binary angle (`4096` per turn, engine convention: `0` is `+X`, `1024` is
-/// `+Y`) of a keyboard direction `[right, forward]`.
+/// `+Y`) of a direction `[right, forward]`, of the keys or of a stick.
 pub fn direction_angle(direction: [i32; 2]) -> Option<i64> {
-    Some(match direction {
+    let [right, forward] = direction;
+    if right != 0 && forward != 0 && right.abs() != forward.abs() {
+        let turns = f64::from(forward).atan2(f64::from(right)) / std::f64::consts::TAU;
+        return Some((turns * 4096.0).round() as i64 & 0xfff);
+    }
+    Some(match direction.map(i32::signum) {
         [1, 0] => 0,
         [1, 1] => 512,
         [0, 1] => 1024,
@@ -253,6 +279,16 @@ mod tests {
     }
 
     #[test]
+    fn a_stick_points_anywhere_and_its_end_is_all_the_way() {
+        assert_eq!((direction_angle([90, 90]), direction_angle([0, -70])), (Some(512), Some(3072)));
+        assert_eq!((direction_angle([100, 58]), direction_angle([100, -58])), (Some(343), Some(3753)));
+        assert_eq!((stick_magnitude([0, 0x80]), stick_magnitude([-0x80, 60])), (0x1000, 0x1000));
+        assert_eq!((stick_magnitude([20, 20]), stick_magnitude([0, 33])), (0, 0x400));
+        assert_eq!((stick_magnitude([127, 0]), stick_magnitude([90, 90])), (0xF80, 0xF60));
+        assert_eq!((gait_index(0xADF), gait_index(0xAE0), gait_index(0xEB8), gait_index(0xEB9)), (0, 1, 1, 2));
+    }
+
+    #[test]
     fn the_keyboard_walks_at_the_full_gait_30_units_per_tick() {
         assert_eq!(gait_for(KEYBOARD_MAGNITUDE).clip, 2);
         assert_eq!(gait_speed(GAITS[2], KEYBOARD_MAGNITUDE), 0x1000);
@@ -272,7 +308,7 @@ mod tests {
             "clamped at the slow end"
         );
         assert_eq!(ground_forward_per_tick(0x0400), 8);
-        assert_eq!(gait_for(0x0adf).clip, 124);
+        assert_eq!(gait_for(0x0ae0).clip, 124);
         assert_eq!(gait_for(0x0eb9).clip, 2);
         assert_eq!(
             ground_forward_per_tick(0x0eb8),
