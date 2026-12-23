@@ -15,27 +15,22 @@ The short lines of the tutorial ("hold this to feed"). `engine::hint` has them.
 
 ## Keys
 
-The original writes the key that the player chose, between brackets. Here it is the
-key of our window.
+It writes the key that the player chose ([menus](menus.md) §7), between brackets.
+The letter is the number of the action in base 16 (CONFIRMED): the texts and the page
+of the keys use the same list.
 
-| Letter | Action | Key |
-|---|---|---|
-| `0` `1` `2` `3` | the four directions | `W` `D` `S` `A` |
-| `4` | jump, glide, swim | `Space` |
-| `5` | use, attack | `E` |
-| `6` | feed | `V` |
-| `7` | grab, throw, aim | `X` |
-| `9` | crouch | `C` |
-| `C` | shift, cast | `Q` |
-| `A` `B` `D` | look around, face an enemy or sneak, turn the camera | none |
-
-`1` and `3` always come together, so which one is right and which one left is
-INFERRED.
+| Letter | Action |
+|---|---|
+| `0` `1` `2` `3` | forward, left, back, right |
+| `4` `5` `6` `7` | jump or swim, use or attack, feed, aim or grab |
+| `8` `9` | map, crouch |
+| `A` `B` `C` | look around, sneak or face an enemy, glyphs |
+| `D` | the camera, which has no key |
 
 ## Limits
 
-- An advice about an action without a key is not drawn. The scripts still see it.
-- `7` also grabs monsters in the original. Here `E` does, so that advice names the
+- An advice about an action that the engine does not have is not drawn. The scripts still see it.
+- `7` also grabs monsters in the original. Here the action button does, so that advice names the
   wrong key.
 - The code itself shows three. The one about shifting is there: by a portal, in the
   spectral realm, until he has shifted at one. Casting and going through gates are not.

@@ -107,7 +107,7 @@ implicit in the name list.
 
 `Blocking` names contribute walls **only while closed**. `Passive` names
 contribute no walls in either state, but they keep the activation state, the
-`E`/`--interact-at` trigger, the console line and the digest fold.
+action button/`--interact-at` trigger, the console line and the digest fold.
 
 ### `doorh`: measured, then deliberately excluded
 
@@ -137,9 +137,9 @@ read the live set). The player is never an interactable.
 
 ## Trigger and radius
 
-- **Key `E`**: windowed player camera mode activates the nearest interactable
+- **The action button** (a left click unless changed): windowed player camera mode activates the nearest interactable
   within `INTERACT_RADIUS_UNITS = 128` world units of the player. In fly/orbit
-  mode `E` stays the fly-up key; the interaction binding is player-mode only.
+  mode it is another key and `E` is the fly-up key; the interaction binding is player-mode only.
 - **Scripted**: `--interact-at <TICK>:<TARGET>` (headless only), applied at the
   start of that tick, exactly like `--warp-at`. `TARGET` is `nearest` or a
   live slot `<slot>` / `<slot>:<generation>`.
@@ -151,7 +151,7 @@ One console line per activation:
 interact object=<name> pos=<X,Y,Z> state=<open|closed> trigger=<key|script|proximity>
 ```
 
-`trigger` is `key` for `E`, `script` for an explicit slot and `proximity` for a
+`trigger` is `key` for the action button, `script` for an explicit slot and `proximity` for a
 `nearest` target resolved by distance. `state` is the state **after** the toggle.
 
 ## Collision decision and its limit

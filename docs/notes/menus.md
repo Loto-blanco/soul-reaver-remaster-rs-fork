@@ -115,9 +115,28 @@ Only the left and right arrows change a value.
 - The values it starts with (volumes at 10, sensitivity 5) are ours. 5 is the speed
   the mouse had.
 
-## 7. What the engine does not have yet
+## 7. The keys
 
-- The hints about what can be used, the day and night, the vibration and the pages of the keys: their items show as not ready.
+The keyboard item of `0x121` opens a page with a line for each action. `keys.rs` has them.
+
+| Fact | Status |
+|---|---|
+| Heading `0x5A`; forward `0x6B`, back `0x6C`, left `0x6D`, right `0x6E`, jump `0x6F`, action `0x72`, aim `0x71`, devour `0x70`, crouch `0x73`, map `0x75`, sneak `0x74`, look around `0x76`, glyphs `0x78`; reset `0x4F`, `OPT_SHORTCUTS` of `COMMON.TXT`, `done` | CONFIRMED |
+| Accept on a line waits: it shows `???`, and nothing else moves. The next key is its key. `Esc` leaves the old one | CONFIRMED |
+| When another action has that key, it gets the old one | CONFIRMED |
+| `Enter`, `Esc` and `F1` to `F12` cannot be chosen, and it goes on waiting. The buttons of the mouse can | CONFIRMED |
+| At first: `W` `S` `A` `D`, `Space`, left click, `Q`, `E`, `Ctrl`, `C`, `Shift`, right click, `Tab`, in the order of the page | CONFIRMED |
+| The names begin at x = 56 of the menus from y = 32. The keys end at x = 370 of the serif letters, at size 0.6 and 11 under the top of the line | CONFIRMED |
+| The panel goes from x = 36 to 476. From the title it has a picture of its own, `BIG_BKGDMENU_HD` | CONFIRMED |
+| The mouse turns the camera without any button held | CONFIRMED |
+
+- The mouse is held in the window while he is played, and free in the menus.
+- `Tab` opens the menu of the glyphs in the original. Here it shifts realm at once.
+- The keys are in `.sr1_settings.txt`, by the number of the action.
+
+## 8. What the engine does not have yet
+
+- The hints about what can be used, the day and night and the vibration: their items show as not ready. So do the map, sneaking, looking around and the page of the shortcuts among the keys.
 - There is no launcher, so both ways out close the window.
 - The version of the game in the corner, the company logos and the intro film.
-- The keys cannot be changed, and the pad is not read.
+- The pad is not read.

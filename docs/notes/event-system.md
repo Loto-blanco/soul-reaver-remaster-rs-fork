@@ -8,7 +8,7 @@ addresses, no listings, no game bytes. The probes are committed under
 
 The question behind this note is the one `README.md` calls the biggest thing
 missing to play from start to end: **what makes a level react to the player?**
-Doors open with `E` today without their conditions, and puzzles, scenes and
+Doors open with the action button today without their conditions, and puzzles, scenes and
 bosses do not run. Three plausible carriers were decoded enough to test and all
 three were rejected. One new table was found on the way.
 

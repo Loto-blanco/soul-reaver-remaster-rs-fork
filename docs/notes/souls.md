@@ -85,7 +85,7 @@ of a bar.
 - `soul::Devour` is his state.
   - `PlayerMoves.devours` holds its clips and his bone 15's rest height.
 - `Health::devour` adds the juice.
-- The window binds `V` to the button (ours); `--input-script` calls it
+- The window binds `E` to the button, as the original; `--input-script` calls it
   `devour`.
 - Tests:
   - `it_rises_above_the_body_and_bobs`;
