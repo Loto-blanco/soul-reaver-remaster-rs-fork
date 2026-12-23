@@ -200,7 +200,7 @@ use crate::engine::grip::{Flight, Grip};
 use crate::engine::monster_hurt::Exposure;
 use crate::engine::soul::{Devour, Soul};
 use crate::engine::live::{LiveArena, LiveId, LiveObject};
-use crate::engine::monster::{Duty, GROUND_PROBE_DEPTH, MonsterBrain, MonsterSetup};
+use crate::engine::monster::{CRAWLER, CRAWLER_FLOOR, CRAWLER_REACH, Duty, Footing, GROUND_PROBE_DEPTH, MonsterBrain, MonsterSetup, NO_STATE};
 use crate::engine::climb::{self, Climb};
 use crate::engine::blood::{Bleeding, Blood, Wound, HAND_DROPS, MARKER_DROPS, PLAYER_DROPS, WEAPON_DROPS, WORLD_DROPS};
 use crate::engine::monster_fight::{MonsterAct, Play};
@@ -2276,7 +2276,10 @@ impl FrameState {
     /// Thrown monsters fly: a wall stops them and they drop, the floor
     /// lands them.
     fn tick_flights(&mut self) {
-        for (&id, _) in self.monsters.iter().filter(|(_, brain)| brain.falls()) {
+        // One of the other plane, or that a scene holds, waits.
+        let spectral = self.realm.player_plane() == crate::engine::realm::Plane::Spectral;
+        let waits = |id: LiveId, brain: &MonsterBrain| brain.previous() == NO_STATE && (brain.setup.spectral != spectral || self.frozen || !self.cast.free(id));
+        for (&id, _) in self.monsters.iter().filter(|(id, brain)| brain.falls() && !waits(**id, brain)) {
             self.flights.entry(id).or_insert_with(Flight::dropped);
         }
         let ids: Vec<LiveId> = self.flights.keys().copied().collect();
@@ -3110,15 +3113,27 @@ impl FrameState {
         })
     }
 
-    /// The creation ground probe: a floor within [`GROUND_PROBE_DEPTH`] plus
-    /// the variant's extra height of the origin, above or below it (shipped
-    /// monsters sit up to ~50 units under their floor).
-    fn monster_on_ground(&self, position: [i32; 3], setup: &MonsterSetup) -> bool {
+    /// Where a fresh monster is. The creation ground probe takes a floor within
+    /// [`GROUND_PROBE_DEPTH`] plus the variant's extra height of the origin,
+    /// above or below it (shipped monsters sit up to ~50 units under their
+    /// floor). A crawler looks for a wall first.
+    fn footing(&self, position: [i32; 3], setup: &MonsterSetup) -> Footing {
+        let walls = &self.world.collision;
         let reach = GROUND_PROBE_DEPTH + i32::from(setup.variant.probe_height);
-        self.world
-            .collision
-            .ground_height(position[0], position[1], position[2] + reach)
-            .is_some_and(|ground| (position[2] - ground).abs() <= reach)
+        let ground = walls.ground_height(position[0], position[1], position[UP] + reach);
+        if setup.model_flags == CRAWLER && ground.is_some() {
+            let [up, down] = CRAWLER_REACH.map(|point| crate::engine::perception::body_point(position, point, setup.facing));
+            let hangs = !walls.line_clear(position, up) || !walls.line_clear(position, down) || !walls.line_clear(up, down);
+            if hangs && walls.line_clear(position, [position[0], position[1], position[UP] - CRAWLER_FLOOR]) {
+                return Footing::Wall;
+            }
+        }
+        match ground {
+            Some(ground) if (position[UP] - ground).abs() <= reach => Footing::Ground,
+            _ if self.world.level.water.is_some_and(|water| position[UP] < water) => Footing::Water,
+            Some(_) => Footing::Air,
+            None => Footing::Nothing,
+        }
     }
 
     /// Attach an actor profile to an already-live object (the bound player).
@@ -4869,9 +4884,9 @@ impl FrameState {
                 self.souls.insert(id, soul);
             }
             if let Some(setup) = spawn.monster {
-                let on_ground = self.monster_on_ground(position, &setup);
+                let footing = self.footing(position, &setup);
                 let mut brain = MonsterBrain::new(setup).place(position, id.index.wrapping_mul(0x9E37_79B1));
-                brain.create(on_ground);
+                brain.create(footing);
                 self.monsters.insert(id, brain);
                 placed.push(id);
             }
@@ -7367,6 +7382,28 @@ pub(crate) mod tests {
         tick(&mut frame, 0);
         let states: Vec<(i32, i32)> = frame.monsters().map(|(_, brain)| (brain.state(), brain.previous())).collect();
         assert_eq!(states, vec![(2, NO_STATE), (4, NO_STATE), (2, NO_STATE)], "ground, air, soul kind");
+    }
+
+    #[test]
+    fn a_monster_placed_in_the_air_falls_when_its_plane_is_up() {
+        use crate::engine::monster::MonsterSetup;
+        use crate::monster_data::{MonsterAttributes, tests::synthetic_monster};
+        let mut frame = FrameState::new(world_with_floor(0, 0));
+        for spectral in [false, true] {
+            let attributes = MonsterAttributes::parse(&synthetic_monster(0, &[(640, 240, 2, 11, spectral)])).expect("monster record");
+            let setup = MonsterSetup::new(&attributes, &[]).expect("setup");
+            frame.queue_spawn_monster("ronin", None, [0, 50, 900], [0; 3], None, Some(setup));
+        }
+        let run = |frame: &mut FrameState, ticks: std::ops::Range<u64>| {
+            for index in ticks {
+                tick(frame, index);
+            }
+            let ids: Vec<LiveId> = frame.monsters().map(|(id, _)| *id).collect();
+            ids.iter().map(|id| (frame.live.get(*id).expect("live").position[2], frame.monsters[id].falls())).collect::<Vec<_>>()
+        };
+        assert_eq!(run(&mut frame, 0..90), [(0, false), (900, true)], "the spectral one waits");
+        frame.queue_input(InputEvent::press(InputButton::Shift));
+        assert_eq!(run(&mut frame, 90..400), [(0, false), (0, false)]);
     }
 
     #[test]

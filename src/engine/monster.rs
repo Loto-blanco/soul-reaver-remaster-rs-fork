@@ -4,7 +4,7 @@
 
 use crate::engine::collision::CollisionMesh;
 use crate::engine::monster_fight::{Fight, MonsterAct};
-use crate::engine::monster_hurt::Hurt;
+use crate::engine::monster_hurt::{FALLING, Hurt, SWIMMING};
 use crate::engine::perception::{self, PLAYER_TYPE, Prey, Sensed};
 use crate::engine::player_physics::{TIME_MULT_PER_TICK, approach};
 use crate::level::InstanceParam;
@@ -195,6 +195,28 @@ pub fn initial_state(behaviour: u8, on_ground: bool) -> i32 {
     }
 }
 
+/// The swimmers' and the wall crawlers' kinds.
+const SWIMMER: u32 = 0x82;
+pub const CRAWLER: u32 = 0x102;
+/// A crawler with a floor this near under it does not look for a wall.
+pub const CRAWLER_FLOOR: i32 = 320;
+/// Around a crawler, for its wall probe: the lines between these points and
+/// itself (it looks along `-y`, so the wall is at its back).
+pub const CRAWLER_REACH: [[i32; 3]; 2] = [[0, 250, 250], [0, 250, -250]];
+
+/// Where a fresh monster is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Footing {
+    Ground,
+    Air,
+    /// Under the surface of the water.
+    Water,
+    /// In the air with no floor under it.
+    Nothing,
+    /// A crawler that holds on to a wall.
+    Wall,
+}
+
 /// Engine ticks per second.
 const TICKS_PER_SECOND: u64 = 60;
 
@@ -212,7 +234,9 @@ pub struct MonsterBrain {
     state: i32,
     previous: i32,
     entry_pending: bool,
-    on_ground: bool,
+    /// It does nothing where it was placed: a crawler on its wall, or a
+    /// monster with nothing to fall on.
+    pub(super) stays: bool,
     /// The direction it faces, 4096 units per turn; `0` looks along `-y`.
     facing: i64,
     /// What it remembers of the player.
@@ -245,7 +269,7 @@ impl MonsterBrain {
             state: NO_STATE,
             previous: NO_STATE,
             entry_pending: false,
-            on_ground: false,
+            stays: false,
             facing,
             sensed: None,
             clock: 0,
@@ -277,14 +301,22 @@ impl MonsterBrain {
 
     /// Whether its state moves it on its own, or holds it where it is.
     pub fn engaged(&self) -> bool {
-        self.duty.is_some() || matches!(self.state, 1 | 3 | 6..=17 | 23..=25 | 29)
+        self.stays || self.duty.is_some() || matches!(self.state, 1 | 3 | FALLING | 6..=17 | 23..=25 | 29)
     }
 
-    /// The creation step: the ground probe sets the "on ground" flag, the
-    /// initial state is switched to and its entry runs at once.
-    pub fn create(&mut self, on_ground: bool) {
-        self.on_ground = on_ground;
-        self.switch(initial_state(self.setup.behaviour, on_ground));
+    /// The creation step: the initial state is switched to by where it is, and
+    /// its entry runs at once.
+    pub fn create(&mut self, footing: Footing) {
+        let mut state = initial_state(self.setup.behaviour, footing == Footing::Ground);
+        if state == FALLING && footing == Footing::Water && self.setup.model_flags == SWIMMER {
+            state = SWIMMING;
+        }
+        self.switch(state);
+        if footing == Footing::Wall && self.setup.initial_behaviour != 16 {
+            self.switch(2);
+            self.stays = true;
+        }
+        self.stays |= state == FALLING && footing == Footing::Nothing;
         // A kind's own routine runs the default one first, then may switch
         // again before the pending entry runs.
         if KINDS_STARTING_IN_STATE_2.contains(&self.setup.model_flags) {
@@ -304,10 +336,6 @@ impl MonsterBrain {
         self.previous
     }
 
-    pub fn on_ground(&self) -> bool {
-        self.on_ground
-    }
-
     pub fn entry_pending(&self) -> bool {
         self.entry_pending
     }
@@ -320,6 +348,7 @@ impl MonsterBrain {
             self.previous = self.state;
         }
         self.state = state;
+        self.stays = false;
         self.entry_pending = true;
     }
 
@@ -332,6 +361,7 @@ impl MonsterBrain {
             6 => self.start_attack(),
             25 => self.play_alert(),
             3 | 7..=17 | 29 => {}
+            FALLING if self.falls() => self.enter_hurt(self.home),
             23 => self.fall_dead(),
             _ => self.stand(),
         }
@@ -415,6 +445,13 @@ impl MonsterBrain {
     /// Returns the step its clip takes and the damage it deals.
     pub fn think(&mut self, position: [i32; 3], prey: &Prey, zone: Option<i16>, walls: &CollisionMesh) -> MonsterAct {
         self.clock += 1;
+        if self.stays {
+            // On its wall it lets go when it notices an enemy.
+            if self.state == 2 && self.is_enemy() && self.sensed.is_some() {
+                self.switch(FALLING);
+            }
+            return MonsterAct::default();
+        }
         let target = prey.position;
         let mut act = MonsterAct { step: self.advance_clip(prey), damage: None };
         if matches!(self.state, 3 | 7..=12 | 14..=17 | 23 | 29) || self.falls() {
@@ -576,7 +613,7 @@ mod tests {
         let setup = MonsterSetup::new(&attributes(&[(640, 240, 2, 6, false)]), &[]).unwrap();
         let mut brain = MonsterBrain::new(setup.clone());
         assert_eq!(brain.state(), NO_STATE);
-        brain.create(true);
+        brain.create(Footing::Ground);
         assert_eq!((brain.state(), brain.previous(), brain.entry_pending()), (2, NO_STATE, false));
         brain.switch(13);
         brain.switch(19);
@@ -586,15 +623,39 @@ mod tests {
         assert_eq!(brain.previous(), 19);
 
         let mut soul = MonsterBrain::new(MonsterSetup { model_flags: 0x4, ..setup });
-        soul.create(false);
+        soul.create(Footing::Air);
         assert_eq!((soul.state(), soul.previous()), (2, NO_STATE), "the soul kind starts in 2 even in the air");
+    }
+
+    #[test]
+    fn where_it_is_placed_decides_whether_it_falls() {
+        let placed = |model_flags, footing| {
+            let setup = MonsterSetup::new(&attributes(&[(640, 240, 2, 6, false)]), &[]).unwrap();
+            let mut brain = MonsterBrain::new(MonsterSetup { model_flags, ..setup });
+            brain.create(footing);
+            (brain.state(), brain.falls())
+        };
+        assert_eq!(placed(0x1002, Footing::Air), (FALLING, true));
+        assert_eq!(placed(0x1002, Footing::Nothing), (FALLING, false));
+        assert_eq!(placed(0x1002, Footing::Water), (FALLING, true), "only a swimmer stays in the water");
+        assert_eq!(placed(SWIMMER, Footing::Water), (SWIMMING, false));
+        assert_eq!(placed(SWIMMER, Footing::Air), (FALLING, true));
+        assert_eq!(placed(CRAWLER, Footing::Wall), (2, false));
+
+        let mut crawler = watcher();
+        crawler.setup.model_flags = CRAWLER;
+        crawler.create(Footing::Wall);
+        step(&mut crawler, prey(0, 60000, true));
+        assert_eq!(crawler.state(), 2);
+        step(&mut crawler, prey(0, -1000, true));
+        assert!(crawler.falls(), "it lets go of the wall when it sees him");
     }
 
     /// A monster at the origin facing `-y`, in state 2.
     fn watcher() -> MonsterBrain {
         let setup = MonsterSetup::new(&attributes(&[(640, 240, 2, 6, false)]), &[]).unwrap();
         let mut brain = MonsterBrain::new(setup);
-        brain.create(true);
+        brain.create(Footing::Ground);
         brain
     }
 
