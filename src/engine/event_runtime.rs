@@ -8,7 +8,7 @@
 //! runs here too. See `docs/notes/event-runtime.md` and `live-scenes.md`.
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -16,6 +16,7 @@ use crate::engine::doorway::Doorway;
 use crate::engine::frame::{FrameState, PlayerView};
 use crate::engine::hint::Hint;
 use crate::engine::input::InputButton;
+use crate::engine::memory::UnitMemory;
 use crate::engine::realm::Plane;
 use crate::campath::Campath;
 use crate::engine::movers::{Mover, PathOrder, Round};
@@ -783,6 +784,32 @@ impl EventRuntime {
 
     fn order_camera(&mut self, order: CameraOrder) {
         self.player_orders.push(PlayerOrder::Camera(order, self.camera_smooth == 0));
+    }
+
+    fn authored_vars(&self, event: usize) -> [i16; 5] {
+        let at = self.script.signals.get(event).map(|signal| signal.signal_offset as usize + 6);
+        std::array::from_fn(|index| at.and_then(|at| read_i16(&self.data, at + index * 2)).unwrap_or(0))
+    }
+
+    /// The variables of the events that are not as the unit has them.
+    pub fn changed_vars(&self) -> BTreeMap<usize, [i16; 5]> {
+        let vars = self.states.iter().map(|state| state.vars).enumerate();
+        vars.filter(|(event, vars)| *vars != self.authored_vars(*event)).collect()
+    }
+
+    /// How a saved game left the unit.
+    pub fn recall(&mut self, memory: &UnitMemory) {
+        for (event, vars) in &memory.vars {
+            if let Some(state) = self.states.get_mut(*event) {
+                state.vars = *vars;
+            }
+        }
+        for group in &mut self.terrain {
+            group.flags = memory.groups.get(&group.id).copied().unwrap_or(group.flags);
+        }
+        // What is gone was there.
+        let gone = self.placed.iter().filter(|(_, placed)| memory.gone.contains(&placed.slot));
+        self.met.extend(gone.map(|(id, _)| (*id, false)));
     }
 
     /// Whether the warp gate of the unit is on: variable 0 of event 1.

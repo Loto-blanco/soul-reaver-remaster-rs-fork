@@ -80,7 +80,8 @@ doorway away.
 - A unit is kept for the whole session once it was loaded. When Raziel comes
   back, its monsters, their wounds and its doors are as he left them. The
   original keeps less: it reloads a unit that is far away and remembers only
-  some objects. Saving this to disk is not implemented.
+  some objects. A saved game
+  keeps it on disk ([saved-games](saved-games.md)).
 - The window loads one unit per frame, the nearest first.
 - `region units=4 near=city3,city5,city7` is the headless line.
 

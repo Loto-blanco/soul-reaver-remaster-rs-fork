@@ -48,6 +48,17 @@ impl Switch {
         self.state
     }
 
+    /// How it will be once what it does is over.
+    pub fn note(&self) -> [i64; 2] {
+        [i64::from(self.state & !(TURNING_ON | TURNING_OFF)), self.clip.into()]
+    }
+
+    pub fn recall(&mut self, [state, clip]: [i64; 2]) {
+        (self.state, self.clip) = (state as u16, clip as u8);
+        self.open = self.state & ON != 0;
+        self.time = self.model.clips.get(&self.clip).map_or(0, |motion| motion.duration());
+    }
+
     pub fn worked(&self) -> u32 {
         self.worked
     }

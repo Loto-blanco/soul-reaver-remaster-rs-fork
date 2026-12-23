@@ -124,6 +124,7 @@ const WAITS: u32 = 8;
 
 pub mod gate;
 mod near;
+mod remember;
 
 /// What a script can ask about Raziel, wherever he is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -5000,7 +5001,7 @@ impl FrameState {
         for id in std::mem::take(&mut self.despawn_queue) {
             if self.live.despawn(id).is_ok() {
                 self.anchors.remove(&id);
-                self.cast.leave(id);
+                self.cast.lose_one(id);
                 self.monsters.remove(&id);
                 self.souls.remove(&id);
                 self.flights.remove(&id);

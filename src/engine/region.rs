@@ -11,6 +11,7 @@ use std::path::Path;
 use crate::engine::doorway::Doorway;
 use crate::engine::frame::gate::Beyond;
 use crate::engine::frame::{FrameError, FrameState};
+use crate::engine::memory::Memory;
 use crate::engine::play::{self, RunError};
 use crate::engine::scene::SceneAssets;
 use crate::engine::world::{World, WorldError};
@@ -34,6 +35,9 @@ pub struct Region {
     places: Vec<Place>,
     /// Units that the doorways name and that do not exist.
     missing: BTreeSet<String>,
+    /// The saved game that this one goes on from. A unit takes what is of it
+    /// when it is loaded.
+    memory: Memory,
 }
 
 fn key(name: &str) -> String {
@@ -41,6 +45,30 @@ fn key(name: &str) -> String {
 }
 
 impl Region {
+    /// Around a unit of a saved game.
+    pub fn of(memory: Memory) -> Self {
+        Self { memory, ..Self::default() }
+    }
+
+    /// The game as it is now. `main` is the player's unit.
+    pub fn remember(&self, main: &FrameState) -> Memory {
+        let mut memory = self.memory.clone();
+        memory.ticks += main.ticks();
+        memory.hero = main.hero();
+        for unit in self.units.values().chain([main]) {
+            memory.units.insert(key(&unit.world().level.name), unit.remember());
+        }
+        memory
+    }
+
+    fn load(&self, main: &FrameState, assets: &mut SceneAssets, bigfile: &Path, name: &str) -> Result<Option<FrameState>, RunError> {
+        let mut unit = load(main, assets, bigfile, name)?;
+        if let (Some(unit), Some(memory)) = (&mut unit, self.memory.units.get(name)) {
+            unit.recall(memory);
+        }
+        Ok(unit)
+    }
+
     /// The loaded units around the player's. One can have several places.
     pub fn places(&self) -> &[Place] {
         &self.places
@@ -92,7 +120,7 @@ impl Region {
         depth: usize,
     ) -> Result<bool, RunError> {
         let Some((name, _)) = self.join(main).filter(|(_, away)| *away <= depth) else { return Ok(false) };
-        match load(main, assets, bigfile, &name)? {
+        match self.load(main, assets, bigfile, &name)? {
             Some(unit) => {
                 self.units.insert(name.clone(), unit);
                 self.join(main);
@@ -151,7 +179,7 @@ impl Region {
         let target = key(&door.target);
         let unit = match self.units.remove(&target) {
             Some(unit) => Some(unit),
-            None => load(main, assets, bigfile, &target)?,
+            None => self.load(main, assets, bigfile, &target)?,
         };
         let there = unit.and_then(|unit| {
             let corner = twin(&unit.world().doorways, door)?.corner;

@@ -11,6 +11,7 @@
 //! `100_000` forces the shift to the spectral realm. Returning to material
 //! needs full spectral health.
 
+use crate::engine::memory::Hero;
 use crate::engine::player_physics::TIME_MULT_PER_TICK;
 use crate::engine::realm::Plane;
 use crate::engine::spiral::Bar;
@@ -144,6 +145,20 @@ impl Health {
             health.full(plane)
         };
         health
+    }
+
+    /// What a saved game keeps of it.
+    pub fn note(&self) -> Hero {
+        Hero { bars: self.upgrades, pieces: self.pieces, fed: self.enabled, perished: self.perished, ..Hero::default() }
+    }
+
+    /// As it was, and full. Before his first soul it stays as it starts.
+    pub fn recall(&mut self, hero: &Hero, plane: Plane) {
+        (self.upgrades, self.pieces) = (hero.bars, hero.pieces);
+        (self.enabled, self.perished) = (hero.fed, hero.perished);
+        if self.enabled {
+            self.fill(plane);
+        }
     }
 
     /// Whether he ate a soul, or did not start in an `under*` unit.

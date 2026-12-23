@@ -37,6 +37,7 @@ use crate::engine::soundscape::{self, Soundscape};
 use crate::engine::hint::Advice;
 use crate::engine::compass::{self, Compass};
 use crate::engine::display::Shown;
+use crate::engine::memory::Memory;
 use crate::engine::spiral::Spiral;
 use crate::engine::subtitles::Spoken;
 use crate::engine::settings::{Settings, loudness};
@@ -395,6 +396,10 @@ pub struct PlayOptions {
     pub cam_height: Option<f32>,
     /// One-shot `--warp-to <UNIT>`: swap once after the first completed tick.
     pub warp_to: Option<String>,
+    /// The saved game to go on from, and where to write one when a scripted
+    /// run ends.
+    pub load_save: Option<PathBuf>,
+    pub write_save: Option<PathBuf>,
     /// Repeatable `--warp-at <TICK>:<UNIT>` switches (headless only).
     pub warp_at: Vec<WarpAt>,
     /// Windowed `--warp-cycle u1,u2,...`: `G` walks the list, one swap per press.
@@ -607,6 +612,8 @@ impl PlayOptions {
             cam_distance: None,
             cam_height: None,
             warp_to: None,
+            load_save: None,
+            write_save: None,
             warp_at: Vec::new(),
             warp_cycle: None,
             interactions: true,
@@ -709,6 +716,8 @@ impl PlayOptions {
                     let scene = raw.parse::<i16>().ok().filter(|scene| *scene != 0);
                     options.scene = Some(-scene.ok_or_else(|| PlayError::BadScene(raw.to_string()))?.saturating_abs());
                 }
+                "--load-save" => options.load_save = Some(value(args, index, "--load-save")?.into()),
+                "--write-save" => options.write_save = Some(value(args, index, "--write-save")?.into()),
                 "--input-script" => {
                     let raw = value(args, index, "--input-script")?;
                     options.input_script = Some(
@@ -2747,13 +2756,14 @@ fn run_scripted(
     cinematic: Option<&CinematicCamera>,
     cutscene: Option<&Cutscene>,
 ) -> Result<(), RunError> {
-    let _counts = boot_world(&mut frame, &options.bigfile)?;
+    let memory = saved_game(options)?;
+    boot_saved(&mut frame, &options.bigfile, &memory)?;
     start_scene(&mut frame, options.scene)?;
     let mut tracker = cutscene.map(CutsceneTracker::new);
     if let Some(tracker) = tracker.as_mut() {
         tracker.observe(0);
     }
-    let mut region = Region::default();
+    let mut region = Region::of(memory.unwrap_or_default());
     let report = run_script_ticks(&mut frame, script, u64::from(ticks), &mut |frame, door| {
         if let Some(tracker) = tracker.as_mut() {
             tracker.observe(frame.ticks());
@@ -2769,6 +2779,9 @@ fn run_scripted(
         let near: BTreeSet<&str> = region.places().iter().map(|place| place.name.as_str()).collect();
         let near = near.into_iter().collect::<Vec<_>>().join(",");
         outln!("region units={} near={near}", region.count() + 1);
+    }
+    if let Some(file) = &options.write_save {
+        region.remember(&frame).save(file).map_err(|error| RunError::Asset(error.to_string()))?;
     }
     if !options.clip_assign.is_empty() {
         apply_clip_assign(
@@ -2863,6 +2876,25 @@ pub fn realm_line(frame: &FrameState) -> String {
 }
 
 /// The simulation of a world, before anything is in it.
+/// The saved game of `--load-save`.
+fn saved_game(options: &PlayOptions) -> Result<Option<Memory>, RunError> {
+    let Some(file) = &options.load_save else { return Ok(None) };
+    let memory = Memory::load(file).ok_or_else(|| RunError::Asset(format!("{} is not a saved game", file.display())))?;
+    Ok(Some(memory))
+}
+
+/// Boot the player's unit, as a saved game left it when there is one.
+fn boot_saved(frame: &mut FrameState, bigfile: &Path, memory: &Option<Memory>) -> Result<SeedCounts, RunError> {
+    let counts = boot_world(frame, bigfile)?;
+    if let Some(memory) = memory {
+        frame.recall_hero(&memory.hero);
+        if let Some(unit) = memory.units.get(&frame.world().level.name.to_ascii_lowercase()) {
+            frame.recall(unit);
+        }
+    }
+    Ok(counts)
+}
+
 fn new_frame(world: World, options: &PlayOptions, assets: &mut SceneAssets) -> FrameState {
     let mut frame = FrameState::new(world);
     frame.set_npc_motion(options.npc_motion);
