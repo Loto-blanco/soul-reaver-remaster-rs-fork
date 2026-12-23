@@ -89,6 +89,13 @@ a level begin when all of its objects are there.
 cargo run --release -- --play --bigfile <BIGFILE.DAT> --textures <TEXTURES.BIG> --unit chrono1 --scene 6
 ```
 
+## What the voices say
+
+The text of a voice is in serif letters ([menus](menus.md) §2) of size 0.5, white,
+around the middle. Its last base line is 224 of 240, each line is 10 over the next
+and none is wider than 320. One dark strip goes behind them all (CONFIRMED). Text
+that those letters cannot write (Japanese, Chinese) uses a font of the system.
+
 ## The whole picture
 
 - `game.4A(10, n)` is a fade of |n| frames. With n < 0 the picture goes to black

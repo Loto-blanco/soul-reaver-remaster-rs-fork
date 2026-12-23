@@ -10,16 +10,18 @@ use egui::{Color32, ColorImage, FontId, Mesh, Pos2, Rect, Shape, TextureHandle, 
 use crate::dds::{self, LoadedTexture};
 use crate::engine::backend_wgpu::WgpuBackend;
 use crate::engine::cutscene;
+use crate::engine::display;
 use crate::engine::letters::{Cut, Letters};
-use crate::engine::subtitles::Layer;
+use crate::engine::spiral::Spiral;
+use crate::engine::subtitles::{Layer, fonts};
 use crate::engine::title::{FACES, Look, Page, Title};
 
 /// The pictures of the menus are this wide for each line.
 const WIDE: f32 = 16.0 / 9.0;
 /// The menus are laid out on 512 by 240 points. Theirs are narrower than high;
 /// those of the faces and of the words with serifs are square.
-const LINES: f32 = 240.0;
-const MIDDLE: f32 = 256.0;
+pub(super) const LINES: f32 = 240.0;
+pub(super) const MIDDLE: f32 = 256.0;
 const NARROW: f32 = 292.0 / 512.0;
 /// The letters' sheets are 256 units wide.
 const SHEET: f32 = 256.0;
@@ -45,6 +47,8 @@ const PROMPT_SIZE: f32 = 0.45;
 /// how far it fades out and how far its corners do.
 const STRIP: [f32; 4] = [16.0, 20.0, 5.0, 3.53];
 
+/// The height of the window's own letters, for size 1.
+const OTHER: f32 = 18.0;
 /// The panel behind a pause goes past its text by this much, across and up.
 const PANEL: [f32; 2] = [12.0, 5.0];
 /// How far down its edge begins, column by column from each side.
@@ -68,10 +72,10 @@ const FACE_EDGE: f32 = 4.0;
 
 /// The part of the window with the picture, and its points.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Place {
-    area: Rect,
+pub struct Place {
+    pub(super) area: Rect,
     /// Pixels in a line of the screen.
-    line: f32,
+    pub(super) line: f32,
 }
 
 impl Place {
@@ -80,11 +84,11 @@ impl Place {
         Self { area: Rect::from_center_size(pos2(width / 2.0, height / 2.0), size), line: size.y / LINES }
     }
 
-    fn square(&self, x: f32, y: f32) -> Pos2 {
+    pub(super) fn square(&self, x: f32, y: f32) -> Pos2 {
         pos2(self.area.center().x + (x - MIDDLE) * self.line, self.area.top() + y * self.line)
     }
 
-    fn narrow(&self, x: f32, y: f32) -> Pos2 {
+    pub(super) fn narrow(&self, x: f32, y: f32) -> Pos2 {
         self.square(MIDDLE + (x - MIDDLE) * NARROW, y)
     }
 }
@@ -109,7 +113,7 @@ impl FromOrigin for Rect {
 }
 
 /// The words of `text` in lines no wider than `wide`.
-fn wrapped(text: &str, wide: f32, measure: impl Fn(&str) -> f32) -> Vec<String> {
+pub(super) fn wrapped(text: &str, wide: f32, measure: impl Fn(&str) -> f32) -> Vec<String> {
     let mut lines = Vec::new();
     for part in text.split('\n') {
         let mut line = String::new();
@@ -147,8 +151,12 @@ pub struct TitleView {
 impl TitleView {
     pub fn new(backend: &WgpuBackend, bigfile: &Path) -> Self {
         let game = bigfile.parent().unwrap_or(Path::new(".")).to_path_buf();
+        let ctx = egui::Context::default();
+        if let Some(fonts) = fonts(cutscene::language()) {
+            ctx.set_fonts(fonts);
+        }
         Self {
-            ctx: egui::Context::default(),
+            ctx,
             painter: egui_wgpu::Renderer::new(backend.device(), backend.format(), egui_wgpu::RendererOptions::default()),
             letters: std::fs::read(game.join("sr1.dll")).map(|module| Letters::of(&module)).unwrap_or_default(),
             game,
@@ -205,10 +213,17 @@ impl TitleView {
     }
 
     /// A line of serif letters around `middle`, on a dark strip or not.
-    fn serif(&mut self, shapes: &mut Vec<Shape>, painter: &egui::Painter, place: Place, text: &str, middle: [f32; 2], size: f32, colour: Color32, strip: bool) {
+    /// How wide `text` is in serif letters.
+    pub(super) fn width(&self, text: &str, size: f32) -> f32 {
+        let serif = &self.letters.serif;
+        // Other letters are about as wide as high.
+        if serif.writes(text) { serif.lay(text).1 * size } else { text.chars().count() as f32 * OTHER * size }
+    }
+
+    pub(super) fn serif(&mut self, shapes: &mut Vec<Shape>, painter: &egui::Painter, place: Place, text: &str, middle: [f32; 2], size: f32, colour: Color32, strip: bool) {
         if !self.letters.serif.writes(text) {
             let at = place.square(middle[0], middle[1]);
-            return self.other(shapes, painter, text, at, 18.0 * size * place.line, colour);
+            return self.other(shapes, painter, text, at, OTHER * size * place.line, colour);
         }
         let (cuts, wide) = self.letters.serif.lay(text);
         let left = middle[0] - wide * size / 2.0;
@@ -278,15 +293,24 @@ impl TitleView {
         shapes
     }
 
-    /// Lay the menu out for a window.
-    pub fn show<'a>(&'a mut self, backend: &WgpuBackend, title: &Title, size: [u32; 2]) -> Layer<'a> {
-        let place = Place::of(size.map(|side| side as f32));
-        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(size[0] as f32, size[1] as f32));
-        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+    /// Lay the menu out for a window. Over a game, its health stays.
+    pub fn show<'a>(&'a mut self, backend: &WgpuBackend, title: &Title, health: Option<&Spiral>, size: [u32; 2]) -> Layer<'a> {
+        self.lay(backend, size, |view, painter, whole| {
+            let mut shapes = health.map_or_else(Vec::new, |spiral| display::health(spiral, whole, 0.0));
+            let place = Place::of(size.map(|side| side as f32));
+            shapes.extend(view.shapes(title, painter, place));
+            shapes
+        })
+    }
+
+    /// What `draw` makes for a window of `size` pixels.
+    pub(super) fn lay<'a>(&'a mut self, backend: &WgpuBackend, size: [u32; 2], draw: impl Fn(&mut Self, &egui::Painter, Place) -> Vec<Shape>) -> Layer<'a> {
+        let sides = size.map(|side| side as f32);
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, sides.into())), ..Default::default() };
         let ctx = self.ctx.clone();
         let output = ctx.run_ui(input, |ui| {
             let painter = ui.painter().with_clip_rect(Rect::EVERYTHING);
-            let shapes = self.shapes(title, &painter, place);
+            let shapes = draw(self, &painter, display::whole(sides));
             painter.extend(shapes);
         });
         Layer::of(&mut self.painter, &self.ctx, backend, output, size)
@@ -315,7 +339,7 @@ fn panel(place: Place, [left, top, right, bottom]: [f32; 4]) -> Shape {
 }
 
 /// A dark strip that fades out on every side.
-fn dark_strip(place: Place, [x, y, width, height]: [f32; 4]) -> Shape {
+pub(super) fn dark_strip(place: Place, [x, y, width, height]: [f32; 4]) -> Shape {
     let [_, _, far, corner] = STRIP;
     let dark = Color32::from_black_alpha(128);
     let mut mesh = Mesh::default();

@@ -35,7 +35,9 @@ use crate::engine::gaze::{self, Head};
 use crate::engine::noises::Listener;
 use crate::engine::soundscape::{self, Soundscape};
 use crate::engine::hint::Advice;
-use crate::engine::subtitles::{Spoken, Subtitles};
+use crate::engine::display::Shown;
+use crate::engine::spiral::Spiral;
+use crate::engine::subtitles::Spoken;
 use crate::engine::settings::{Settings, loudness};
 use crate::engine::title::{Order, Press, Title};
 use crate::engine::title_view::TitleView;
@@ -3061,7 +3063,8 @@ fn open_window(
         subtitles: options.subtitles,
         spoken: None,
         advice: None,
-        writer: None,
+        spiral: Spiral::default(),
+        spiral_frame: 0,
         title_menu: options.title.then(|| Title::open(&options.bigfile, settings.clone())),
         title_view: None,
         settings,
@@ -3856,7 +3859,9 @@ struct PlayApp {
     spoken: Option<Spoken>,
     /// The texts of the advice, once one has been shown.
     advice: Option<Advice>,
-    writer: Option<Subtitles>,
+    /// The health display, and the frame of the game that it shows.
+    spiral: Spiral,
+    spiral_frame: u64,
     /// The title and the main menu, until a game starts, and what draws them.
     title_menu: Option<Title>,
     title_view: Option<TitleView>,
@@ -4611,7 +4616,7 @@ impl PlayApp {
         let size = window.inner_size();
         let (Some(backend), Some(title), 1.., 1..) = (&mut self.backend, &self.title_menu, size.width, size.height) else { return Ok(()) };
         let view = self.title_view.get_or_insert_with(|| TitleView::new(backend, &self.bigfile));
-        let mut layer = view.show(backend, title, [size.width, size.height]);
+        let mut layer = view.show(backend, title, None, [size.width, size.height]);
         backend.draw_page(&mut layer, title.black())
     }
 
@@ -4634,7 +4639,7 @@ impl PlayApp {
                 outln!("cannot keep the options: {error}");
             }
             // Their texts and letters may be of another language now.
-            (self.advice, self.writer) = (None, None);
+            (self.advice, self.title_view) = (None, None);
             self.apply_settings();
         }
         if heard && let Some(sounds) = &mut self.sounds {
@@ -4678,6 +4683,7 @@ impl PlayApp {
         self.actors = ActorAnimations::default();
         self.flames = Default::default();
         self.head = Head::default();
+        (self.spiral, self.spiral_frame) = (Spiral::default(), 0);
         (self.spoken, self.cutscene, self.scene_voice) = (None, None, None);
         self.reload_actors();
         self.unit_changed();
@@ -5025,15 +5031,24 @@ impl ApplicationHandler for PlayApp {
                         Some((texts.text(hint.number)?, hint.risen()))
                     });
                     let size = window.inner_size();
+                    let bar = self.frame.health_bar().filter(|_| self.mode == CameraMode::Player && self.inspect.is_none());
+                    // The display moves 30 times in a second.
+                    let frames = (tick / 2).saturating_sub(self.spiral_frame).min(60);
+                    self.spiral_frame = tick / 2;
+                    if let Some(bar) = bar {
+                        (0..frames).for_each(|_| self.spiral.tick(bar));
+                    }
+                    let health = bar.map(|_| &self.spiral);
+                    let shown = Shown { health, black: self.frame.fade().black(), spoken: text, advice };
                     let drawn = if let (Some(title), 1.., 1..) = (&self.title_menu, size.width, size.height) {
                         let view = self.title_view.get_or_insert_with(|| TitleView::new(backend, &self.bigfile));
-                        let mut layer = view.show(backend, title, [size.width, size.height]);
+                        let mut layer = view.show(backend, title, health, [size.width, size.height]);
                         backend.draw_under(&scene, [0.0, 0.0, size.width as f32, size.height as f32], &mut layer)
-                    } else if (text.is_empty() && advice.is_none()) || size.width == 0 || size.height == 0 {
+                    } else if shown.is_empty() || size.width == 0 || size.height == 0 {
                         backend.draw(&scene)
                     } else {
-                        let writer = self.writer.get_or_insert_with(|| Subtitles::new(backend));
-                        let mut layer = writer.write(backend, text, advice, [size.width, size.height]);
+                        let view = self.title_view.get_or_insert_with(|| TitleView::new(backend, &self.bigfile));
+                        let mut layer = view.over_game(backend, &shown, [size.width, size.height]);
                         backend.draw_under(&scene, [0.0, 0.0, size.width as f32, size.height as f32], &mut layer)
                     };
                     if let Err(error) = drawn {

@@ -11,6 +11,8 @@ pub struct Fade {
     to_black: bool,
     left: u32,
     length: u32,
+    /// The health display is away.
+    hides: bool,
 }
 
 impl Fade {
@@ -20,11 +22,20 @@ impl Fade {
         match kind {
             FADE => {
                 let length = frames.unsigned_abs() * 2;
-                *self = Self { to_black: frames < 0, left: length, length };
+                *self = Self { to_black: frames < 0, left: length, length, ..*self };
             }
-            HIDE_DISPLAY => *self = Self::default(),
+            HIDE_DISPLAY => *self = Self { hides: frames < 0, ..Self::default() },
             _ => {}
         }
+    }
+
+    /// How a game begins: its first scene has no display.
+    pub fn first(unit: &str) -> Self {
+        Self { hides: unit.eq_ignore_ascii_case("under1"), ..Self::default() }
+    }
+
+    pub fn hides_display(&self) -> bool {
+        self.hides
     }
 
     pub fn tick(&mut self) {
