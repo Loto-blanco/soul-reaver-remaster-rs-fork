@@ -83,6 +83,18 @@ voices wait and the music goes on (INFERRED).
 
 Quitting goes to the title, and a game started from there is a new one.
 
+**Saving.** The page has the heading `0x29`, the 32 slots and `done`.
+
+| Fact | Status |
+|---|---|
+| It opens on the slot used last, as the page for loading does. Saving and loading change it | CONFIRMED |
+| A slot in use shows `N: HH:MM:SS`, the time played. When saving, the chosen one is in brackets | CONFIRMED |
+| An empty slot is written at once, and the pause comes back | CONFIRMED |
+| One in use asks first: `0x20`, yes `0x3C`, no `0x1A`, beginning on yes. No goes back to the slots | CONFIRMED |
+| Saving is not ready at certain moments, by flags of the game. Here, while a scene runs | INFERRED |
+
+What is kept is in [saved-games](saved-games.md).
+
 ## 6. The options
 
 Only the left and right arrows change a value.
@@ -105,7 +117,6 @@ Only the left and right arrows change a value.
 
 ## 7. What the engine does not have yet
 
-- Saved games: every slot is empty, and choosing one does nothing.
 - The hints about what can be used, the day and night, the vibration and the pages of the keys: their items show as not ready.
 - There is no launcher, so both ways out close the window.
 - The version of the game in the corner, the company logos and the intro film.

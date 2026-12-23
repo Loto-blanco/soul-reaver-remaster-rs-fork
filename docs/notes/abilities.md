@@ -41,6 +41,6 @@ From `tools/py/ability_grants.py`:
 
 ## Limits
 
-- There is no save, so the abilities last only for the session. Starting
-  in a later level (`--unit`) begins with none.
+- A [saved game](saved-games.md) keeps the abilities. Starting in a later
+  level (`--unit`) begins with none.
 - Only bits `0x2` and `0x10` change what Raziel can do here.

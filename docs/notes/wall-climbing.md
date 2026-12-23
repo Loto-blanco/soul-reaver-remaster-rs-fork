@@ -107,5 +107,5 @@ reproduced here.
   ledge hang state) is not reproduced.
 - The steering mode's exact split of a diagonal stick is not read. Forward
   and back win over the sides.
-- There is no save: in the released levels he climbs once `cathy55`'s
-  script has given the ability in the same session.
+- In the released levels he climbs once `cathy55`'s script has given the
+  ability; a [saved game](saved-games.md) keeps it.

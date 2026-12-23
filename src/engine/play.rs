@@ -37,7 +37,7 @@ use crate::engine::soundscape::{self, Soundscape};
 use crate::engine::hint::Advice;
 use crate::engine::compass::{self, Compass};
 use crate::engine::display::Shown;
-use crate::engine::memory::Memory;
+use crate::engine::memory::{Memory, Shelf};
 use crate::engine::spiral::Spiral;
 use crate::engine::subtitles::Spoken;
 use crate::engine::settings::{Settings, loudness};
@@ -2876,6 +2876,13 @@ pub fn realm_line(frame: &FrameState) -> String {
 }
 
 /// The simulation of a world, before anything is in it.
+/// Where the games of this experience are kept.
+fn shelf(options: &PlayOptions) -> Shelf {
+    let settings = Settings::file();
+    let experience = options.experience.as_ref().map_or("", |experience| &experience.title);
+    Shelf::new(settings.parent().unwrap_or(Path::new(".")), experience)
+}
+
 /// The saved game of `--load-save`.
 fn saved_game(options: &PlayOptions) -> Result<Option<Memory>, RunError> {
     let Some(file) = &options.load_save else { return Ok(None) };
@@ -2924,7 +2931,8 @@ fn run_windowed(
     cutscene_camera: Option<SceneCamera>,
     script_anim: Option<ScriptAnim>,
 ) -> Result<(), RunError> {
-    boot_before_window(frame, &options.bigfile, options.scene, |frame| {
+    let memory = saved_game(options)?;
+    boot_before_window(frame, &options.bigfile, &memory, options.scene, |frame| {
         open_window(
             frame,
             assets,
@@ -2948,11 +2956,11 @@ fn run_windowed(
 /// failure, a seeding error is raised while no window or event loop exists.
 /// The continuation is a closure so the ordering is testable without a
 /// graphics stack.
-fn boot_before_window<F>(mut frame: FrameState, bigfile: &Path, scene: Option<i16>, windowed: F) -> Result<(), RunError>
+fn boot_before_window<F>(mut frame: FrameState, bigfile: &Path, memory: &Option<Memory>, scene: Option<i16>, windowed: F) -> Result<(), RunError>
 where
     F: FnOnce(FrameState) -> Result<(), RunError>,
 {
-    boot_world(&mut frame, bigfile)?;
+    boot_saved(&mut frame, bigfile, memory)?;
     start_scene(&mut frame, scene)?;
     windowed(frame)
 }
@@ -3033,7 +3041,7 @@ fn open_window(
     let mut app = PlayApp {
         frame,
         assets,
-        region: Region::default(),
+        region: Region::of(saved_game(options)?.unwrap_or_default()),
         rooms: NextRooms::default(),
         sight: Sight::default(),
         bank: Some(bank),
@@ -3099,7 +3107,7 @@ fn open_window(
         spiral: Spiral::default(),
         compass: Compass::default(),
         spiral_frame: 0,
-        title_menu: options.title.then(|| Title::open(&options.bigfile, settings.clone())),
+        title_menu: options.title.then(|| Title::open(&options.bigfile, settings.clone(), shelf(options))),
         title_view: None,
         settings,
         options: options.clone(),
@@ -4699,7 +4707,8 @@ impl PlayApp {
     fn pause(&mut self, window: &Window) {
         self.set_mode(window, self.mode);
         self.keys = CameraKeys::default();
-        self.title_menu = Some(Title::pause(&self.bigfile, self.settings.clone()));
+        let can_save = self.frame.events().is_none_or(|events| events.scenes_running() == 0);
+        self.title_menu = Some(Title::pause(&self.bigfile, self.settings.clone(), shelf(&self.options), can_save));
         self.apply_settings();
         if let Some(sounds) = &mut self.sounds {
             sounds.menu();
@@ -4708,12 +4717,20 @@ impl PlayApp {
 
     /// Leave the game for the title, with a new one ready behind it.
     fn to_title(&mut self) -> Result<(), RunError> {
+        self.begin(None)?;
+        self.title_menu = Some(Title::open(&self.bigfile, self.settings.clone(), shelf(&self.options)));
+        self.apply_settings();
+        Ok(())
+    }
+
+    /// Begin a game where they all begin: a new one, or one that was saved.
+    fn begin(&mut self, memory: Option<Memory>) -> Result<(), RunError> {
         let experience = self.options.experience.clone();
         let world = World::load_with(&self.bigfile, PlayOptions::DEFAULT_UNIT, experience).map_err(RunError::World)?;
         self.assets.reload(&self.bigfile, &world.level).map_err(RunError::scene)?;
         self.frame = new_frame(world, &self.options, &mut self.assets);
-        boot_world(&mut self.frame, &self.bigfile)?;
-        self.region.clear();
+        boot_saved(&mut self.frame, &self.bigfile, &memory)?;
+        self.region = Region::of(memory.unwrap_or_default());
         self.rooms.clear();
         self.actors = ActorAnimations::default();
         self.flames = Default::default();
@@ -4726,8 +4743,6 @@ impl PlayApp {
         if self.sounds.is_some() {
             self.sounds = Some(Soundscape::open(&self.bigfile).0);
         }
-        self.title_menu = Some(Title::open(&self.bigfile, self.settings.clone()));
-        self.apply_settings();
         Ok(())
     }
 
@@ -5112,10 +5127,25 @@ impl ApplicationHandler for PlayApp {
         self.last_frame = now;
         self.last_dt = dt;
         if let Some(title) = &mut self.title_menu {
-            let order = title.tick(dt);
+            let mut order = title.tick(dt);
             self.last_dt = 0.0;
+            if let Some(Order::Load(slot)) = order {
+                let memory = Memory::load(&shelf(&self.options).file(slot));
+                order = Some(if memory.is_some() { Order::Start } else { Order::ToTitle });
+                if let Err(error) = memory.map_or(Ok(()), |memory| self.begin(Some(memory))) {
+                    self.init_error = Some(error.to_string());
+                    event_loop.exit();
+                    return;
+                }
+            }
             match order {
                 Some(Order::Quit) => event_loop.exit(),
+                Some(Order::Save(slot)) => {
+                    let saved = self.region.remember(&self.frame).save(&shelf(&self.options).file(slot));
+                    if let Err(error) = saved {
+                        outln!("cannot save the game: {error}");
+                    }
+                }
                 Some(Order::ToTitle) => {
                     if let Err(error) = self.to_title() {
                         self.init_error = Some(error.to_string());
@@ -5130,7 +5160,7 @@ impl ApplicationHandler for PlayApp {
                         self.set_mode(&window, CameraMode::Player);
                     }
                 }
-                None => {}
+                Some(Order::Load(_)) | None => {}
             }
             if let Some(window) = &self.window {
                 window.request_redraw();
@@ -6095,6 +6125,7 @@ mod tests {
         let error = boot_before_window(
             frame,
             Path::new("definitely-not-an-archive.dat"),
+            &None,
             None,
             |_frame| {
                 continuation_ran = true;
