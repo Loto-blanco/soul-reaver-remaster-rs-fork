@@ -71,7 +71,7 @@ impl Advice {
         Self(text.split('\n').skip(FIRST_LINE).take(LAST as usize + 1).map(line).collect())
     }
 
-    /// The text of an advice with the names of the keys. `None` for one about a
+    /// The text of an advice with the keys, or the buttons of the pad. `None` for one about a
     /// button that the engine does not have.
     pub fn text(&self, number: i32, keys: &Keys) -> Option<String> {
         let known = usize::try_from(number).unwrap_or(usize::MAX).min(LAST as usize);
@@ -79,7 +79,8 @@ impl Advice {
         let mut text = parts.next()?.to_string();
         for part in parts {
             let action = part.chars().next()?;
-            text.push_str(&format!("[{}]{}", key(action, keys)?, &part[action.len_utf8()..]));
+            text.push_str(&key(action, keys)?);
+            text.push_str(&part[action.len_utf8()..]);
         }
         Some(text)
     }
@@ -87,9 +88,9 @@ impl Advice {
 
 /// The key of an action by the letter that the texts use: its number in base 16.
 /// `D` turns the camera, which no key does.
-fn key(action: char, keys: &Keys) -> Option<&'static str> {
+fn key(action: char, keys: &Keys) -> Option<String> {
     let action = ACTIONS.get(action.to_digit(16)? as usize)?;
-    action.button().map(|_| keys.of(*action).name())
+    action.button().map(|_| keys.of(*action).label())
 }
 
 #[cfg(test)]
@@ -130,6 +131,7 @@ mod tests {
         let keys = Keys::default();
         assert_eq!(advice.text(0, &keys).as_deref(), Some("one [E] two"));
         assert_eq!(advice.text(1, &keys).as_deref(), Some("[Ctrl] + [Space]\nthree"));
+        assert_eq!(advice.text(1, &Keys::pad()).as_deref(), Some("<joy-lt> + <joy-a>\nthree"));
         assert_eq!(advice.text(2, &keys), None, "the engine cannot do it");
         assert_eq!(Advice::default().text(0, &keys), None);
     }

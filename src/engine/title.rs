@@ -67,6 +67,8 @@ const KEYS: [(usize, Action); 13] = [
     (0x76, Action::Look),
     (0x78, Action::Glyphs),
 ];
+/// The page of the pad has the same without the four directions.
+const FIRST_OF_PAD: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Press {
@@ -108,6 +110,7 @@ pub enum Page {
     Language,
     Control,
     Keys,
+    Pad,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,6 +181,8 @@ pub struct Title {
     order: Option<Order>,
     /// The action that waits for its new key.
     waiting: Option<Action>,
+    /// The pad was used last: the texts show its buttons.
+    pub by_pad: bool,
     shelf: Shelf,
     /// What the slots had when their page was opened.
     slots: [Slot; SLOTS],
@@ -240,6 +245,7 @@ impl Title {
             pad: Default::default(),
             shortcuts: String::new(),
             waiting: None,
+            by_pad: false,
             languages: Vec::new(),
             order: None,
             shelf: Shelf::default(),
@@ -352,27 +358,43 @@ impl Title {
             Page::Control => vec![
                 line(CONTROL_OPTIONS, Does::Nothing),
                 line(KEYBOARD, Does::Open(Page::Keys)),
-                (self.pad[0].clone(), Does::Nothing),
+                (self.pad[0].clone(), Does::Open(Page::Pad)),
                 (format!("{}: {}", self.pad[1], flag(false)), Does::Nothing),
                 with(SENSITIVITY, set.sensitivity.to_string(), Does::Change(Setting::Sensitivity)),
                 with(INVERT_ACROSS, answer(set.invert_across), Does::Change(Setting::InvertAcross)),
                 with(INVERT_UP, answer(set.invert_up), Does::Change(Setting::InvertUp)),
                 done(),
             ],
-            Page::Keys => {
+            page @ (Page::Keys | Page::Pad) => {
                 let does = |action: Action| if action.button().is_some() { Does::Bind(action) } else { Does::Nothing };
-                let keys = KEYS.map(|(name, action)| line(name, does(action)));
+                let keys = self.actions().iter().map(|&(name, action)| line(name, does(action)));
                 // Its shortcuts are the switch to the older pictures and the photo mode.
                 let last = [line(RESET, Does::Reset), (self.shortcuts.clone(), Does::Nothing), done()];
-                std::iter::once(line(KEYBOARD, Does::Nothing)).chain(keys).chain(last).collect()
+                let heading = if page == Page::Pad { self.pad[0].clone() } else { self.line(KEYBOARD) };
+                std::iter::once((heading, Does::Nothing)).chain(keys).chain(last).collect()
             }
         }
     }
 
-    /// The key of a line of the page of the keys, or that it waits for one.
+    /// The actions of the page of the keys or of the pad.
+    fn actions(&self) -> &'static [(usize, Action)] {
+        match self.page() {
+            Page::Keys => &KEYS,
+            Page::Pad => &KEYS[FIRST_OF_PAD..],
+            _ => &[],
+        }
+    }
+
+    /// What that page changes.
+    fn bound(&mut self) -> &mut Keys {
+        if self.page() == Page::Pad { &mut self.settings.pad } else { &mut self.settings.keys }
+    }
+
+    /// The key of a line of that page, or that it waits for one.
     fn key(&self, line: usize) -> Option<String> {
-        let (_, action) = KEYS.get(line.checked_sub(1)?).filter(|_| self.page() == Page::Keys)?;
-        Some(if self.waiting == Some(*action) { "???".to_string() } else { format!("[{}]", self.settings.keys.of(*action).name()) })
+        let (_, action) = self.actions().get(line.checked_sub(1)?)?;
+        let keys = if self.page() == Page::Pad { &self.settings.pad } else { &self.settings.keys };
+        Some(if self.waiting == Some(*action) { "???".to_string() } else { keys.of(*action).label() })
     }
 
     /// Whether the next key is for an action, and not for the menu.
@@ -384,7 +406,7 @@ impl Title {
     /// the old one, and it goes on waiting after one that cannot be.
     pub fn take_key(&mut self, key: KeyId) -> bool {
         let Some(action) = self.waiting else { return false };
-        let taken = self.settings.keys.assign(action, key);
+        let taken = self.bound().assign(action, key);
         if taken || key == KeyId::ESCAPE {
             self.waiting = None;
         }
@@ -414,16 +436,19 @@ impl Title {
         lines.map(|(at, (text, does))| (text, look(at, does))).collect()
     }
 
-    /// What the title says over the picture: the word and the key.
-    pub fn press_line(&self) -> [String; 2] {
-        [self.line(PRESS), "[Enter]".to_string()]
+    /// What the title says over the picture: the word and the key under it, or
+    /// the button of the pad beside it.
+    pub fn press_line(&self) -> Vec<String> {
+        let word = self.line(PRESS);
+        if self.by_pad { vec![format!("{word} <joy-a>")] } else { vec![word, "[Enter]".to_string()] }
     }
 
     /// What the keys do, at the foot of a menu.
     pub fn prompt(&self) -> String {
         let [confirm, back] = &self.keys;
-        let confirm = format!("[Enter] {confirm}");
-        if self.page() == Page::Main { confirm } else { format!("{confirm}   [Esc] {back}") }
+        let [accept, leave] = if self.by_pad { ["<joy-a>", "<joy-b>"] } else { ["[Enter]", "[Esc]"] };
+        let confirm = format!("{accept} {confirm}");
+        if self.page() == Page::Main { confirm } else { format!("{confirm}   {leave} {back}") }
     }
 
     /// The colour of the title's words: from grey to yellow and back.
@@ -507,7 +532,7 @@ impl Title {
                     }
                     Does::Bind(action) => self.waiting = Some(action),
                     Does::Reset => {
-                        self.settings.keys = Keys::default();
+                        *self.bound() = if self.page() == Page::Pad { Keys::pad() } else { Keys::default() };
                         self.changed = true;
                     }
                     Does::Leave => drop(self.pages.pop()),
@@ -808,6 +833,29 @@ mod tests {
         assert_eq!(chosen(&title), ("line 79".to_string(), None), "it passes over what the engine has not");
         assert!(title.press(Press::Accept) && title.take_change());
         assert_eq!(title.settings.keys, Keys::default());
+    }
+
+    #[test]
+    fn the_pad_has_its_page_and_its_buttons_in_the_texts() {
+        use crate::engine::pad::PadButton;
+        let mut title = title();
+        title.by_pad = true;
+        assert_eq!(title.press_line(), ["line 34 <joy-a>"]);
+        let mut title = main_menu();
+        title.by_pad = true;
+        open(&mut title, Page::Pad);
+        assert_eq!(title.prompt(), "<joy-a> Yes   <joy-b> Back");
+        let first = (title.shown()[1].0.clone(), title.shown_keys()[1].clone());
+        assert_eq!(first, ("line 111".to_string(), Some("<joy-a>".to_string())), "the directions are not there");
+        title.press(Press::Accept);
+        assert!(!title.take_key(KeyId::of_pad(PadButton::Menu).expect("a button")) && title.waits());
+        assert!(title.take_key(KeyId::of_pad(PadButton::RightTrigger).expect("a button")));
+        assert_eq!(title.settings.pad.of(Action::Look), KeyId::of_pad(PadButton::A).expect("a button"));
+        assert_eq!(title.settings.keys, Keys::default());
+        title.press(Press::Up);
+        title.press(Press::Up);
+        assert!(title.press(Press::Accept), "the one before the last sets them back");
+        assert_eq!(title.settings.pad, Keys::pad());
     }
 
     #[test]

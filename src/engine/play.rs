@@ -3061,6 +3061,7 @@ fn open_window(
         last_frame: Instant::now(),
         last_dt: 0.0,
         pad: Pad::default(),
+        by_pad: false,
         pad_turn: [0.0; 2],
         init_error: None,
         title: base_title.clone(),
@@ -3808,6 +3809,8 @@ struct PlayApp {
     last_frame: Instant,
     last_dt: f32,
     pad: Pad,
+    /// The pad was used last, and not a key or the mouse.
+    by_pad: bool,
     /// What is left of the camera's turn by the pad: less than a unit.
     pad_turn: [f32; 2],
     init_error: Option<String>,
@@ -4786,10 +4789,15 @@ impl PlayApp {
     /// What the player does on the pad, `seconds` after the last time.
     fn play_pad(&mut self, seconds: f32) {
         if self.window.as_ref().is_some_and(|window| window.has_focus()) { self.pad.poll() } else { self.pad.rest() }
-        if let Some(title) = &self.title_menu {
-            // The page of the keys waits for a key.
-            let waits = title.waits();
-            for button in self.pad.menu_presses().filter(|_| !waits) {
+        self.by_pad |= self.pad.is_used();
+        if let Some(title) = &mut self.title_menu {
+            if title.waits() {
+                for (button, _) in self.pad.changes().filter(|change| change.1) {
+                    self.bind(KeyId::of_pad(button));
+                }
+                return;
+            }
+            for button in self.pad.menu_presses() {
                 self.press_menu(match button {
                     PadButton::Up => Press::Up,
                     PadButton::Down => Press::Down,
@@ -4809,7 +4817,7 @@ impl PlayApp {
             if (button, down) == (PadButton::Menu, true) {
                 return self.pause();
             }
-            if let Some(button) = button.button() {
+            if let Some(button) = KeyId::of_pad(button).and_then(|key| self.settings.pad.button(key)) {
                 self.play_button(button, down);
             }
         }
@@ -4855,6 +4863,7 @@ impl PlayApp {
     /// mode, and exit on `Esc`.
     fn handle_key(&mut self, window: &Window, event: &KeyEvent) -> bool {
         self.keys.update(event);
+        self.by_pad = false;
         if let Some(title) = &self.title_menu {
             if event.state == ElementState::Pressed && !event.repeat {
                 if title.waits() {
@@ -5056,6 +5065,9 @@ impl ApplicationHandler for PlayApp {
         {
             return self.bind(KeyId::of_mouse(*button));
         }
+        if matches!(event, WindowEvent::MouseInput { .. }) {
+            self.by_pad = false;
+        }
         if self.title_menu.is_none() && self.handle_mouse(&event) {
             return;
         }
@@ -5160,7 +5172,8 @@ impl ApplicationHandler for PlayApp {
                     };
                     let advice = self.frame.hint().filter(|_| self.settings.hints).and_then(|hint| {
                         let texts = self.advice.get_or_insert_with(|| Advice::load(&self.bigfile));
-                        Some((texts.text(hint.number, &self.settings.keys)?, hint.risen()))
+                        let keys = if self.by_pad { &self.settings.pad } else { &self.settings.keys };
+                        Some((texts.text(hint.number, keys)?, hint.risen()))
                     });
                     let size = window.inner_size();
                     let bar = self.frame.health_bar().filter(|_| self.mode == CameraMode::Player && self.inspect.is_none());
@@ -5222,6 +5235,9 @@ impl ApplicationHandler for PlayApp {
         self.last_frame = now;
         self.last_dt = dt;
         self.play_pad(dt);
+        if let Some(title) = &mut self.title_menu {
+            title.by_pad = self.by_pad;
+        }
         if let Some(title) = &mut self.title_menu {
             let mut order = title.tick(dt);
             self.last_dt = 0.0;

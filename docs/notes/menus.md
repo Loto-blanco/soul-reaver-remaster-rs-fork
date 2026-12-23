@@ -34,7 +34,8 @@ belongs to its neighbour. Cyrillic is there; Japanese and Chinese are not.
 records in the order of the characters: character, width, number of pieces (0 to
 2) and for each piece its cut and where it goes. After it the cuts, 28 bytes each:
 sheet, x, y, width, height, and where it goes from the pen on the base line. From
-character `0x120000` on they are the buttons of the pads.
+character `0x120000` on they are the buttons of the pads. A text names one as
+`<joy-a>`; the first 18 are the Xbox pad's ([pad](pad.md) §2).
 
 Both are found by their shape when the menu opens (`Letters::of`). No address is
 stored. The module has other serif tables: the right one has the pads.
@@ -134,9 +135,10 @@ The keyboard item of `0x121` opens a page with a line for each action. `keys.rs`
 - `Tab` opens the menu of the glyphs in the original. Here it shifts realm at once.
 - The keys are in `.sr1_settings.txt`, by the number of the action.
 
+The pad's item opens the same page for its buttons ([pad](pad.md) §2).
+
 ## 8. What the engine does not have yet
 
 - The hints about what can be used, the day and night and the vibration: their items show as not ready. So do the map, sneaking, looking around and the page of the shortcuts among the keys.
 - There is no launcher, so both ways out close the window.
 - The version of the game in the corner, the company logos and the intro film.
-- The page of the pad's buttons, and their names in the prompts. The pad itself works ([pad](pad.md)).

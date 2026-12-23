@@ -49,9 +49,9 @@ cargo run --release -- --play --bigfile <BIGFILE.DAT> --textures <TEXTURES.BIG>
 With `--unit under1 --camera player` it goes straight to where a new game starts.
 
 `WASD` moves and the mouse turns the camera. An Xbox pad works too: how far its stick is
-pushed makes him walk slowly, walk or run ([notes](docs/notes/pad.md)). `Space` jumps
-(again in the air, and held, it glides), `Ctrl` crouches, a left click uses or attacks, `E` held sucks souls in, `Q`
-held aims, `Tab` shifts between realms and `Esc` pauses. These are the original's keys;
+pushed makes him walk slowly, walk or run ([notes](docs/notes/pad.md)), and the options
+change its buttons. `Space` jumps (again in the air, and held, it glides), `Ctrl`
+crouches, a left click uses or attacks, `E` held sucks souls in, `Q` held aims, `Tab` shifts between realms and `Esc` pauses. These are the original's keys;
 the options change them.
 
 ## What works

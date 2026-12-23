@@ -1,8 +1,6 @@
 //! The pad (`docs/notes/pad.md`): what is pressed on it and where its sticks
 //! are, as the original reads them through XInput.
 
-use crate::engine::input::InputButton;
-
 /// Pads that Windows tells apart.
 const PADS: u32 = 4;
 /// Polls until one that was not there is looked for again: it takes long.
@@ -55,26 +53,6 @@ const BUTTONS: [PadButton; 16] = [
     PadButton::X,
     PadButton::Y,
 ];
-
-impl PadButton {
-    /// What it does with Raziel as the original comes. `None` for what the
-    /// engine cannot do yet: the map, to look around and to sneak.
-    pub fn button(self) -> Option<InputButton> {
-        Some(match self {
-            Self::Up => InputButton::Forward,
-            Self::Down => InputButton::Back,
-            Self::Left => InputButton::Left,
-            Self::Right => InputButton::Right,
-            Self::A => InputButton::Jump,
-            Self::X => InputButton::Action,
-            Self::B => InputButton::Devour,
-            Self::Y => InputButton::Throw,
-            Self::LeftTrigger => InputButton::Crouch,
-            Self::View => InputButton::Shift,
-            _ => return None,
-        })
-    }
-}
 
 /// What Windows says about a pad.
 #[repr(C)]
@@ -178,6 +156,11 @@ impl Pad {
             self.used = touched as u32;
         }
         self.now = seen[self.used as usize].unwrap_or_default();
+    }
+
+    /// Whether something of it is pressed or tilted.
+    pub fn is_used(&self) -> bool {
+        !self.now.is_still()
     }
 
     pub fn state(&self) -> State {

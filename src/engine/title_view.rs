@@ -43,6 +43,8 @@ const GAP: f32 = 2.0;
 
 /// Where the title's words go: their middle and the two base lines.
 const PRESS: [[f32; 2]; 2] = [[325.0, 153.0], [325.0, 165.0]];
+/// The only line, with a pad.
+const PRESS_PAD: [f32; 2] = [325.0, 158.0];
 const PRESS_SIZE: f32 = 0.48;
 /// In French.
 const PRESS_SMALL: f32 = 0.35;
@@ -217,7 +219,6 @@ impl TitleView {
         shapes.push(Shape::galley(middle - vec2(lines.size().x / 2.0, lines.size().y), lines, colour));
     }
 
-    /// A line of serif letters around `middle`, on a dark strip or not.
     /// How wide `text` is in serif letters.
     pub(super) fn width(&self, text: &str, size: f32) -> f32 {
         let serif = &self.letters.serif;
@@ -225,10 +226,13 @@ impl TitleView {
         if serif.writes(text) { serif.lay(text).1 * size } else { text.chars().count() as f32 * OTHER * size }
     }
 
+    /// A line of serif letters around `middle`, on a dark strip or not.
     pub(super) fn serif(&mut self, shapes: &mut Vec<Shape>, painter: &egui::Painter, place: Place, text: &str, middle: [f32; 2], size: f32, colour: Color32, strip: bool) {
         if !self.letters.serif.writes(text) {
             let at = place.square(middle[0], middle[1]);
-            return self.other(shapes, painter, text, at, OTHER * size * place.line, colour);
+            // `<joy-a>` is `[joy-a]` there.
+            let text = text.replace('<', "[").replace('>', "]");
+            return self.other(shapes, painter, &text, at, OTHER * size * place.line, colour);
         }
         let (cuts, wide) = self.letters.serif.lay(text);
         let left = middle[0] - wide * size / 2.0;
@@ -292,13 +296,15 @@ impl TitleView {
         if title.page() == Page::Title {
             self.image(&mut shapes, "PIX/TITLE1_HD.DDS", place.area, whole);
             let [r, g, b] = title.pulse();
-            for (text, at) in title.press_line().iter().zip(PRESS) {
+            let lines = title.press_line();
+            let places = if lines.len() == 1 { [PRESS_PAD; 2] } else { PRESS };
+            for (text, at) in lines.iter().zip(places) {
                 let size = if cutscene::language() == "FR" { PRESS_SMALL } else { PRESS_SIZE };
                 self.serif(&mut shapes, painter, place, text, at, size, Color32::from_rgb(r, g, b), false);
             }
             return shapes;
         }
-        if title.page() == Page::Keys {
+        if matches!(title.page(), Page::Keys | Page::Pad) {
             if !title.over_game() {
                 self.image(&mut shapes, "PIX/BIG_BKGDMENU_HD.DDS", place.area, whole);
             }
