@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::engine::doorway::Doorway;
-use crate::engine::frame::FrameState;
+use crate::engine::frame::{FrameState, PlayerView};
 use crate::engine::input::InputButton;
 use crate::engine::realm::Plane;
 use crate::campath::Campath;
@@ -54,6 +54,10 @@ enum Val {
     Near([i32; 3], Reach),
     /// Bits: equal to a number when they hold all of its bits.
     Bits(i32),
+    /// Flags: equal to the number of one that is set.
+    Flags(u32),
+    /// The id of a terrain group.
+    Group(Option<i16>),
     Obj(Kind, Id),
     Attr { target: Box<Val>, attr: u16, inline: Vec<i16> },
 }
@@ -271,6 +275,13 @@ struct Pending {
 #[derive(Debug)]
 pub struct EventRuntime {
     data: Vec<u8>,
+    /// What Raziel does, and the terrain group he stands on. In the air it is
+    /// the last one.
+    view: PlayerView,
+    ground: Option<i16>,
+    /// The placed objects that were there, and whether they still are.
+    met: HashMap<u32, bool>,
+    hint: Option<Hint>,
     script: EventScript,
     states: Vec<SignalState>,
     /// Authored instance id -> placed record position.
@@ -430,6 +441,18 @@ fn controller_word(frame: &FrameState) -> i32 {
     word
 }
 
+/// The advice on the screen: a line of the game's own by its number. It takes
+/// [`HINT_TICKS`] to come in and as many to leave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Hint {
+    number: i32,
+    leaves: bool,
+    ticks: u32,
+}
+
+/// 15 frames.
+const HINT_TICKS: u32 = 30;
+
 impl EventRuntime {
     /// Load the unit's event runtime; `None` when it has no signals.
     pub fn load(world: &World, bigfile: &Path) -> Option<Self> {
@@ -479,7 +502,7 @@ impl EventRuntime {
         let room = read_u32(&data, 0).filter(|room| *room != 0).map(|room| room as usize).unwrap_or(0);
         let signal_table = if room == 0 { 0 } else { read_u32(&data, room + 0x50).unwrap_or(0) as usize };
         let trigger_faces = level::trigger_faces(&data).unwrap_or_default();
-        let mut runtime = Self { data, script, states, positions, placed, here: HashMap::new(), turned: HashMap::new(), pending, spent: HashSet::new(), once: false, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), movers: HashMap::new(), path_orders: Vec::new(), signal_values: HashMap::new(), signal_blocks, fired: Vec::new(), terrain: world.room.groups.clone(), switches: HashMap::new(), worked: HashMap::new(), orders: Vec::new(), actions: 0, plane: None, trigger_faces, signal_table, previous_player: None, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, next_levels: NextLevels::around(world), behind: SceneView::default(), camera_tilt: 0, camera_roll: 0, camera_distance: 0, camera_focus: [None, None], shot: None, watched: None, roll: Roll::default(), bigfile: bigfile.to_path_buf(), voices: None, voice_end: 0, clips: HashMap::new(), cast_orders: Vec::new(), sound: 0, sound_orders: Vec::new(), music_orders: Vec::new(), player_orders: Vec::new() };
+        let mut runtime = Self { data, script, states, positions, placed, here: HashMap::new(), turned: HashMap::new(), pending, spent: HashSet::new(), once: false, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), movers: HashMap::new(), path_orders: Vec::new(), signal_values: HashMap::new(), signal_blocks, fired: Vec::new(), terrain: world.room.groups.clone(), switches: HashMap::new(), worked: HashMap::new(), orders: Vec::new(), actions: 0, plane: None, trigger_faces, signal_table, previous_player: None, view: PlayerView::default(), ground: None, met: HashMap::new(), hint: None, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, next_levels: NextLevels::around(world), behind: SceneView::default(), camera_tilt: 0, camera_roll: 0, camera_distance: 0, camera_focus: [None, None], shot: None, watched: None, roll: Roll::default(), bigfile: bigfile.to_path_buf(), voices: None, voice_end: 0, clips: HashMap::new(), cast_orders: Vec::new(), sound: 0, sound_orders: Vec::new(), music_orders: Vec::new(), player_orders: Vec::new() };
         runtime.signal(UNIT_LOADED);
         Some(runtime)
     }
@@ -503,6 +526,21 @@ impl EventRuntime {
         self.ticks = self.ticks.saturating_add(1);
         let word = controller_word(frame);
         let pos = frame.player_position().unwrap_or(NOWHERE);
+        self.view = frame.player_view();
+        self.ground = frame.player_ground().or(self.ground.filter(|_| frame.player_position().is_some()));
+        if let Some(hint) = &mut self.hint {
+            hint.ticks = hint.ticks.saturating_sub(1);
+            if hint.leaves && hint.ticks == 0 {
+                self.hint = None;
+            }
+        }
+        for (id, placed) in &self.placed {
+            if frame.cast().who(placed.slot).is_some() {
+                self.met.insert(*id, true);
+            } else if let Some(here) = self.met.get_mut(id) {
+                *here = false;
+            }
+        }
         self.roll.tick();
         self.behind = frame.follow_view().unwrap_or(self.behind);
         for (id, placed) in &self.placed {
@@ -757,6 +795,18 @@ impl EventRuntime {
         self.player_orders.push(PlayerOrder::Camera(order, self.camera_smooth == 0));
     }
 
+    /// `game.8E = n` shows an advice, `game.9C = n` takes that one away once it
+    /// is all there.
+    fn order_hint(&mut self, attr: u16, value: i32) {
+        match (attr, &mut self.hint) {
+            (0x8E, hint) => *hint = Some(Hint { number: value, leaves: false, ticks: HINT_TICKS }),
+            (0x9C, Some(hint)) if hint.number == value && !hint.leaves && hint.ticks == 0 => {
+                (hint.leaves, hint.ticks) = (true, HINT_TICKS);
+            }
+            _ => {}
+        }
+    }
+
     /// An order for the player with a place or a way to look.
     fn order_player(&mut self, attr: u16, value: &Val) {
         self.player_orders.push(match (attr, value) {
@@ -785,6 +835,8 @@ impl EventRuntime {
         let mut orders = Vec::new();
         match (attr, value) {
             (0x0A | 0x0B, _) => orders.extend([CastOrder::Draw(on == (attr == 0x0B)), CastOrder::Solid(on == (attr == 0x0B))]),
+            // Make one that waited for a script.
+            (0x3E, _) if on => orders.extend([CastOrder::Draw(true), CastOrder::Solid(true)]),
             (0x34, _) => orders.push(CastOrder::Draw(!on)),
             (0x35, _) => orders.push(CastOrder::Solid(!on)),
             (0x4C, Val::Vec3(place)) => {
@@ -973,6 +1025,8 @@ impl EventRuntime {
         match (a, b) {
             (Val::Num(a), Val::Num(b)) => Some(a == b),
             (Val::Bits(a), Val::Num(b)) | (Val::Num(b), Val::Bits(a)) => Some(a & b == *b),
+            (Val::Flags(a), Val::Num(b)) | (Val::Num(b), Val::Flags(a)) => Some(u32::try_from(*b).is_ok_and(|b| b < 32 && a >> b & 1 != 0)),
+            (Val::Group(a), Val::Group(b)) => Some(a == b),
             (Val::Vec3(a), Val::Vec3(b) | Val::Near(b, _)) => Some(Reach::DEFAULT.holds(*a, *b)),
             (Val::Near(a, reach), Val::Vec3(b) | Val::Near(b, _)) => Some(reach.holds(*a, *b)),
             (Val::Facing(a, one), Val::Facing(b, other)) => Some(same_turn(*a, *b, one.or(*other))),
@@ -990,7 +1044,7 @@ impl EventRuntime {
 
     fn resolve(&self, val: &Val, signal_index: usize, word: i32, player_pos: [i32; 3]) -> Option<Val> {
         match val {
-            Val::Num(_) | Val::Bits(_) | Val::Vec3(_) | Val::Facing(..) | Val::Near(..) | Val::Obj(_, _) => Some(val.clone()),
+            Val::Num(_) | Val::Bits(_) | Val::Flags(_) | Val::Group(_) | Val::Vec3(_) | Val::Facing(..) | Val::Near(..) | Val::Obj(_, _) => Some(val.clone()),
             Val::Attr { target, attr, inline } => {
                 let base = self.resolve(target, signal_index, word, player_pos)?;
                 let (kind, id) = match base {
@@ -1008,6 +1062,10 @@ impl EventRuntime {
                     (Kind::Camera, 0x46, _) => Some(Val::Num(self.camera_tilt)),
                     (Kind::Camera, 0x68 | 0x69, _) => Some(Val::Num(self.camera_roll)),
                     (Kind::Camera, 0x47, _) => Some(Val::Num(self.camera_distance)),
+                    // What is near him to use is only known in part.
+                    (Kind::Game, 0x9A, _) => Some(Val::Flags(0)),
+                    (Kind::Game, 0x9B, _) => Some(Val::Flags(self.view.done)),
+                    (Kind::Game, 0x9D, _) => Some(Val::Num(self.hint.map_or(-1, |hint| hint.number))),
                     (Kind::Game, attr, _) if attr != 0x42 => {
                         let key = (attr, inline.clone());
                         Some(Val::Num(self.game_values.get(&key).copied().unwrap_or(0)))
@@ -1018,6 +1076,15 @@ impl EventRuntime {
                         let id = self.instance_id(signal_index, desc)?;
                         let turned = self.turned.get(&id).copied().or_else(|| self.placed.get(&id).map(|placed| placed.rotation));
                         turned.map(|rotation| Val::Facing(rotation, None))
+                    }
+                    (Kind::Instance, 0x13, Id::Player) => Some(Val::Flags(self.view.doing)),
+                    (Kind::Instance, 0x2B, Id::Player) => Some(Val::Group(self.ground)),
+                    (Kind::Instance, 0x97, Id::Player) => self.view.unit.map(|unit| Val::Num(unit.into())),
+                    (Kind::Instance, 0x9F, Id::Player) => Some(Val::Num(i32::from(self.view.full))),
+                    // It was there, and it is no more: dead, broken or eaten.
+                    (Kind::Instance, 0x92, Id::Desc(desc)) => {
+                        let id = self.instance_id(signal_index, desc)?;
+                        Some(Val::Num(i32::from(self.met.get(&id) == Some(&false))))
                     }
                     // Which world he is in, when it is settled.
                     (Kind::Instance, 0x14, Id::Player) => Some(Val::Num(i32::from(self.plane == Some(Plane::Spectral)))),
@@ -1070,6 +1137,19 @@ impl EventRuntime {
                 }
             }
         }
+    }
+
+    /// What an object itself counts as next to `==`: a terrain group its id, a
+    /// unit its number.
+    fn comparable(&self, val: Val, signal_index: usize) -> Option<Val> {
+        let Val::Obj(kind @ (Kind::TGroup | Kind::Ins1), Id::Desc(desc)) = val else { return Some(val) };
+        if kind == Kind::TGroup {
+            let group = self.terrain.get(self.terrain_group(signal_index, desc)?)?;
+            return Some(Val::Group(Some(group.id)));
+        }
+        let table = self.script.signals.get(signal_index)?.descriptor_table as usize;
+        let entry = read_u32(&self.data, table.checked_add(usize::from(desc) * 4)?)? as usize;
+        read_u32(&self.data, entry.checked_add(4)?).map(|unit| Val::Num((unit as i16).into()))
     }
 
     /// Binary stack math (operation ids from the original handler: 1 add,
@@ -1131,6 +1211,8 @@ impl EventRuntime {
                     ) else { return false; };
                     let value = match (*op, a, b) {
                         ("==" | "!=", a, b) => {
+                            let sides = (self.comparable(a, signal_index), self.comparable(b, signal_index));
+                            let (Some(a), Some(b)) = sides else { return false; };
                             let Some(equal) = Self::equal(&a, &b) else { return false; };
                             equal == (*op == "==")
                         }
@@ -1189,6 +1271,7 @@ impl EventRuntime {
                         {
                             self.music_orders.push((modifier, *attr == MODIFIER_ON));
                         }
+                        self.order_hint(*attr, value);
                         self.game_values.insert((*attr, inline.clone()), value);
                     }
                 }
@@ -1437,6 +1520,49 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn scripts_ask_what_raziel_does_and_where_he_stands() {
+        let mut events = runtime();
+        // Object 2 is the terrain group 7, object 3 the unit -9231.
+        events.data[0x28..0x2C].copy_from_slice(&0x60u32.to_le_bytes());
+        events.data[0x60..0x62].copy_from_slice(&4i16.to_le_bytes());
+        events.data[0x62..0x64].copy_from_slice(&7i16.to_le_bytes());
+        events.data[0x2C..0x30].copy_from_slice(&0x70u32.to_le_bytes());
+        events.data[0x70..0x72].copy_from_slice(&5i16.to_le_bytes());
+        events.data[0x74..0x78].copy_from_slice(&(-9231i32).to_le_bytes());
+        events.terrain = vec![TerrainGroup { id: 7, flags: 0 }];
+        let ask = |events: &EventRuntime, kind: Kind, attr: u16, with: StepOp| {
+            let (whose, what) = (if kind == Kind::Game { StepOp::PushGame } else { StepOp::PushPlayer }, StepOp::Attr { target: kind, attr, inline: Vec::new() });
+            let ops = [whose, what, with, StepOp::Compare("=="), StepOp::Apply, StepOp::End];
+            let steps: Vec<Step> = ops.into_iter().enumerate().map(|(word, op)| Step { word, op }).collect();
+            events.eval_condition(&steps, 0, 0, [0; 3])
+        };
+        let him = |events: &EventRuntime, attr, with| ask(events, Kind::Instance, attr, with);
+        let group = || StepOp::PushObj { index: 2, kind: Kind::TGroup };
+        assert!(!him(&events, 0x2B, group()), "in the air from the start");
+        events.ground = Some(7);
+        assert!(him(&events, 0x2B, group()));
+        events.ground = Some(8);
+        assert!(!him(&events, 0x2B, group()));
+        events.view = PlayerView { unit: Some(-9231), doing: PlayerView::SWIMS, done: PlayerView::FED, full: true };
+        assert!(him(&events, 0x97, StepOp::PushObj { index: 3, kind: Kind::Ins1 }));
+        assert!(him(&events, 0x13, StepOp::PushConst(18)));
+        assert!(!him(&events, 0x13, StepOp::PushConst(0)), "a number names a flag");
+        assert!(him(&events, 0x9F, StepOp::PushConst(1)));
+        let game = |events: &EventRuntime, attr, number| ask(events, Kind::Game, attr, StepOp::PushConst(number));
+        assert!(game(&events, 0x9B, 12) && !game(&events, 0x9B, 15));
+        // An advice comes in, stays, and leaves only once it is all there.
+        assert!(game(&events, 0x9D, -1));
+        events.order_hint(0x8E, 4);
+        events.order_hint(0x9C, 4);
+        assert_eq!(events.hint, Some(Hint { number: 4, leaves: false, ticks: HINT_TICKS }));
+        events.hint = Some(Hint { number: 4, leaves: false, ticks: 0 });
+        events.order_hint(0x9C, 5);
+        assert!(game(&events, 0x9D, 4));
+        events.order_hint(0x9C, 4);
+        assert_eq!(events.hint, Some(Hint { number: 4, leaves: true, ticks: HINT_TICKS }));
+    }
+
     fn runtime() -> EventRuntime {
         let mut data = vec![0u8; 0x100];
         data[0x20..0x24].copy_from_slice(&0x40u32.to_le_bytes());
@@ -1488,6 +1614,10 @@ mod tests {
             trigger_faces: Vec::new(),
             signal_table: 0,
             previous_player: None,
+            view: PlayerView::default(),
+            ground: None,
+            met: HashMap::new(),
+            hint: None,
             camera_mode: 0,
             camera_saved: Vec::new(),
             camera_smooth: 0,

@@ -62,6 +62,29 @@ of the player tell whether the world is settled in the spectral or the material
 realm. A clause may be a bare attribute, true when it is not 0. Each signal numbers
 its objects on its own, so a value belongs to the object's authored id.
 
+## What scripts ask about Raziel
+
+| Question | Answer | Class |
+|---|---|---|
+| `player.2B == group` | he stands on that terrain group. Every warp gate starts so: its platform is a group | CONFIRMED |
+| `player.97 == unit` | he is in that unit, asked by the units around too | CONFIRMED |
+| `player.13 == n` | bit `n` of what he does now: 5 the start of a running jump, 18 swims, 29 strikes | CONFIRMED |
+| `player.9F` | his health is full | CONFIRMED |
+| `game.9B == n` | bit `n` of what he did at least once: 12 ate a soul (also set when the game does not start in an `under*` unit), 15 ran out of spectral health | CONFIRMED |
+| `game.9A == n` | bit `n` of what he could do here. Not answered yet: never true | CONFIRMED |
+| `game.9D == n` | the number of the advice on the screen, `-1` without one | CONFIRMED |
+| `object.92` | it was there and is no more: dead, broken or eaten | CONFIRMED |
+
+- For the three with bits, `==` and `!=` test one bit; they do not compare numbers.
+- `game.8E = n` shows an advice and `game.9C = n` takes that one away, once it is
+  all there. It comes and goes in 15 frames. Its text is not drawn yet.
+- `object.3E = 1` makes an object whose record has the flag `8`, which waits for it.
+
+Two levels at the start depend on this. In `under3` Raziel steps on the platform of
+the warp gate; its scene opens the invisible wall in front of the way out. In
+`train2` a scene makes a soul; once he has eaten it and his health is full, the
+invisible wall goes.
+
 ## Census
 
 `tools/py/event_attributes.py` counts what all the scripts read and do: 4110

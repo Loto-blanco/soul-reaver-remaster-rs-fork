@@ -160,6 +160,10 @@ At creation, and on the unit's load message, a unit whose name starts with
 
 The return to material is therefore never allowed there.
 
+The flag is set by the first soul he eats, wherever that is, or at the start when
+the game begins in any other unit. Until then his health stays at `100` in the
+next units too.
+
 **The world realm** follows the player's. At creation the original aligns
 them: a material world (`morph_type == 0`) makes the player material, a
 spectral one makes him spectral. For the `under*` units the engine therefore
@@ -179,8 +183,7 @@ together with the forced player realm.
     `shifted_from(plane)` applies the new value;
   - `tick(plane)` runs the per-frame update, and a forced shift calls
     `Realm::request_shift`.
-- Health is global: `enter_unit` keeps it. It re-initialises only between an
-  `under*` unit and another one.
+- Health is global: entering a unit keeps it, frozen or not.
 - The `realm` diagnostic line after `--input-script` ends with `health=N`.
 - Measured on `cathy28`: `forward:150,shift:1,forward:200` over 400 ticks.
   The shift comes from a material bar that is no longer full, so it gives

@@ -9,7 +9,7 @@ use crate::engine::scenes::SceneClip;
 use crate::object;
 
 /// The flag of a placed record that hides it until a script shows it.
-const HIDDEN: u32 = 0x80;
+pub const HIDDEN: u32 = 0x80;
 
 /// What a script asks of an object.
 #[derive(Debug, Clone, PartialEq, Eq)]

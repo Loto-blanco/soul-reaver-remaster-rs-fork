@@ -96,6 +96,9 @@ of a bar.
   - Raziel held the button 1300 away. The soul reached him about 1.5 s after
     he raised his hands, and his health went back to full.
 
+- A soul that a level has (143 levels) floats where it is, in the spectral realm.
+  The one of `train2` waits for the scene that makes it (flag `8` of its record).
+
 ## Limits
 
 - A vampire's soul comes out when the water, the sun, fire or a spike kills it
@@ -111,7 +114,6 @@ of a bar.
     once);
   - the fade's transparency;
   - the effects and the controller rumble;
-  - the soul count the scripts read;
   - the Soul Reaver draw (clip 94).
 - Sucking humans alive (their state 27) is not reproduced.
 - He stands while he sucks. Started from the walk, the original keeps his
