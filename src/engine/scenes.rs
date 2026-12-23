@@ -44,6 +44,9 @@ pub enum PlayerOrder {
     Fade(i32, i32),
     /// Shake the camera: frames, and how much of a full shake in percent.
     Shake(i32, i32),
+    /// Make the pad vibrate: strength and frames of the small motor and of the
+    /// big one.
+    Rumble([i16; 4]),
     Voice(PathBuf),
     /// Move the camera that follows him, at once or little by little.
     Camera(CameraOrder, bool),

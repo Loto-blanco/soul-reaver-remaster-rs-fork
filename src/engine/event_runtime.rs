@@ -1470,6 +1470,11 @@ impl EventRuntime {
                                 self.player_orders.push(order(first, second));
                             }
                         }
+                        Val::Attr { target, attr: 0xA2, inline } if matches!(*target, Val::Obj(Kind::Game, _)) => {
+                            if let Ok(shock) = <[i16; 4]>::try_from(&inline[..]) {
+                                self.player_orders.push(PlayerOrder::Rumble(shock));
+                            }
+                        }
                         Val::Attr { target, attr, .. } if matches!(*target, Val::Obj(Kind::Game, _)) => match attr {
                             0x51 | 0x52 => self.player_orders.push(PlayerOrder::Freeze(attr == 0x52)),
                             0xA8 if self.voice_end > self.ticks => return Some((self.voice_end - self.ticks, statement)),

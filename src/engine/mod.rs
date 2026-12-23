@@ -84,6 +84,7 @@ pub mod spells;
 pub mod frame;
 pub mod pace;
 pub mod pad;
+pub mod rumble;
 #[allow(dead_code)]
 pub mod input;
 #[allow(dead_code)]

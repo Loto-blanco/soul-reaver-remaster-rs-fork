@@ -37,6 +37,7 @@ use crate::engine::noises::Listener;
 use crate::engine::soundscape::{self, Soundscape};
 use crate::engine::hint::Advice;
 use crate::engine::pad::{self, Pad, PadButton};
+use crate::engine::rumble::Rumble;
 use crate::engine::keys::KeyId;
 use crate::engine::compass::{self, Compass};
 use crate::engine::display::Shown;
@@ -3061,6 +3062,7 @@ fn open_window(
         last_frame: Instant::now(),
         last_dt: 0.0,
         pad: Pad::default(),
+        rumble: Rumble::default(),
         by_pad: false,
         pad_turn: [0.0; 2],
         init_error: None,
@@ -3809,6 +3811,7 @@ struct PlayApp {
     last_frame: Instant,
     last_dt: f32,
     pad: Pad,
+    rumble: Rumble,
     /// The pad was used last, and not a key or the mouse.
     by_pad: bool,
     /// What is left of the camera's turn by the pad: less than a unit.
@@ -4786,6 +4789,18 @@ impl PlayApp {
         }
     }
 
+    /// Make the pad feel what happened. What the menus stop still dies away.
+    fn shake_pad(&mut self, seconds: f32) {
+        let eye = self.frame.view().eye;
+        let shocks = self.frame.take_shocks().into_iter().chain(self.flames.take_shocks(eye));
+        for shock in shocks.filter(|_| self.settings.vibration) {
+            self.rumble.take(shock);
+        }
+        self.rumble.advance(seconds);
+        let feels = self.settings.vibration && self.window.as_ref().is_some_and(|window| window.has_focus());
+        self.pad.shake(if feels { self.rumble.levels() } else { [0; 2] });
+    }
+
     /// What the player does on the pad, `seconds` after the last time.
     fn play_pad(&mut self, seconds: f32) {
         if self.window.as_ref().is_some_and(|window| window.has_focus()) { self.pad.poll() } else { self.pad.rest() }
@@ -5235,6 +5250,7 @@ impl ApplicationHandler for PlayApp {
         self.last_frame = now;
         self.last_dt = dt;
         self.play_pad(dt);
+        self.shake_pad(dt);
         if let Some(title) = &mut self.title_menu {
             title.by_pad = self.by_pad;
         }

@@ -14,6 +14,7 @@ use crate::engine::live::LiveId;
 use crate::engine::next_rooms::ScreenPart;
 use crate::engine::realm;
 use crate::engine::spells::{self, Bolt, Flash, Ring};
+use crate::engine::rumble::Shock;
 use crate::engine::trails::{self, Cone, Sweep, Trail};
 use crate::engine::scene::{ActorPose, SceneAssets, Sprite};
 use crate::object;
@@ -406,14 +407,26 @@ pub struct Flames {
     /// The last attack of the player whose trail was started.
     attack: u64,
     chance: u32,
+    /// The effects that clips started, and where: some shake the pad.
+    shaken: Vec<([u8; 4], [i32; 3])>,
 }
 
 impl Flames {
+    /// What the clips started for the pad since the last call, with the eye at
+    /// `eye`.
+    pub fn take_shocks(&mut self, eye: [i32; 3]) -> impl Iterator<Item = Shock> + '_ {
+        self.shaken.drain(..).filter_map(move |(effect, at)| {
+            let away = [0, 1, 2].map(|axis| (at[axis] - eye[axis]) as f32);
+            Shock::of(effect, away.iter().map(|side| side * side).sum::<f32>().sqrt() as i32)
+        })
+    }
+
     /// Bring the particles of a unit to `tick`. Two ticks make a frame.
     pub fn follow(&mut self, assets: &mut SceneAssets, name: &str, unit: &FrameState, poses: &[ActorPose], tick: u64) {
         for pose in poses {
             for event in pose.events.iter().filter(|event| event.kind == CLIP_EFFECT) {
                 if let (Some(&effect), Ok(object)) = (event.data.first_chunk::<4>(), unit.live().get(pose.actor)) {
+                    self.shaken.push((effect, object.position));
                     self.start(assets, name, &object.name, pose.actor, |_| Some(effect));
                 }
             }

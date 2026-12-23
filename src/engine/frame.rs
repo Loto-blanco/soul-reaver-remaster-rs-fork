@@ -260,6 +260,7 @@ use crate::engine::monster_hurt::Blow;
 use crate::engine::perception::{self, Prey, SenseTurns};
 use crate::engine::player_attack::Swing;
 use crate::engine::player_health::HealthEvent;
+use crate::engine::rumble::{self, Shock};
 use crate::engine::realm::{self, Realm, RealmAnchor, TICK_TIME_MULT};
 use crate::engine::synthetic_locomotion::{self, SyntheticPatrol};
 use crate::engine::tracker::{ObjectTracker, TrackerError};
@@ -612,6 +613,8 @@ pub struct FrameState {
     scene_cues: Vec<SceneCue>,
     /// What the scripts asked of the sounds. Only a window takes them.
     sound_orders: Vec<SoundOrder>,
+    /// What the pad should feel. Only a window takes it.
+    shocks: Vec<Shock>,
     /// Effects of their lists that the scripts had objects start.
     effect_orders: Vec<(LiveId, u8)>,
     /// The blood that blows drew. Only a window shows it.
@@ -822,6 +825,7 @@ impl FrameState {
             shake: Shake::default(),
             scene_cues: Vec::new(),
             sound_orders: Vec::new(),
+            shocks: Vec::new(),
             effect_orders: Vec::new(),
             wounds: Vec::new(),
             music_orders: Vec::new(),
@@ -1222,7 +1226,7 @@ impl FrameState {
         main.hint = self.hint;
         let damage = std::mem::take(&mut self.guest_damage);
         if damage > 0 {
-            main.player_health.hit(damage);
+            main.hit_player(damage);
         }
         let hands: Vec<_> = main.open_hands().into_iter().map(|(at, radius)| (moved(at), radius)).collect();
         if let Some((id, at, hand)) = self.touched(&hands) {
@@ -1499,7 +1503,22 @@ impl FrameState {
     /// `+0x14`, `0x1000` per unit): the entry of the hit state, as far as
     /// health goes. Returns whether it applied (`player-health.md` §3b).
     pub fn hit_player(&mut self, damage: i64) -> bool {
-        self.player_health.hit(damage)
+        let hurt = self.player_health.hit(damage);
+        if hurt {
+            self.shake_pad(Shock::HURT);
+        }
+        hurt
+    }
+
+    fn shake_pad(&mut self, shock: Shock) {
+        if self.shocks.len() < MAX_SOUND_ORDERS {
+            self.shocks.push(shock);
+        }
+    }
+
+    /// What the pad should feel since the last call.
+    pub fn take_shocks(&mut self) -> Vec<Shock> {
+        std::mem::take(&mut self.shocks)
     }
 
     pub fn player_clip(&self) -> Option<PlayerClip> {
@@ -1776,7 +1795,16 @@ impl FrameState {
     fn obey_scene(&mut self, order: PlayerOrder) {
         match order {
             PlayerOrder::Fade(kind, frames) => return self.fade.set(kind, frames),
-            PlayerOrder::Shake(frames, percent) => return self.shake.set(frames, percent),
+            PlayerOrder::Shake(frames, percent) => {
+                self.shake.set(frames, percent);
+                let (frames, percent) = self.shake.now();
+                return self.shake_pad(Shock::quake(frames, percent));
+            }
+            PlayerOrder::Rumble(shock) => {
+                let [light, light_frames, heavy, heavy_frames] = shock.map(i32::from);
+                self.shake_pad(Shock::light(light, light_frames * rumble::FRAME));
+                return self.shake_pad(Shock::heavy(heavy, heavy_frames * rumble::FRAME));
+            }
             PlayerOrder::Camera(order, at_once) => {
                 self.meet_camera();
                 if let Some(camera) = &mut self.camera {
@@ -2358,6 +2386,7 @@ impl FrameState {
                 if self.player.is_some() {
                     // A blow that lands makes him drop what he holds.
                     if self.player_health.hit(damage) {
+                        self.shocks.push(Shock::HURT);
                         if let Some(grip) = self.player_grip.take() {
                             drops.push(grip.monster);
                         }
@@ -3568,6 +3597,7 @@ impl FrameState {
         // A unit beside the player's takes the realm from it.
         if self.guest.is_none() && self.realm.step(TICK_TIME_MULT) {
             self.apply_realm_geometry();
+            self.shake_pad(Shock::SHIFT);
         }
         if self.guest_view.is_none() {
             self.hint = self.hint.and_then(|hint| hint.tick(self.world.level.unit_id, self.puppet.is_some()));
@@ -4309,6 +4339,7 @@ impl FrameState {
             HealthEvent::Dying => self.player_jump = None,
             // Death sets the world realm to spectral (`morph_type = 1`).
             HealthEvent::Died => self.realm = Realm::settled_spectral(),
+            HealthEvent::Beat => self.shake_pad(Shock::HEART),
             HealthEvent::None => {}
         }
 
@@ -7856,6 +7887,26 @@ pub(crate) mod tests {
         }
         assert_eq!(frame.player_clip(), None, "the dying clip ends with death");
         assert_eq!(frame.realm().settled(), Some(Plane::Spectral));
+    }
+
+    #[test]
+    fn the_pad_feels_the_blows_the_shift_and_the_scripts() {
+        use crate::engine::rumble::{self, Shock};
+        use crate::engine::scenes::PlayerOrder;
+        let mut frame = FrameState::new(world_with_floor(0, 0));
+        assert!(frame.hit_player(0x1000) && !frame.hit_player(0x1000));
+        assert_eq!(frame.take_shocks(), [Shock::HURT], "the second one does not land");
+        tick(&mut frame, 0);
+        assert!(frame.take_shocks().is_empty());
+        frame.queue_input(InputEvent::press(InputButton::Shift));
+        (1..5).for_each(|index| tick(&mut frame, index));
+        let shocks = frame.take_shocks();
+        assert!(shocks.len() >= 3 && shocks.iter().all(|shock| *shock == Shock::SHIFT));
+        frame.obey_scene(PlayerOrder::Rumble([1, 5, 100, 20]));
+        assert_eq!(frame.take_shocks(), [Shock::light(1, 5 * rumble::FRAME), Shock::heavy(100, 20 * rumble::FRAME)]);
+        frame.obey_scene(PlayerOrder::Shake(30, 5));
+        frame.obey_scene(PlayerOrder::Shake(10, 50));
+        assert_eq!(frame.take_shocks(), [Shock::quake(30, 5), Shock::quake(30, 50)], "the longer time stays");
     }
 
     #[test]

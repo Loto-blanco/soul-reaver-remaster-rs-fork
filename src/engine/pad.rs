@@ -125,6 +125,8 @@ pub struct Pad {
     away: [u32; PADS as usize],
     now: State,
     before: State,
+    /// How hard its motors turn.
+    shaken: [u16; 2],
 }
 
 impl Pad {
@@ -153,9 +155,20 @@ impl Pad {
     fn follow(&mut self, seen: [Option<State>; PADS as usize]) {
         self.before = self.now;
         if let Some(touched) = seen.iter().position(|state| state.is_some_and(|state| !state.is_still())) {
+            if self.used != touched as u32 {
+                self.shake([0; 2]);
+            }
             self.used = touched as u32;
         }
         self.now = seen[self.used as usize].unwrap_or_default();
+    }
+
+    /// Turn the big and the small motor of the one that plays, of `0xFFFF`.
+    pub fn shake(&mut self, motors: [u16; 2]) {
+        if motors != self.shaken {
+            self.shaken = motors;
+            shake_windows_pad(self.used, motors);
+        }
     }
 
     /// Whether something of it is pressed or tilted.
@@ -178,6 +191,13 @@ impl Pad {
     }
 }
 
+/// Nothing stops the motors when the game ends.
+impl Drop for Pad {
+    fn drop(&mut self) {
+        self.shake([0; 2]);
+    }
+}
+
 fn changes(before: u16, now: u16) -> impl Iterator<Item = (PadButton, bool)> {
     let changed = before ^ now;
     BUTTONS.into_iter().enumerate().filter(move |(bit, _)| changed >> bit & 1 != 0).map(move |(bit, button)| (button, now >> bit & 1 != 0))
@@ -194,6 +214,20 @@ fn windows_pad(number: u32) -> Option<Raw> {
     // SAFETY: `Raw` has the layout of `XINPUT_STATE` and outlives the call.
     (unsafe { XInputGetState(number, &mut raw) } == 0).then_some(raw)
 }
+
+#[cfg(windows)]
+fn shake_windows_pad(number: u32, mut motors: [u16; 2]) {
+    #[link(name = "xinput9_1_0", kind = "raw-dylib")]
+    unsafe extern "system" {
+        fn XInputSetState(number: u32, motors: *mut [u16; 2]) -> u32;
+    }
+    // SAFETY: two words are the layout of `XINPUT_VIBRATION`, and they outlive
+    // the call. A pad that is not there only gives an error.
+    unsafe { XInputSetState(number, &mut motors) };
+}
+
+#[cfg(not(windows))]
+fn shake_windows_pad(_: u32, _: [u16; 2]) {}
 
 #[cfg(not(windows))]
 fn windows_pad(_: u32) -> Option<Raw> {

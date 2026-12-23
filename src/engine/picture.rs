@@ -78,6 +78,11 @@ impl Shake {
         *self = Self { left, percent: strength, ticks: 0 };
     }
 
+    /// The frames left and the strength in percent.
+    pub fn now(&self) -> (i32, i32) {
+        ((self.left / 2) as i32, self.percent)
+    }
+
     pub fn tick(&mut self) {
         self.left = self.left.saturating_sub(1);
         self.ticks += 1;
