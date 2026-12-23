@@ -82,6 +82,8 @@ pub mod trails;
 pub mod spells;
 #[allow(dead_code)]
 pub mod frame;
+pub mod pace;
+pub mod pad;
 #[allow(dead_code)]
 pub mod input;
 #[allow(dead_code)]

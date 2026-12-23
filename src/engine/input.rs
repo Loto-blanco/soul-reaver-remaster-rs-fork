@@ -102,7 +102,13 @@ pub struct InputFrame {
     held: u16,
     pressed: u16,
     released: u16,
+    stick: [i16; 2],
 }
+
+/// An axis of the stick, or a key, at its end.
+const STICK_END: i32 = 0x80;
+/// Nearer to the middle than this, an axis is no direction.
+const STICK_FROM: i32 = 0x38;
 
 impl InputFrame {
     /// No buttons held and no edges.
@@ -110,6 +116,7 @@ impl InputFrame {
         held: 0,
         pressed: 0,
         released: 0,
+        stick: [0; 2],
     };
 
     pub const fn held(self) -> u16 {
@@ -144,7 +151,25 @@ impl InputFrame {
     /// `+X`, so stage 9 moves the player on the horizontal `X`/`Y` plane. The
     /// original applies a camera-relative delta in stage 9; camera orientation
     /// arrives with the renderer slice.
+    ///
+    /// The stick of a pad counts too, once it is far enough.
     pub fn move_axis(self) -> [i32; 2] {
+        self.axes().map(|axis| if axis.abs() < STICK_FROM { 0 } else { axis.signum() })
+    }
+
+    /// Where the player steers, right and forward, and how far: up to `0x80`.
+    /// Nothing while [`Self::move_axis`] is nothing.
+    pub fn stick(self) -> [i32; 2] {
+        if self.move_axis() == [0; 2] { [0; 2] } else { self.axes() }
+    }
+
+    /// The keys go before the stick.
+    fn axes(self) -> [i32; 2] {
+        let keys = self.key_axis();
+        [0, 1].map(|axis| if keys[axis] == 0 { i32::from(self.stick[axis]) } else { keys[axis] * STICK_END })
+    }
+
+    fn key_axis(self) -> [i32; 2] {
         let x = i32::from(self.is_held(InputButton::Right))
             - i32::from(self.is_held(InputButton::Left));
         let y = i32::from(self.is_held(InputButton::Forward))
@@ -163,6 +188,7 @@ impl InputFrame {
 pub struct InputQueue {
     pending: Vec<InputEvent>,
     held: u16,
+    stick: [i16; 2],
 }
 
 impl InputQueue {
@@ -173,6 +199,11 @@ impl InputQueue {
     /// Queue one transition. Duplicates are allowed and resolved on sample.
     pub fn push(&mut self, event: InputEvent) {
         self.pending.push(event);
+    }
+
+    /// Where the pad's stick is from now on: right and forward, up to `0x80`.
+    pub fn set_stick(&mut self, stick: [i16; 2]) {
+        self.stick = stick;
     }
 
     pub fn press(&mut self, button: InputButton) {
@@ -223,6 +254,7 @@ impl InputQueue {
             held: self.held,
             pressed,
             released,
+            stick: self.stick,
         }
     }
 }
@@ -319,6 +351,20 @@ mod tests {
         assert!(queue.is_empty());
         assert_eq!(queue.pending_len(), 0);
         assert_eq!(queue.held_bits(), InputButton::Forward.bit() | InputButton::Left.bit());
+    }
+
+    #[test]
+    fn a_stick_far_enough_is_a_direction_and_a_key_goes_before_it() {
+        let mut queue = InputQueue::new();
+        queue.set_stick([40, 50]);
+        let frame = queue.sample();
+        assert_eq!((frame.move_axis(), frame.stick()), ([0, 0], [0, 0]));
+        queue.set_stick([40, 90]);
+        let frame = queue.sample();
+        assert_eq!((frame.move_axis(), frame.stick()), ([0, 1], [40, 90]));
+        queue.press(InputButton::Back);
+        let frame = queue.sample();
+        assert_eq!((frame.move_axis(), frame.stick()), ([0, -1], [40, -128]));
     }
 
     #[test]

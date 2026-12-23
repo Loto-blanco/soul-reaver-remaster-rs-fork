@@ -53,7 +53,8 @@ The move state's entry picks the animation from input:
   | from `0xEB9` | `2` |
 
   All loop. The start frame is chosen from the footstep phase of the previous
-  gait (`7/13/20/25` or `5/11/17/23`), so changing gait keeps the stride.
+  gait (`7/13/20/25` or `5/11/17/23`), so changing gait keeps the stride
+  ([pad](pad.md) §3).
 - **Two input modifiers** select fixed records instead: a data record
   (`[1, 1, 0]`, i.e. clip 1 on sections 0-1 and clip 0 on section 2,
   3 frames, loop), or anim `74` (3 frames, loop).

@@ -43,6 +43,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::engine::doorway::Doorway;
+use crate::engine::pace::Pace;
 use crate::engine::actor::{ActorProfile, ActorRuntime};
 use crate::engine::axis::{HORIZONTAL_A, HORIZONTAL_B, UP};
 use crate::engine::class::{CLASS_TABLE, Hooks, Query, RenderClass, classify};
@@ -52,7 +53,7 @@ use crate::engine::player_physics::{
     AIR_CONTROL_FORWARD, FALL_STATE_BELOW, GLIDE_OPEN_TICKS, HIGH_JUMP_AIR_CONTROL_FORWARD, HIGH_JUMP_VELOCITY,
     HIGH_TAKEOFF_TICKS, MOVING_HIGH_TAKEOFF_TICKS, GLIDE_DESCENT, GLIDE_FORWARD, GRAVITY, JUMP_VELOCITY, KEYBOARD_MAGNITUDE, RUNNING_JUMP_FORWARD,
     RUNNING_TAKEOFF_TICKS, STANDING_TAKEOFF_TICKS, angle_diff, approach, direction_angle,
-    glide_turn_step, ground_forward_per_frame, step_along, turn_step,
+    glide_turn_step, ground_forward_per_frame, step_along, stick_magnitude, turn_step,
 };
 
 /// Which jump the press started (`docs/notes/player-physics.md`).
@@ -167,11 +168,21 @@ pub struct PlayerClip {
     pub sections: Option<[usize; 3]>,
     /// The torso stays at the end of its clip.
     pub kept: bool,
+    /// The walk's, which goes at the speed of the stick.
+    pub paced: Option<Paced>,
+}
+
+/// Where a clip of the walk began and how much of it has gone, in time units
+/// and with the blend into it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Paced {
+    pub first: u16,
+    pub clock: u64,
 }
 
 impl PlayerClip {
     const fn once(clip: usize, interp_frames: u8) -> Self {
-        Self { clip, interp_frames, looping: false, leave_frames: 0, serial: 0, torso: false, sections: None, kept: false }
+        Self { clip, interp_frames, looping: false, leave_frames: 0, serial: 0, torso: false, sections: None, kept: false, paced: None }
     }
 
     const fn looped(clip: usize, interp_frames: u8) -> Self {
@@ -189,6 +200,8 @@ enum Stride {
     Turn { side: usize, target: i64, play: Play },
     Start(Play),
     Walk,
+    /// The same, at the pace of the stick, when his clips are known.
+    Pace(Pace),
     Stop(Play),
 }
 
@@ -205,6 +218,11 @@ const DOORWAY_DEPTH: i64 = 200;
 
 /// The fall state's clip: `36`, 4 interpolation frames, once.
 const FALL_CLIP: PlayerClip = PlayerClip::once(36, 4);
+
+/// Blend frames into the walk: from its start, and from standing when the
+/// stick is not at its end.
+const WALK_BLEND: u8 = 11;
+const SLOW_BLEND: u8 = 3;
 
 /// Idle, he plays this clip once every 900 frames.
 const FIDGET_EVERY: u64 = 900 * 2;
@@ -1436,7 +1454,7 @@ impl FrameState {
         let stepping = self.player_jump.is_none() && self.player_vertical_velocity >= FALL_STATE_BELOW;
         crate::engine::actors::Footing {
             grounded: self.player_grounded || stepping,
-            moving: self.player_moving || self.stride == Stride::Walk,
+            moving: self.player_moving || matches!(self.stride, Stride::Walk | Stride::Pace(_)),
         }
     }
 
@@ -1529,7 +1547,7 @@ impl FrameState {
         }
         if let Some(used) = &self.player_use {
             let (clip, interp_frames, looping) = used.clip();
-            return Some(PlayerClip { clip, interp_frames, looping, leave_frames: 3, serial: used.serial(), torso: false, sections: None, kept: false });
+            return Some(PlayerClip { clip, interp_frames, looping, leave_frames: 3, serial: used.serial(), torso: false, sections: None, kept: false, paced: None });
         }
         if let Some(swing) = &self.player_swing {
             return swing.clip(&self.player_moves);
@@ -1576,7 +1594,11 @@ impl FrameState {
             Stride::Turn { side, play, .. } => (&gaits.turn[*side], play),
             Stride::Start(play) => (&gaits.start, play),
             Stride::Stop(play) => (&gaits.stop, play),
-            Stride::Still | Stride::Walk => return None,
+            Stride::Pace(pace) if self.player_footing().grounded => {
+                let paced = Some(Paced { first: pace.first, clock: pace.clock() });
+                return Some(PlayerClip { serial: pace.serial, paced, ..PlayerClip::looped(pace.clip(), pace.blend) });
+            }
+            Stride::Still | Stride::Walk | Stride::Pace(_) => return None,
         };
         let clip = PlayerClip::once(gait.clips[0], gait.blend);
         Some(PlayerClip { serial: play.serial(), sections: Some(gait.clips), ..clip })
@@ -1860,6 +1882,11 @@ impl FrameState {
                 radius: DEFAULT_CULL_RADIUS,
             };
         }
+    }
+
+    /// Where the left stick of the pad is: right and forward, up to `0x80`.
+    pub fn set_stick(&mut self, stick: [i16; 2]) {
+        self.input_queue.set_stick(stick);
     }
 
     pub fn queue_input(&mut self, event: InputEvent) {
@@ -2521,7 +2548,7 @@ impl FrameState {
             if !held {
                 return false;
             }
-            let [right, forward] = self.current_input.move_axis();
+            let [right, forward] = self.current_input.stick();
             if right != 0 || forward != 0 {
                 if let Some(angle) = self.aim([right, forward]) {
                     self.player_facing = Some(angle);
@@ -2800,7 +2827,7 @@ impl FrameState {
                 if self.current_input.is_pressed(InputButton::Crouch) {
                     return true;
                 }
-                let [right, forward] = self.current_input.move_axis();
+                let [right, forward] = self.current_input.stick();
                 if (right != 0 || forward != 0)
                     && let Some(angle) = self.aim([right, forward])
                 {
@@ -4028,7 +4055,7 @@ impl FrameState {
             None => return false,
         };
         let buttons = Buttons {
-            stick: self.current_input.move_axis(),
+            stick: self.current_input.stick(),
             jump_pressed: self.current_input.is_pressed(InputButton::Jump),
             jump_held: self.current_input.is_held(InputButton::Jump),
             crouch_pressed: self.current_input.is_pressed(InputButton::Crouch),
@@ -4077,8 +4104,10 @@ impl FrameState {
         let moves = Arc::clone(&self.player_moves);
         let Some(gaits) = moves.gaits.as_ref() else {
             self.stride = if target.is_some() { Stride::Walk } else { Stride::Still };
-            return target.map(|target| self.walk_toward(target));
+            return target.map(|target| self.walk_toward(target, ground_forward_per_frame(KEYBOARD_MAGNITUDE)));
         };
+        let magnitude = stick_magnitude(self.current_input.stick());
+        let part_way = magnitude < KEYBOARD_MAGNITUDE;
         let facing = self.player_facing.or(target).unwrap_or(1024);
         let mut play = |gait: &crate::player_moves::Gait| {
             self.strides += 1;
@@ -4089,9 +4118,14 @@ impl FrameState {
                 let side = usize::from(angle_diff(facing, target) < 0);
                 Stride::Turn { side, target, play: play(&gaits.turn[side]) }
             }
+            (Stride::Still, Some(_)) if part_way => {
+                self.strides += 1;
+                Stride::Pace(Pace::new(magnitude, SLOW_BLEND, self.strides))
+            }
             (Stride::Still | Stride::Stop(_), Some(_)) => Stride::Start(play(&gaits.start)),
             (Stride::Start(_), None) => Stride::Still,
-            (Stride::Walk, None) => Stride::Stop(play(&gaits.stop)),
+            (Stride::Pace(pace), None) if !pace.is_full() => Stride::Still,
+            (Stride::Walk | Stride::Pace(_), None) => Stride::Stop(play(&gaits.stop)),
             (stride, _) => stride,
         };
         let mut next = None;
@@ -4109,12 +4143,17 @@ impl FrameState {
             (Stride::Start(play), Some(target)) => {
                 self.player_facing = Some(approach(facing, target, turn_step(angle_diff(facing, target))));
                 let travel = play.advance(&gaits.start.motion);
-                if play.ended {
-                    next = Some(Stride::Walk);
+                let cut = part_way && play.time() >= gaits.start_until;
+                if play.ended || cut {
+                    self.strides += 1;
+                    next = Some(Stride::Pace(Pace::new(magnitude, if cut { 0 } else { WALK_BLEND }, self.strides)));
                 }
                 Some(self.carry(travel))
             }
-            (Stride::Walk, Some(target)) => Some(self.walk_toward(target)),
+            (Stride::Pace(pace), Some(target)) => {
+                let forward = pace.tick(magnitude, gaits, &mut self.strides);
+                Some(self.walk_toward(target, forward))
+            }
             (Stride::Stop(play), None) => {
                 let travel = play.advance(&gaits.stop.motion);
                 if play.ended {
@@ -4128,12 +4167,13 @@ impl FrameState {
         step
     }
 
-    /// The move state's tick: turn toward `target` and push forward.
-    fn walk_toward(&mut self, target: i64) -> [i32; 2] {
+    /// The move state's tick: turn toward `target` and push him `forward` for a
+    /// 1/30 s frame.
+    fn walk_toward(&mut self, target: i64, forward: i64) -> [i32; 2] {
         let facing = self.player_facing.unwrap_or(target);
         let facing = approach(facing, target, turn_step(angle_diff(facing, target)));
         self.player_facing = Some(facing);
-        step_along(ground_forward_per_frame(KEYBOARD_MAGNITUDE), facing)
+        step_along(forward, facing)
     }
 
     /// The world step of a clip's travel, what is left over kept for the next.
@@ -4290,7 +4330,7 @@ impl FrameState {
         let used = self.tick_use(player);
         self.action_taken = used.is_none() && self.tick_lift();
         let busy = used.is_some();
-        let [right, forward] = if busy { [0; 2] } else { self.current_input.move_axis() };
+        let [right, forward] = if busy { [0; 2] } else { self.current_input.stick() };
         let axis_held = right != 0 || forward != 0;
         if axis_held {
             self.player_heading = [right, forward];
@@ -6990,6 +7030,7 @@ pub(crate) mod tests {
             start: gait([42, 42, 0], 2, 400),
             stop: gait([32, 32, 70], 0, 100),
             turn: [gait([53; 3], 2, 0), gait([54; 3], 2, 0)],
+            ..Gaits::still()
         };
         super::PlayerMoves { gaits: Some(gaits), ..Default::default() }
     }
@@ -7009,7 +7050,8 @@ pub(crate) mod tests {
         let started = frame.player_position().expect("player")[1];
         assert!((380..=400).contains(&started), "the start clip carries him: {started}");
         run(&mut frame, 21, 4);
-        assert_eq!(frame.player_clip(), None, "then the walk of the motion map");
+        let walk = frame.player_clip().expect("then the walk");
+        assert_eq!((walk.clip, walk.interp_frames, walk.looping), (2, 11, true));
         let walked = frame.player_position().expect("player")[1];
         run(&mut frame, 25, 10);
         assert_eq!(frame.player_position().expect("player")[1] - walked, 10 * PLAYER_SPEED_UNITS_PER_TICK);
@@ -7021,6 +7063,26 @@ pub(crate) mod tests {
         let stopped = frame.player_position().expect("player")[1] - stopping;
         assert!((80..=100).contains(&stopped), "the stop clip carries him: {stopped}");
         assert_eq!(frame.player_clip(), None);
+    }
+
+    #[test]
+    fn a_stick_not_at_its_end_walks_slowly_at_once_and_stops_at_once() {
+        let mut world = world_with_floor(0, 0);
+        world.collision = floor_mesh(&[(0, -5000, 5000, -5000, 5000)]);
+        let mut frame = FrameState::new(world);
+        frame.set_player_moves(gait_moves());
+        tick(&mut frame, 0);
+        frame.player_facing = Some(1024);
+        frame.set_stick([0, 60]);
+        run(&mut frame, 1, 10);
+        assert_eq!(frame.player_position(), Some([0, 80, 0]), "16 in a frame");
+        assert_eq!(frame.player_clip().map(|clip| (clip.clip, clip.interp_frames)), Some((123, 3)));
+        frame.set_stick([0, 30]);
+        tick(&mut frame, 11);
+        assert_eq!((frame.player_position(), frame.player_clip()), (Some([0, 80, 0]), None));
+        frame.set_stick([58, 100]);
+        run(&mut frame, 12, 20);
+        assert_eq!(frame.player_facing, super::direction_angle([58, 100]), "he goes where it points");
     }
 
     #[test]

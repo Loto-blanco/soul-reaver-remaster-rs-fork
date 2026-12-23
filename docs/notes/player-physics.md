@@ -93,12 +93,13 @@ section 0, every frame, it:
 
 | Gait | Stick | Clip | `forward` per frame | Speed range | Stick range |
 |---|---|---|---|---|---|
-| slow | `< 0xADF` | 123 | 16 | `0x1000..0x1C00` | `0x8FC..0xADF` |
-| medium | `0xADF..0xEB8` | 124 | 35 | `0xCCC..0x1800` | `0xADF..0xEB8` |
+| slow | `<= 0xADF` | 123 | 16 | `0x1000..0x1C00` | `0x8FC..0xADF` |
+| medium | `0xAE0..0xEB8` | 124 | 35 | `0xCCC..0x1800` | `0xADF..0xEB8` |
 | full | `>= 0xEB9` | 2 | 60 | `0xDDB..0x1000` | `0xEB8..0x1000` |
 
-The root translation moves the instance, rotated by its facing. A keyboard
-direction is always full magnitude, so the engine walks the full gait:
+The root translation moves the instance, rotated by its facing. The stick of a
+pad gives the other magnitudes ([pad](pad.md) §3). A keyboard direction is always
+full magnitude, so with it the engine walks the full gait:
 **60 units per frame, 30 per 60 Hz tick**, at animation speed `0x1000`.
 Diagonals keep the same speed (`181/256` per axis, 21 units).
 
