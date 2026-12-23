@@ -27,7 +27,7 @@ use crate::textures_object::MaterialTextures;
 /// Bytes of the shared textured uniform: `mvp` (64), then `fog_color` and
 /// `fog_params` (16 each). Matches the `Uniforms` block in
 /// `MESH_TEXTURED_SHADER_SRC`.
-const UNIFORM_BYTES: u64 = 96;
+const UNIFORM_BYTES: u64 = render::TEXTURED_UNIFORM_BYTES;
 
 /// One merged CPU mesh, ready for a single vertex/index upload.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -488,8 +488,8 @@ pub struct WgpuBackend {
     sprite_pipeline: wgpu::RenderPipeline,
     beam_pipeline: wgpu::RenderPipeline,
     black: f32,
-    uniform_buffer: wgpu::Buffer,
-    uniform_bind_group: wgpu::BindGroup,
+    /// For what no warp gate cuts, the room it stands in and the one behind.
+    uniforms: [(wgpu::Buffer, wgpu::BindGroup); 3],
     texture_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     depth_view: wgpu::TextureView,
@@ -516,19 +516,19 @@ impl WgpuBackend {
 
         let uniform_layout =
             render::textured_uniform_layout(&device, "engine uniform layout");
-        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("engine mvp"),
-            size: UNIFORM_BYTES,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("engine uniform"),
-            layout: &uniform_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform_buffer.as_entire_binding(),
-            }],
+        let uniforms = [(); 3].map(|()| {
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("engine mvp"),
+                size: UNIFORM_BYTES,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("engine uniform"),
+                layout: &uniform_layout,
+                entries: &[wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() }],
+            });
+            (buffer, group)
         });
 
         let texture_layout = render::textured_texture_layout(&device, "engine texture layout");
@@ -591,8 +591,7 @@ impl WgpuBackend {
             sprite_pipeline,
             beam_pipeline,
             black: 0.0,
-            uniform_buffer,
-            uniform_bind_group,
+            uniforms,
             texture_layout,
             sampler,
             depth_view,
@@ -770,7 +769,23 @@ impl WgpuBackend {
         for (slot, value) in scene.fog_params().iter().enumerate() {
             uniform[80 + slot * 4..][..4].copy_from_slice(&value.to_le_bytes());
         }
-        self.queue.write_buffer(&self.uniform_buffer, 0, &uniform);
+        for ((buffer, _), side) in self.uniforms.iter().zip([0.0f32, 1.0, -1.0]) {
+            if let Some(gate) = &scene.gate {
+                let [x, y, z] = gate.sides[0];
+                let rest = gate.sides[1..].iter().map(|side| [side[0], side[1], side[2], 0.0]);
+                let rows = std::iter::once([x, y, z, side]).chain(rest).chain([gate.plane]);
+                for (slot, value) in rows.flatten().enumerate() {
+                    uniform[96 + slot * 4..][..4].copy_from_slice(&value.to_le_bytes());
+                }
+            }
+            self.queue.write_buffer(buffer, 0, &uniform);
+        }
+        // The room a draw belongs to tells how the gate cuts it.
+        let cut = |part: &Option<ScreenPart>| match (&scene.gate, part) {
+            (Some(_), None) => 1,
+            (Some(gate), Some(part)) if gate.part == *part => 2,
+            _ => 0,
+        };
         let vertex_bytes: &[u8] = bytemuck::cast_slice(&merged.vertices);
         upload_buffer(
             &self.device,
@@ -842,10 +857,10 @@ impl WgpuBackend {
             if let Some(([x, y, width, height], _)) = &overlay {
                 pass.set_viewport(*x, *y, *width, *height, 0.0, 1.0);
             }
-            pass.set_bind_group(0, &self.uniform_bind_group, &[]);
             pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
             pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             for (part, material, start, count) in &merged.ranges {
+                pass.set_bind_group(0, &self.uniforms[cut(part)].1, &[]);
                 let (paint, holes) = painted(scene, *material);
                 if paint != Paint::Solid {
                     continue;
@@ -880,10 +895,10 @@ impl WgpuBackend {
             if let Some(([x, y, width, height], _)) = &overlay {
                 pass.set_viewport(*x, *y, *width, *height, 0.0, 1.0);
             }
-            pass.set_bind_group(0, &self.uniform_bind_group, &[]);
             pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
             pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             for (paint, (part, material, start, count)) in mixed {
+                pass.set_bind_group(0, &self.uniforms[cut(part)].1, &[]);
                 let [x, y, width, height] =
                     scissor(part.unwrap_or(WHOLE_SCREEN), self.config.width, self.config.height);
                 pass.set_scissor_rect(x, y, width, height);
@@ -891,6 +906,7 @@ impl WgpuBackend {
                 pass.set_bind_group(1, self.material(scene, *material), &[]);
                 pass.draw_indexed(*start..*start + *count, 0, 0..1);
             }
+            pass.set_bind_group(0, &self.uniforms[0].1, &[]);
             for (part, page, start, count) in &merged.sprites {
                 let [x, y, width, height] =
                     scissor(part.unwrap_or(WHOLE_SCREEN), self.config.width, self.config.height);
@@ -999,6 +1015,7 @@ mod tests {
             sprites: Vec::new(),
             beams: Vec::new(),
             flash: [0.0; 3],
+            gate: None,
         }
     }
 

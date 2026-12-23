@@ -145,6 +145,34 @@ Consequence: absence of a name from the module is **not** evidence of cut
 content, because portal destinations are level-data strings. The binary-literal
 test and the link-graph test were measuring different things.
 
+## Using a gate
+
+Read from the code and followed by `src/engine/frame/gate.rs`. CONFIRMED unless
+said otherwise.
+
+- The action button within 256 units of a `warpg` mark puts Raziel on the mark,
+  looking the way it does, in a state of his own: bit 31 of `player.13`. The room
+  behind the gate is then the next one of the ring.
+- Left and right, held, go to the previous and the next room. The room he is in
+  is skipped. The old view goes and the new one comes in 15 frames each; until
+  then no button turns the gate again.
+- The action button and crouch let go of the gate.
+- Forward walks through, clip 123, for up to 75 frames. Both gates have to be on:
+  the one he stands at and the one he goes to. A gate is on once the script of
+  its room has run its scene, which leaves variable 0 of event 1 at 1; all 14
+  rooms have that variable. That it is the same thing as the flag the code tests
+  is INFERRED.
+- Forward at a closed gate says line `0xEF`, once in a game.
+- Going to `under3` from the material realm shifts him to the spectral one.
+- Sounds: `0x16F` taking the gate, `0x183` turning it, `0x182` letting go.
+- Both rooms lie in the same place, so the gate is a cut: inside its opening only
+  the other room is seen, outside it only this one.
+- He comes out of the doorway with the same own number. In `stone15` the names
+  `warpgate,1` and `warpgate,2` are the other way round, but its faces are not.
+- A gate that shows no room does nothing to who walks through it.
+
+Not done: the surface that fades over the opening while the room changes.
+
 ## UNKNOWN (explicit)
 
 1. Runtime use of the link table for player transitions. The table is decoded
@@ -153,7 +181,7 @@ test and the link-graph test were measuring different things.
    comparison is case-insensitive, but the archive lookup itself was not traced.
 3. The exact runtime layout of the portal record (name, target id, index).
    Handler behaviour is clear; the record's origin is inferred.
-4. The mapping of `warpgate,1` versus `warpgate,2` to index `-1` versus `+1`.
+4. (Answered: there is none. They are the two faces of one opening.)
 5. Whether `push1` and `chrono19` are reached by a non-warp mechanism (script,
    save, trigger).
 6. Whether the 14-cycle is the complete warp network in every game state

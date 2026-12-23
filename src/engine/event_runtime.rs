@@ -432,15 +432,18 @@ fn controller_word(frame: &FrameState) -> i32 {
     set(InputButton::Jump, 0x80);
     set(InputButton::Shift, 0x10);
     set(InputButton::Crouch, 0x40);
-    set(InputButton::Forward, 0x1000);
-    set(InputButton::Back, 0x4000);
-    set(InputButton::Left, 0x8000);
-    set(InputButton::Right, 0x2000);
+    set(InputButton::Forward, 1);
+    set(InputButton::Back, 2);
+    set(InputButton::Left, 4);
+    set(InputButton::Right, 8);
     if word & 0x90 == 0x90 {
         word &= !0x90;
     }
     word
 }
+
+/// The line about a warp gate that is closed.
+const GATE_CLOSED: i32 = 0xef;
 
 impl EventRuntime {
     /// Load the unit's event runtime; `None` when it has no signals.
@@ -538,6 +541,9 @@ impl EventRuntime {
         let watched = self.watched_point(pos);
         if let Some(shot) = &mut self.shot {
             shot.tick(watched);
+        }
+        if frame.gate_refused() {
+            self.speak(GATE_CLOSED);
         }
         self.update_trigger_faces(pos);
         for (id, home) in &self.positions {
@@ -777,6 +783,11 @@ impl EventRuntime {
 
     fn order_camera(&mut self, order: CameraOrder) {
         self.player_orders.push(PlayerOrder::Camera(order, self.camera_smooth == 0));
+    }
+
+    /// Whether the warp gate of the unit is on: variable 0 of event 1.
+    pub fn gate_awake(&self) -> bool {
+        self.script.signals.iter().zip(&self.states).any(|(signal, state)| signal.control == 1 && state.vars[0] == 1)
     }
 
     /// The advice that the scripts leave on the screen.
@@ -2029,8 +2040,8 @@ mod tests {
             Step { word: 6, op: StepOp::Apply },
         ];
         rt.plane = None;
-        assert!(rt.eval_condition(&held, 0, 0x1020, [0; 3]));
-        assert!(!rt.eval_condition(&held, 0, 0x1000, [0; 3]));
+        assert!(rt.eval_condition(&held, 0, 0x21, [0; 3]));
+        assert!(!rt.eval_condition(&held, 0, 1, [0; 3]));
     }
 
     #[test]

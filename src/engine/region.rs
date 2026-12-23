@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 
 use crate::engine::doorway::Doorway;
+use crate::engine::frame::gate::Beyond;
 use crate::engine::frame::{FrameError, FrameState};
 use crate::engine::play::{self, RunError};
 use crate::engine::scene::SceneAssets;
@@ -109,6 +110,13 @@ impl Region {
     pub fn tick(&mut self, main: &mut FrameState) -> Result<(), FrameError> {
         let names: BTreeSet<String> = self.places.iter().map(|place| place.name.clone()).collect();
         names.iter().try_for_each(|name| self.tick_unit(main, name))?;
+        if let Some(room) = main.gate_target() {
+            main.look_through_gate(match self.units.get(room) {
+                None => Beyond::Unknown,
+                Some(unit) if unit.gate_awake() => Beyond::Awake,
+                Some(_) => Beyond::Asleep,
+            });
+        }
         // One torch shines at a time, and only in a unit that is near.
         let taken = main.shining().is_some();
         let dark = self.units.iter_mut().filter(|(name, _)| taken || !names.contains(*name));
@@ -216,7 +224,9 @@ pub fn around<'a>(
 
 /// The other side of `door` among the doorways of the unit behind it.
 fn twin<'a>(doorways: &'a [Doorway], door: &Doorway) -> Option<&'a Doorway> {
-    doorways.iter().find(|twin| twin.number == door.target_number)
+    // The gates all look the same way: he comes out of the face that he went in.
+    let number = if door.warp { door.number } else { door.target_number };
+    doorways.iter().find(|twin| twin.number == number)
 }
 
 fn moved(door: &Doorway, shift: [i32; 3]) -> Doorway {
@@ -270,6 +280,14 @@ mod tests {
             doorways: doorways.collect(),
             ..World::default()
         })
+    }
+
+    #[test]
+    fn a_gate_leads_out_of_the_same_face() {
+        let door = |number, target_number| Doorway { number, target_number, warp: true, ..Doorway::default() };
+        let there = [door(1, 2), door(2, 1)];
+        assert_eq!(twin(&there, &door(1, 1)).map(|twin| twin.number), Some(1));
+        assert_eq!(twin(&there, &door(2, 1)).map(|twin| twin.number), Some(2));
     }
 
     #[test]

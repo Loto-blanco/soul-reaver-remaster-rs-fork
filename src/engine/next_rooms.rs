@@ -110,22 +110,63 @@ pub fn seen<'a>(
     places.iter().filter_map(|place| Some((place, through(place)?))).collect()
 }
 
+/// Where a warp gate cuts the room it stands in and the one behind it, which
+/// lie in the same place. Everything is over x, y and w of a point on the
+/// screen: a plane through the camera is a line there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GateCut {
+    /// Which draws are of the room behind it.
+    pub part: ScreenPart,
+    /// The sides of both triangles of the opening, their inside positive.
+    pub sides: [[f32; 3]; 6],
+    /// Its plane; what lies beyond gives more than the last number.
+    pub plane: [f32; 4],
+}
+
+/// The gate the camera looks through, among the places around.
+pub fn gate_cut(places: &[Place], mvp: &[[f32; 4]; 4], transform: &SceneTransform) -> Option<GateCut> {
+    places.iter().filter_map(|place| place.doors.first().filter(|door| door.warp && place.doors.len() == 1)).find_map(|door| {
+        let part = opening(&door.faces, mvp, transform)?;
+        let corners = |face: &[[i32; 3]; 3]| on_screen(face, mvp, transform);
+        let [one, two] = [door.faces.first()?, door.faces.last()?].map(corners);
+        let sides = |[a, b, c]: [[f32; 3]; 3]| {
+            let sign = dot(cross(a, b), c).signum();
+            [cross(a, b), cross(b, c), cross(c, a)].map(|side| side.map(|value| value * sign))
+        };
+        let [a, b, c] = one;
+        let (to_b, to_c) = ([0, 1, 2].map(|axis| b[axis] - a[axis]), [0, 1, 2].map(|axis| c[axis] - a[axis]));
+        let across = cross(to_b, to_c);
+        let far = dot(across, a);
+        let [x, y, w] = across.map(|value| value * far.signum());
+        let ([s0, s1, s2], [s3, s4, s5]) = (sides(one), sides(two));
+        Some(GateCut { part, sides: [s0, s1, s2, s3, s4, s5], plane: [x, y, w, far.abs()] })
+    })
+}
+
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// x, y and w of each corner of a face on the screen.
+fn on_screen(face: &[[i32; 3]; 3], mvp: &[[f32; 4]; 4], transform: &SceneTransform) -> [[f32; 3]; 3] {
+    face.map(|point| {
+        let point = transform.apply(point.map(|value| value as f32));
+        [0, 1, 3].map(|row| mvp[0][row] * point[0] + mvp[1][row] * point[1] + mvp[2][row] * point[2] + mvp[3][row])
+    })
+}
+
 /// The part of the screen an opening covers, from its inner side. `None` when
 /// the camera sees it from behind or not at all.
 fn opening(faces: &[[[i32; 3]; 3]], mvp: &[[f32; 4]; 4], transform: &SceneTransform) -> Option<ScreenPart> {
     let mut part: Option<[f32; 4]> = None;
     for face in faces {
-        // x, y and w of each corner on the screen.
-        let corners = face.map(|point| {
-            let point = transform.apply(point.map(|value| value as f32));
-            [0, 1, 3].map(|row| {
-                mvp[0][row] * point[0] + mvp[1][row] * point[1] + mvp[2][row] * point[2] + mvp[3][row]
-            })
-        });
+        let corners = on_screen(face, mvp, transform);
         let [a, b, c] = corners;
-        let facing = a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
-            + a[2] * (b[0] * c[1] - b[1] * c[0]);
-        if facing <= 0.0 {
+        if dot(a, cross(b, c)) <= 0.0 {
             continue;
         }
         for [x, y, w] in in_front(corners) {
@@ -181,6 +222,25 @@ mod tests {
     fn look(from: [f32; 3], to: [f32; 3]) -> Option<[u16; 4]> {
         let mvp = FlyCamera::looking_at_with_up(from, to, true).mvp(1.0);
         opening(&DOOR, &mvp, &SceneTransform::identity())
+    }
+
+    #[test]
+    fn a_gate_cuts_what_lies_beyond_its_opening() {
+        let mvp = FlyCamera::looking_at_with_up([0.0, 0.0, 0.0], [0.0, 10.0, 0.0], true).mvp(1.0);
+        let door = Doorway { faces: DOOR.to_vec(), warp: true, ..Doorway::default() };
+        let place = |door| [Place { name: "b".into(), shift: [0; 3], doors: vec![door] }];
+        let transform = SceneTransform::identity();
+        let cut = super::gate_cut(&place(door.clone()), &mvp, &transform).expect("in view");
+        let beyond = |point: [i32; 3]| {
+            let [p, ..] = super::on_screen(&[point; 3], &mvp, &transform);
+            let within = cut.sides.chunks(3).any(|sides| sides.iter().all(|side| super::dot(*side, p) >= 0.0));
+            within && super::dot([cut.plane[0], cut.plane[1], cut.plane[2]], p) > cut.plane[3]
+        };
+        assert!(beyond([0, 11, 0]) && beyond([1, 20, -3]));
+        assert!(!beyond([0, 9, 0]), "before it");
+        assert!(!beyond([3, 11, 0]) && !beyond([0, 20, 5]), "beside it");
+        let plain = Doorway { warp: false, ..door };
+        assert!(super::gate_cut(&place(plain), &mvp, &transform).is_none());
     }
 
     #[test]

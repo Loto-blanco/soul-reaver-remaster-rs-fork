@@ -122,6 +122,7 @@ enum PlayerJump {
 /// it (only used for souls).
 const WAITS: u32 = 8;
 
+pub mod gate;
 mod near;
 
 /// What a script can ask about Raziel, wherever he is.
@@ -143,6 +144,7 @@ impl PlayerView {
     pub const RUNNING_JUMP: u32 = 1 << 5;
     pub const SWIMS: u32 = 1 << 18;
     pub const STRIKES: u32 = 1 << 29;
+    pub const WARPS: u32 = 1 << 31;
     pub const FED: u32 = 1 << 12;
     pub const PERISHED: u32 = 1 << 15;
 }
@@ -753,6 +755,10 @@ pub struct FrameState {
     hint: Option<Hint>,
     /// What he has done at least once.
     player_deeds: u32,
+    /// The warp gate he looks through.
+    gate: Option<gate::Gate>,
+    /// A script has switched on the warp gate of this unit.
+    gate_awake: bool,
     guest_damage: i64,
 }
 
@@ -882,6 +888,8 @@ impl FrameState {
             guest_view: None,
             hint: None,
             player_deeds: 0,
+            gate: None,
+            gate_awake: false,
             guest_damage: 0,
         };
         if Realm::is_underworld_unit(&state.world.level.name) {
@@ -1091,6 +1099,8 @@ impl FrameState {
         // What he was doing to somebody here ends here.
         (self.player_stab, self.player_toss, self.player_grip, self.player_devour) = (None, None, None, None);
         std::mem::swap(&mut self.world, &mut next.world);
+        self.through_gate(next);
+        std::mem::swap(&mut self.gate_awake, &mut next.gate_awake);
         std::mem::swap(&mut self.live, &mut next.live);
         std::mem::swap(&mut self.tracker, &mut next.tracker);
         std::mem::swap(&mut self.events, &mut next.events);
@@ -1466,7 +1476,7 @@ impl FrameState {
             // The dying state: clip 214 with 3 interpolation frames, once.
             return Some(PlayerClip::once(214, 3));
         }
-        if let Some(clip) = self.climb_clip().or_else(|| self.swim_clip()).or_else(|| self.devour_clip()).or_else(|| self.stab_clip()).or_else(|| self.toss_clip()).or_else(|| self.grip_clip()) {
+        if let Some(clip) = self.climb_clip().or_else(|| self.swim_clip()).or_else(|| self.devour_clip()).or_else(|| self.stab_clip()).or_else(|| self.toss_clip()).or_else(|| self.grip_clip()).or_else(|| self.gate_clip()) {
             return Some(clip);
         }
         if let (Some(ledges), Some(hang)) = (self.player_moves.ledges.as_ref(), self.player_ledge.as_ref()) {
@@ -1745,7 +1755,10 @@ impl FrameState {
             return;
         }
         match order {
-            PlayerOrder::Take => self.puppet = Some(Puppet::default()),
+            PlayerOrder::Take => {
+                self.leave_gate();
+                self.puppet = Some(Puppet::default());
+            }
             PlayerOrder::Release => {
                 (self.puppet, self.gaze) = (None, Gaze::Free);
                 self.scene_cues.push(SceneCue::Release);
@@ -2025,6 +2038,9 @@ impl FrameState {
         }
         if self.player_swing.is_some() {
             doing |= PlayerView::STRIKES;
+        }
+        if self.gate.is_some() {
+            doing |= PlayerView::WARPS;
         }
         let mut done = self.player_deeds;
         if self.player_health.fed() {
@@ -3493,6 +3509,7 @@ impl FrameState {
             && let Some(mut events) = self.event_runtime.take()
         {
             events.poll(self);
+            self.gate_awake = events.gate_awake();
             self.hint = events.hint();
             self.set_terrain(events.terrain());
             for (home, order) in events.take_orders() {
@@ -3839,7 +3856,11 @@ impl FrameState {
     fn tick_use(&mut self, player: LiveId) -> Option<[i32; 2]> {
         if !self.player_grounded || self.player_jump.is_some() || self.player_health.dying() {
             (self.player_use, self.player_hold) = (None, None);
+            self.leave_gate();
             return None;
+        }
+        if self.gate.is_some() {
+            return self.tick_gate(player);
         }
         // Holding a block comes first, as in the original.
         if self.player_use.is_none()
@@ -3893,7 +3914,7 @@ impl FrameState {
             }
             return Some([0; 2]);
         }
-        let id = self.switch_in_reach(at)?;
+        let Some(id) = self.switch_in_reach(at) else { return self.tick_gate(player) };
         let object = self.live.get(id).ok()?;
         let (name, place, yaw) = (object.name.clone(), object.position, object.rotation[2]);
         let switch = self.switches.get_mut(&id)?;
@@ -6427,6 +6448,61 @@ pub(crate) mod tests {
             let mut frame = FrameState::new(world);
             tick(&mut frame, 0);
             assert_eq!(frame.player_view().near & near::GATE, there, "{at:?}");
+        }
+    }
+
+    /// Raziel at the gate of `under3`, looking through it.
+    fn at_gate() -> FrameState {
+        let mut world = portal_world("under3", [0, 100, 0]);
+        let both = [record("raziel", [0, 0, 0]), record("warpg", [0, 100, 0])];
+        let both = both.iter().map(crate::engine::placed::PlacedObject::from_record).collect();
+        world.placed = crate::engine::placed::PlacedDb::from_records(both);
+        world.doorways = vec![crate::engine::doorway::Doorway { warp: true, target: "warpgate".into(), ..Default::default() }];
+        let mut frame = FrameState::new(world);
+        tick(&mut frame, 0);
+        frame.queue_input(InputEvent::press(InputButton::Action));
+        tick(&mut frame, 1);
+        frame.queue_input(InputEvent::release(InputButton::Action));
+        frame
+    }
+
+    #[test]
+    fn a_gate_shows_the_next_room_and_the_stick_turns_it() {
+        use super::gate::Beyond;
+        let mut frame = at_gate();
+        assert_eq!(frame.player_position().map(|at| [at[0], at[1]]), Some([0, 100]), "in its middle");
+        assert_ne!(frame.player_view().doing & super::PlayerView::WARPS, 0);
+        run(&mut frame, 2, 40);
+        assert_eq!((frame.gate_target(), frame.world().doorways[0].target.as_str()), (Some("clfpil3"), "clfpil3"));
+        frame.look_through_gate(Beyond::Asleep);
+        run(&mut frame, 42, 40);
+        frame.queue_input(InputEvent::press(InputButton::Left));
+        tick(&mut frame, 82);
+        frame.queue_input(InputEvent::release(InputButton::Left));
+        assert_eq!(frame.world().doorways[0].target, "warpgate", "nothing behind it while it turns");
+        run(&mut frame, 83, 40);
+        assert_eq!(frame.gate_target(), Some("chrono17"), "over the room he is in");
+        frame.queue_input(InputEvent::press(InputButton::Action));
+        tick(&mut frame, 123);
+        assert!(frame.gate().is_none() && frame.world().doorways[0].target == "warpgate", "he lets go");
+    }
+
+    #[test]
+    fn he_walks_through_a_gate_only_when_both_are_on() {
+        use super::gate::Beyond;
+        for (here, there, goes) in [(true, Beyond::Awake, true), (false, Beyond::Awake, false), (true, Beyond::Asleep, false)] {
+            let mut frame = at_gate();
+            run(&mut frame, 2, 40);
+            frame.look_through_gate(there);
+            run(&mut frame, 42, 40);
+            frame.gate_awake = here;
+            let before = frame.player_position();
+            frame.queue_input(InputEvent::press(InputButton::Forward));
+            tick(&mut frame, 82);
+            assert_eq!(frame.gate_refused(), !goes, "{here} {there:?}");
+            run(&mut frame, 83, 20);
+            assert_eq!(frame.player_position() != before, goes);
+            assert!(!frame.gate_refused(), "told once");
         }
     }
 
