@@ -488,6 +488,8 @@ pub struct WgpuBackend {
     sprite_pipeline: wgpu::RenderPipeline,
     beam_pipeline: wgpu::RenderPipeline,
     black: f32,
+    /// The fade takes what is written over the picture too.
+    black_over: bool,
     /// For what no warp gate cuts, the room it stands in and the one behind.
     uniforms: [(wgpu::Buffer, wgpu::BindGroup); 3],
     texture_layout: wgpu::BindGroupLayout,
@@ -591,6 +593,7 @@ impl WgpuBackend {
             sprite_pipeline,
             beam_pipeline,
             black: 0.0,
+            black_over: false,
             uniforms,
             texture_layout,
             sampler,
@@ -641,6 +644,15 @@ impl WgpuBackend {
         overlay: &mut dyn Overlay,
     ) -> Result<(), RenderError> {
         self.draw_scene(scene, Some((area, overlay)))
+    }
+
+    /// Draw `overlay` alone, with `black` taken from it too.
+    pub(crate) fn draw_page(&mut self, overlay: &mut dyn Overlay, black: f32) -> Result<(), RenderError> {
+        (self.black, self.black_over) = (black, true);
+        let area = [0.0, 0.0, self.config.width as f32, self.config.height as f32];
+        let drawn = self.draw_scene(&RenderScene::default(), Some((area, overlay)));
+        self.black_over = false;
+        drawn
     }
 
     /// Ready the page of an entry of the scene's list.
@@ -923,6 +935,12 @@ impl WgpuBackend {
                 pass.draw_indexed(*start..*start + *count, 0, 0..1);
             }
         }
+        let mut overlay = overlay.map(|(_, overlay)| overlay);
+        if self.black_over
+            && let Some(overlay) = overlay.take()
+        {
+            overlay.draw(&self.device, &self.queue, &mut encoder, &view);
+        }
         for (part, pipeline) in [(scene.flash, &self.flash_pipeline), ([self.black; 3], &self.black_pipeline)] {
             if part.iter().all(|part| *part <= 0.0) {
                 continue;
@@ -945,7 +963,7 @@ impl WgpuBackend {
             pass.set_blend_constant(wgpu::Color { r, g, b, a: 0.0 });
             pass.draw(0..3, 0..1);
         }
-        if let Some((_, overlay)) = overlay {
+        if let Some(overlay) = overlay {
             overlay.draw(&self.device, &self.queue, &mut encoder, &view);
         }
         self.queue.submit(std::iter::once(encoder.finish()));

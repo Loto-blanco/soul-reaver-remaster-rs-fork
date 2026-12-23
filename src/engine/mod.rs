@@ -64,6 +64,10 @@ pub mod soundscape;
 pub mod subtitles;
 /// The advice of the tutorial.
 pub mod hint;
+/// The original's letters, the title and the main menu.
+pub mod letters;
+pub mod title;
+pub mod title_view;
 /// The camera that follows Raziel.
 pub mod follow_camera;
 pub mod flames;

@@ -77,18 +77,7 @@ impl Subtitles {
             }
             painter.galley(at, lines, Color32::from_rgb(236, 232, 220));
         });
-        for (id, images) in &output.textures_delta.set {
-            for image in images {
-                self.painter.update_texture(backend.device(), backend.queue(), *id, image);
-            }
-        }
-        for id in &output.textures_delta.free {
-            self.painter.free_texture(id);
-        }
-        let scale = output.pixels_per_point;
-        let jobs = self.ctx.tessellate(output.shapes, scale);
-        let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: [width, height], pixels_per_point: scale };
-        Layer { painter: &mut self.painter, jobs, screen }
+        Layer::of(&mut self.painter, &self.ctx, backend, output, [width, height])
     }
 }
 
@@ -132,6 +121,23 @@ pub struct Layer<'a> {
     pub painter: &'a mut egui_wgpu::Renderer,
     pub jobs: Vec<egui::ClippedPrimitive>,
     pub screen: egui_wgpu::ScreenDescriptor,
+}
+
+impl<'a> Layer<'a> {
+    /// Ready what `ctx` drew for a window of `size` pixels.
+    pub fn of(painter: &'a mut egui_wgpu::Renderer, ctx: &egui::Context, backend: &WgpuBackend, output: egui::FullOutput, size: [u32; 2]) -> Self {
+        for (id, images) in &output.textures_delta.set {
+            for image in images {
+                painter.update_texture(backend.device(), backend.queue(), *id, image);
+            }
+        }
+        for id in &output.textures_delta.free {
+            painter.free_texture(id);
+        }
+        let scale = output.pixels_per_point;
+        let jobs = ctx.tessellate(output.shapes, scale);
+        Self { painter, jobs, screen: egui_wgpu::ScreenDescriptor { size_in_pixels: size, pixels_per_point: scale } }
+    }
 }
 
 impl Overlay for Layer<'_> {
