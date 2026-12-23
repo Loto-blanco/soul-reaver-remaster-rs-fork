@@ -2213,13 +2213,19 @@ impl FrameState {
         brain.throw();
         // It turns back toward him (a monster looks along -y).
         brain.face(angle + 0x400 + 0x800);
-        // A vampire is first aimed at a marker in reach, if there is one.
+        // A vampire is first aimed at a marker in reach, and then at what burns
+        // or drowns, whether it fears it or not.
         let sphere = self.live.get(id).ok().and_then(|object| widest_sphere(brain, object.position));
         let spikes = brain.setup.moves.as_ref().and_then(|moves| moves.variants.get(brain.setup.variant_index)).map(|variant| variant.spikes);
         if let (Some((from, _)), Some(spikes)) = (sphere.filter(|_| brain.setup.model_flags & 8 == 0), spikes) {
             let throw = (angle + 0x400) & 0xfff;
             if let Some((_, facing, flight)) = markers.iter().find_map(|(_, marker)| crate::engine::grip::aim(&spikes, from, throw, marker)) {
                 brain.face(facing);
+                self.flights.insert(id, flight);
+                return;
+            }
+            let places = self.hazards.keys().filter_map(|&hazard| Some(self.live.get(hazard).ok()?.position));
+            if let Some(flight) = places.into_iter().find_map(|place| crate::engine::grip::aim_at(&spikes, from, throw, place)) {
                 self.flights.insert(id, flight);
                 return;
             }
@@ -6923,15 +6929,16 @@ pub(crate) mod tests {
     }
 
     /// A vampire that fears sun and fire, at `at` on ground of the group flags
-    /// `flags`, some ticks after `set`. Returns its state.
-    fn state_on(flags: u16, at: [i32; 3], set: impl FnOnce(&mut FrameState)) -> i32 {
+    /// `flags`, before a wall at y 3000 in the sun.
+    fn vampire_on(flags: u16, at: [i32; 3]) -> (FrameState, LiveId) {
         let mut world = world_with_floor(0, 0);
         world.room.vertices = vec![[-5000, -5000, 0], [5000, -5000, 0], [5000, 5000, 0], [-5000, 5000, 0]];
-        world.room.faces = vec![[0, 1, 2], [0, 2, 3]];
+        world.room.vertices.extend([[-5000, 3000, -900], [5000, 3000, -900], [5000, 3000, 2000], [-5000, 3000, 2000]]);
+        world.room.faces = vec![[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]];
         let group = |flags| TerrainGroup { id: 0, flags };
-        (world.room.groups, world.room.face_groups) = (vec![group(TerrainGroup::OPEN)], vec![0, 0]);
+        (world.room.groups, world.room.face_groups) = (vec![group(TerrainGroup::OPEN); 2], vec![0, 0, 1, 1]);
         let mut frame = FrameState::new(world);
-        frame.set_terrain(&[group(flags)]);
+        frame.set_terrain(&[group(flags), group(TerrainGroup::SUN)]);
         tick(&mut frame, 0);
         let mut object = frame.live.get(frame.player.expect("player")).expect("live").clone();
         (object.name, object.position, object.class) = ("skinner".to_string(), at, crate::engine::class::RenderClass::Monster);
@@ -6939,7 +6946,22 @@ pub(crate) mod tests {
         let mut brain = crate::engine::monster_hurt::tests::wounded(0x42);
         let moves = std::sync::Arc::make_mut(brain.setup.moves.as_mut().expect("moves"));
         moves.variants[0].vulns = crate::monster_moves::Vulns { sun: 2, fire: 2, water: 3, impale: 2 };
+        moves.variants[0].spikes = crate::engine::grip::tests::spikes();
         frame.monsters.insert(vampire, brain);
+        (frame, vampire)
+    }
+
+    /// A fire in the level at `at`.
+    fn light_fire(frame: &mut FrameState, at: [i32; 3]) {
+        let mut object = frame.live.get(frame.player.expect("player")).expect("live").clone();
+        (object.name, object.position) = ("blaze".to_string(), at);
+        let id = frame.live.spawn(object);
+        frame.hazards.insert(id, crate::switch_data::tests::fire());
+    }
+
+    /// The state of [`vampire_on`] some ticks after `set`.
+    fn state_on(flags: u16, at: [i32; 3], set: impl FnOnce(&mut FrameState)) -> i32 {
+        let (mut frame, vampire) = vampire_on(flags, at);
         set(&mut frame);
         for index in 1..4 {
             tick(&mut frame, index);
@@ -6958,16 +6980,43 @@ pub(crate) mod tests {
         assert_ne!(state_on(TerrainGroup::SHADE, at, sunny), DYING);
         assert_ne!(state_on(0, [0, 2000, 900], sunny), DYING, "the ground is too far down");
         // A fire 200 away reaches it, one 300 away does not.
-        let fire = |away: i32| {
-            move |frame: &mut FrameState| {
-                let mut object = frame.live.get(frame.player.expect("player")).expect("live").clone();
-                (object.name, object.position) = ("blaze".to_string(), [away, 2000, 0]);
-                let id = frame.live.spawn(object);
-                frame.hazards.insert(id, crate::switch_data::tests::fire());
-            }
-        };
+        let fire = |away: i32| move |frame: &mut FrameState| light_fire(frame, [away, 2000, 0]);
         assert_eq!(state_on(0, at, fire(200)), DYING);
         assert_ne!(state_on(0, at, fire(300)), DYING);
+    }
+
+    /// Throw a vampire from `from` along +y, and a bit aside with `aside`.
+    /// Returns where it lands and whether it burns then.
+    fn throw_from(from: [i32; 3], aside: i64, set: impl FnOnce(&mut FrameState)) -> ([i32; 3], bool) {
+        use crate::engine::monster_hurt::GRABBED;
+        let (mut frame, vampire) = vampire_on(0, from);
+        set(&mut frame);
+        frame.monsters.get_mut(&vampire).expect("vampire").switch(GRABBED);
+        tick(&mut frame, 1);
+        frame.throw_monster(vampire, 0x400 + aside, crate::engine::grip::THROW_POWER);
+        let mut index = 2;
+        while index < 300 && (index < 5 || frame.flights.contains_key(&vampire)) {
+            tick(&mut frame, index);
+            index += 1;
+        }
+        let burns = frame.monsters[&vampire].bleeding().iter().any(|what| matches!(what, crate::engine::blood::Bleeding::Fire(_)));
+        (frame.live.get(vampire).expect("vampire").position, burns)
+    }
+
+    #[test]
+    fn a_throw_toward_a_fire_is_aimed_at_it() {
+        let fire = |frame: &mut FrameState| light_fire(frame, [0, 2000, 200]);
+        let (at, burns) = throw_from([0; 3], 100, fire);
+        assert!(burns && at[0].abs() < 100 && (at[1] - 2000).abs() < 250, "{at:?}");
+        // Without it, or too far aside, it falls short and is not hurt.
+        assert!(matches!(throw_from([0; 3], 100, |_| ()), ([_, ..1500, _], false)));
+        assert!(matches!(throw_from([0; 3], 400, fire), ([_, ..1500, _], false)));
+    }
+
+    #[test]
+    fn a_body_thrown_against_a_wall_in_the_sun_burns() {
+        let (at, burns) = throw_from([0, 2400, 0], 0, |_| ());
+        assert!(burns && (2400..3000).contains(&at[1]), "{at:?}");
     }
 
     /// Raziel at the origin looking along +y throws a staff at a monster
