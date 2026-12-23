@@ -26,6 +26,7 @@ pub mod collision;
 // The shipped voice timeline behind `--cutscene` (`docs/notes/cutscene-player.md`).
 #[allow(dead_code)]
 pub mod cutscene;
+pub mod display;
 pub mod cast;
 /// Automatic cutscene trigger for a unit's primary `control == -1` script.
 #[allow(dead_code)]
@@ -58,6 +59,7 @@ pub mod gaze;
 /// The sounds of objects and places, and what plays them.
 pub mod noises;
 pub mod speakers;
+pub mod spiral;
 pub mod score;
 pub mod soundscape;
 /// What the voices say, written over the picture.

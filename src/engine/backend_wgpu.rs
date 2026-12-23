@@ -834,9 +834,6 @@ impl WgpuBackend {
                 return Ok(());
             }
         };
-        let view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
         let shown = frame.texture.create_view(&wgpu::TextureViewDescriptor { format: Some(format), ..Default::default() });
         let mut encoder = self
             .device

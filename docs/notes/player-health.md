@@ -212,10 +212,36 @@ yet, so the others do nothing.
 **`train2`**: its way out opens when he is full. The first soul leaves him at
 40100, and 10 a frame then need 200 s. The `saggot` there does not help.
 
+## 5c. The health on the screen (CONFIRMED)
+
+A spiral of light, in the lower right corner. `src/engine/spiral.rs` has its shape
+and `src/engine/display.rs` draws it. Points are 1/240 of the height, in both
+directions.
+
+| Fact | Value |
+|---|---|
+| Middle | 40 points from the right side, 200 from the top |
+| Band | 64 pieces. The radius begins at 2 points and grows 1088/4096 with each. The band reaches 1.75 points to each side. It ends in a point |
+| Turn | 128/4096 of a turn for each piece; 32 more for each bar after the first (up to 224), 4 for each frame |
+| Spectral realm | it has corners: straight sides of 6 pieces. The side grows or shrinks by one piece a frame when he shifts. Only then the new bar shows |
+| Value | the pieces up to `value / (full / 64)` are lit, the next one in part |
+| Colours, lit | (105,127,126), (93,112,110), (78,96,93), (93,112,110), 4 pieces each, edges (11,24,36). They move one piece a frame |
+| Colours, spectral and not full | green (0,127,0), (0,112,0), (0,95,0), edges (0,34,0). They stand still |
+| Colours, empty | (10,21,0) material, (5,10,0) spectral |
+| Light behind it | 16 sides, from (0,32,0) in the middle to nothing. Radius 1.8 times (half its width * 320/512 + 2). Not in the spectral realm unless it is full |
+| Drawing | colours count double and are added; the band hides 58/255 of the picture |
+
+A script hides it with `game.4A(11, n)`, n < 0, and shows it with n > 0. A new
+game begins with it hidden, until the opening scene of `under1` ends. It stays in
+a pause.
+
+Not done: with more than one bar, the original goes back to the shape of one while
+a shift to the material realm runs.
+
 ## 6. Not reproduced / UNKNOWN
 
 - The planar portal's script-message alternative (ability bit `0x40`), the
   disabled-instance test and the exact measuring point.
 - The hit clip and knock-back, the respawn position, the `+0x1C8`
   environmental source, and the low-health warning.
-- The health HUD.
+- The sound of a low bar.

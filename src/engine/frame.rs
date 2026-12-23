@@ -782,6 +782,7 @@ impl FrameState {
 
     /// The state of a unit that the player is not in.
     pub fn without_player(world: World) -> Self {
+        let unit = world.level.name.clone();
         let player_health = crate::engine::player_health::Health::for_unit(
             &world.level.name,
             crate::engine::realm::Plane::Material,
@@ -798,7 +799,7 @@ impl FrameState {
             puppet: None,
             gaze: Gaze::default(),
             player_shine: Shine::default(),
-            fade: Fade::default(),
+            fade: Fade::first(&unit),
             shake: Shake::default(),
             scene_cues: Vec::new(),
             sound_orders: Vec::new(),
@@ -1461,6 +1462,11 @@ impl FrameState {
                 && PLANAR_PORTALS.iter().any(|name| object.name.eq_ignore_ascii_case(name))
                 && at_portal(position, object.position)
         })
+    }
+
+    /// What the health display shows, unless a script hides it.
+    pub fn health_bar(&self) -> Option<crate::engine::spiral::Bar> {
+        (!self.fade.hides_display()).then(|| self.player_health.bar(self.realm.player_plane()))
     }
 
     /// Raziel's health value (`player-health.md`). Not folded.

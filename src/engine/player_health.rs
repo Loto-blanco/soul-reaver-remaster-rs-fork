@@ -13,6 +13,7 @@
 
 use crate::engine::player_physics::TIME_MULT_PER_TICK;
 use crate::engine::realm::Plane;
+use crate::engine::spiral::Bar;
 
 /// One full bar.
 pub const BAR: i64 = 100_000;
@@ -169,6 +170,14 @@ impl Health {
         match plane {
             Plane::Spectral => BAR,
             Plane::Material => (self.upgrades + 1) * BAR,
+        }
+    }
+
+    /// The bar that the screen shows in `plane`.
+    pub fn bar(&self, plane: Plane) -> Bar {
+        match plane {
+            Plane::Spectral => Bar { bars: 0, value: self.value, full: BAR },
+            Plane::Material => Bar { bars: self.upgrades as i32, value: self.value - BAR, full: self.upgrades * BAR },
         }
     }
 

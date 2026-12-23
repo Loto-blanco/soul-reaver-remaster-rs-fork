@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use egui::{Align, Color32, FontData, FontDefinitions, FontFamily, FontId, Rect, pos2, vec2};
+use egui::{FontData, FontDefinitions, FontFamily};
 
 use crate::engine::backend_wgpu::{Overlay, WgpuBackend};
 use crate::engine::cutscene::{self, Cue};
@@ -38,71 +38,9 @@ impl Spoken {
     }
 }
 
-/// Writes text at the bottom of a window.
-pub struct Subtitles {
-    ctx: egui::Context,
-    painter: egui_wgpu::Renderer,
-}
-
-impl Subtitles {
-    pub fn new(backend: &WgpuBackend) -> Self {
-        let ctx = egui::Context::default();
-        if let Some(fonts) = fonts(cutscene::language()) {
-            ctx.set_fonts(fonts);
-        }
-        let painter = egui_wgpu::Renderer::new(backend.device(), backend.format(), egui_wgpu::RendererOptions::default());
-        Self { ctx, painter }
-    }
-
-    /// Lay `text` out for a window of `width` by `height` pixels, and an advice
-    /// with how far in it is.
-    pub fn write<'a>(&'a mut self, backend: &WgpuBackend, text: &str, advice: Option<(String, f32)>, [width, height]: [u32; 2]) -> Layer<'a> {
-        let size = vec2(width as f32, height as f32);
-        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)), ..Default::default() };
-        // The quotes of the files are kept escaped for the text output.
-        let text = text.replace("\\\"", "\"");
-        let output = self.ctx.run_ui(input, |ui| {
-            if let Some((advice, risen)) = &advice {
-                write_advice(ui.painter(), size, advice, *risen);
-            }
-            let letters = (size.y / 22.0).max(12.0);
-            let mut job = egui::text::LayoutJob::simple(text.clone(), FontId::proportional(letters), Color32::PLACEHOLDER, size.x * 0.8);
-            job.halign = Align::Center;
-            let painter = ui.painter().with_clip_rect(Rect::EVERYTHING);
-            let lines = painter.layout_job(job);
-            let at = pos2(size.x / 2.0, size.y * 0.94 - lines.size().y);
-            let edge = (letters / 14.0).max(1.0);
-            for aside in [vec2(-edge, 0.0), vec2(edge, 0.0), vec2(0.0, -edge), vec2(0.0, edge), vec2(edge, edge)] {
-                painter.galley(at + aside, lines.clone(), Color32::BLACK);
-            }
-            painter.galley(at, lines, Color32::from_rgb(236, 232, 220));
-        });
-        Layer::of(&mut self.painter, &self.ctx, backend, output, [width, height])
-    }
-}
-
-/// An advice slides in from under the picture to five sixths of its height, on
-/// a dark strip with pointed ends. The original places it on a screen of 512 by
-/// 240 points.
-fn write_advice(painter: &egui::Painter, size: egui::Vec2, text: &str, risen: f32) {
-    let painter = painter.with_clip_rect(Rect::EVERYTHING);
-    let point = size.y / 240.0;
-    let font = FontId::proportional((point * 11.0).max(12.0));
-    let mut job = egui::text::LayoutJob::simple(text.to_string(), font, Color32::from_gray(236), size.x * 0.8);
-    job.halign = Align::Center;
-    let letters = painter.layout_job(job);
-    let middle = pos2(size.x / 2.0, (252.0 - 52.0 * risen + 6.0) * point);
-    let half = vec2(letters.size().x / 2.0 + 10.0 * point, letters.size().y / 2.0 + point);
-    let tip = half.x + 7.0 * point;
-    let strip = [(-tip, 0.0), (-half.x, -half.y), (half.x, -half.y), (tip, 0.0), (half.x, half.y), (-half.x, half.y)];
-    let strip = strip.map(|(x, y)| middle + vec2(x, y)).to_vec();
-    painter.add(egui::Shape::convex_polygon(strip, Color32::from_black_alpha(190), egui::Stroke::NONE));
-    painter.galley(middle - vec2(0.0, letters.size().y / 2.0), letters, Color32::PLACEHOLDER);
-}
-
 /// The letters of Chinese and Japanese come from the system's fonts: the usual
 /// ones do not have them.
-fn fonts(language: &str) -> Option<FontDefinitions> {
+pub fn fonts(language: &str) -> Option<FontDefinitions> {
     let file = match language {
         "CN" => "msyh.ttc",
         "JA" => "msgothic.ttc",
