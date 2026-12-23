@@ -1050,7 +1050,7 @@ impl EventRuntime {
                     (Kind::Camera, 0x68 | 0x69, _) => Some(Val::Num(self.camera_roll)),
                     (Kind::Camera, 0x47, _) => Some(Val::Num(self.camera_distance)),
                     // What is near him to use is only known in part.
-                    (Kind::Game, 0x9A, _) => Some(Val::Flags(0)),
+                    (Kind::Game, 0x9A, _) => Some(Val::Flags(self.view.near)),
                     (Kind::Game, 0x9B, _) => Some(Val::Flags(self.view.done)),
                     (Kind::Game, 0x9D, _) => Some(Val::Num(self.hint.map_or(-1, |hint| hint.number))),
                     (Kind::Game, attr, _) if attr != 0x42 => {
@@ -1531,13 +1531,14 @@ mod tests {
         assert!(him(&events, 0x2B, group()));
         events.ground = Some(8);
         assert!(!him(&events, 0x2B, group()));
-        events.view = PlayerView { unit: Some(-9231), doing: PlayerView::SWIMS, done: PlayerView::FED, full: true };
+        events.view = PlayerView { unit: Some(-9231), doing: PlayerView::SWIMS, done: PlayerView::FED, near: 1 << 3, full: true };
         assert!(him(&events, 0x97, StepOp::PushObj { index: 3, kind: Kind::Ins1 }));
         assert!(him(&events, 0x13, StepOp::PushConst(18)));
         assert!(!him(&events, 0x13, StepOp::PushConst(0)), "a number names a flag");
         assert!(him(&events, 0x9F, StepOp::PushConst(1)));
         let game = |events: &EventRuntime, attr, number| ask(events, Kind::Game, attr, StepOp::PushConst(number));
         assert!(game(&events, 0x9B, 12) && !game(&events, 0x9B, 15));
+        assert!(game(&events, 0x9A, 3) && !game(&events, 0x9A, 0), "a door near him");
         // An advice comes in, stays, and leaves only once it is all there.
         assert!(game(&events, 0x9D, -1));
         events.order_hint(0x8E, 4);

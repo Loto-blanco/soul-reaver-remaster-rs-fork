@@ -1,0 +1,118 @@
+//! What Raziel has near him to use, and what he has done at least once: the
+//! scripts of the tutorial ask for both (`docs/notes/event-runtime.md`).
+
+use super::{FrameState, PlayerView};
+use crate::engine::blocks;
+use crate::engine::hint::Hint;
+use crate::engine::realm::Plane;
+use crate::engine::weapons::TossStage;
+use crate::engine::player_health;
+
+/// Bits of both words. A bit of the first is on while he could do it here.
+pub const BLOCK: u32 = 1 << 0;
+pub const ROLL: u32 = 1 << 1;
+pub const SWITCH: u32 = 1 << 2;
+pub const DOOR: u32 = 1 << 3;
+pub const WEAPON: u32 = 1 << 4;
+pub const MONSTER: u32 = 1 << 5;
+pub const STUNNED: u32 = 1 << 6;
+pub const SPEAR: u32 = 1 << 7;
+pub const TORCH: u32 = 1 << 8;
+pub const AIM: u32 = 1 << 9;
+pub const GATE: u32 = 1 << 11;
+pub const PORTAL: u32 = 1 << 13;
+
+/// The mark in the middle of a warp gate, and how near it he has to be.
+const GATE_MARK: &str = "warpg";
+const GATE_REACH: i64 = 0x100;
+/// How near a monster counts, and how far above or below.
+const MONSTER_REACH: i64 = 0x780;
+const MONSTER_HEIGHT: i64 = 0x200;
+/// The advice to shift, which no script shows.
+const SHIFT_ADVICE: i32 = 12;
+
+impl FrameState {
+    /// What he could do where he stands.
+    pub(super) fn near(&self) -> u32 {
+        let (Some(player), Some(at)) = (self.player, self.player_position()) else { return 0 };
+        let mut near = 0;
+        let mut mark = |bit, there: bool| near |= if there { bit } else { 0 };
+        let material = self.realm.player_plane() == Plane::Material;
+        let free = self.player_grounded
+            && self.player_jump.is_none()
+            && self.player_swing.is_none()
+            && self.player_use.is_none()
+            && self.player_hold.is_none()
+            && self.player_lift.is_none()
+            && self.player_devour.is_none()
+            && self.player_grip.is_none()
+            && self.player_stab.is_none();
+        let stands = free && !self.player_crouching && !self.player_moving && self.player_toss.is_none();
+        let block = |kind, reach, height| self.block_in_front(at, kind, reach, height).is_some();
+        mark(BLOCK, stands && block(blocks::PUSHED, blocks::GRAB_REACH, blocks::GRAB_HEIGHT));
+        mark(ROLL, free && self.player_crouching && block(blocks::FLIPPED, blocks::FLIP_REACH, blocks::FLIP_HEIGHT));
+        if let Some(id) = self.switch_in_reach(at).filter(|_| stands) {
+            mark(if self.switches[&id].is_door() { DOOR } else { SWITCH }, true);
+        }
+        let empty = self.player_held.is_none();
+        mark(WEAPON, free && empty && material && !self.player_crouching && self.weapon_in_reach(at).is_some());
+        mark(MONSTER, self.monster_in_reach(at));
+        mark(STUNNED, empty && material && self.monster_to_grab(at).is_some());
+        if let Some(weapon) = self.held_weapon().filter(|weapon| material && (weapon.pierces() || weapon.sets_fire()))
+            && self.monster_to_stab(at).is_some()
+        {
+            mark(if weapon.sets_fire() { TORCH } else { SPEAR }, true);
+        }
+        mark(AIM, self.player_toss.is_some());
+        mark(GATE, self.at_warp_gate(at));
+        mark(PORTAL, !material && self.player_at_planar_portal(player));
+        near
+    }
+
+    fn monster_in_reach(&self, at: [i32; 3]) -> bool {
+        self.monsters.iter().any(|(id, brain)| {
+            !brain.defeated()
+                && !self.cast.away(*id)
+                && self.live.get(*id).is_ok_and(|live| {
+                    let gap = [0, 1, 2].map(|axis| i64::from(live.position[axis] - at[axis]));
+                    player_health::approx_distance(gap[0], gap[1]) < MONSTER_REACH && gap[2].abs() < MONSTER_HEIGHT
+                })
+        })
+    }
+
+    /// Whether he stands in the middle of a warp gate.
+    fn at_warp_gate(&self, at: [i32; 3]) -> bool {
+        let placed = &self.world.placed;
+        placed.by_name(GATE_MARK).iter().filter_map(|&slot| placed.record(slot)).any(|object| {
+            let gap = [0, 1, 2].map(|axis| i64::from(i32::from(object.position[axis]) - at[axis]).pow(2));
+            gap.iter().sum::<i64>() < GATE_REACH.pow(2)
+        })
+    }
+
+    /// Remember what he is doing now.
+    pub(super) fn note_deeds(&mut self) {
+        let mut note = |bit, does: bool| self.player_deeds |= if does { bit } else { 0 };
+        note(BLOCK, self.player_hold.is_some_and(|hold| !hold.struck));
+        note(ROLL, self.player_hold.is_some_and(|hold| hold.struck));
+        if let Some(switch) = self.player_use.as_ref().and_then(|used| self.switches.get(&used.target())) {
+            note(if switch.is_door() { DOOR } else { SWITCH }, true);
+        }
+        note(WEAPON, self.player_lift.as_ref().is_some_and(|lift| !lift.dropping));
+        note(MONSTER, self.player_swing.is_some());
+        note(STUNNED, self.player_grip.is_some());
+        note(SPEAR, self.player_stab.as_ref().is_some_and(|stab| !stab.torch));
+        note(TORCH, self.player_stab.as_ref().is_some_and(|stab| stab.torch));
+        note(AIM, self.player_toss.as_ref().is_some_and(|toss| toss.stage == TossStage::Throw));
+    }
+
+    /// The advice that the game shows by itself: by a portal, until he has
+    /// shifted at one.
+    pub(super) fn advise(&mut self, view: &PlayerView) {
+        let wanted = view.near & PORTAL != 0 && view.done & PORTAL == 0;
+        match &mut self.hint {
+            None if wanted => self.hint = Some(Hint::new(SHIFT_ADVICE, view.unit)),
+            Some(hint) if hint.number == SHIFT_ADVICE && !wanted => hint.leave(),
+            _ => {}
+        }
+    }
+}

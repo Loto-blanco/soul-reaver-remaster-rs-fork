@@ -122,6 +122,8 @@ enum PlayerJump {
 /// it (only used for souls).
 const WAITS: u32 = 8;
 
+mod near;
+
 /// What a script can ask about Raziel, wherever he is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PlayerView {
@@ -131,6 +133,8 @@ pub struct PlayerView {
     pub doing: u32,
     /// Bits of what he has done at least once.
     pub done: u32,
+    /// Bits of what he could do here ([`near`]).
+    pub near: u32,
     /// Whether his health is full.
     pub full: bool,
 }
@@ -747,6 +751,8 @@ pub struct FrameState {
     guest_view: Option<PlayerView>,
     /// The advice on the screen. Raziel takes it along from unit to unit.
     hint: Option<Hint>,
+    /// What he has done at least once.
+    player_deeds: u32,
     guest_damage: i64,
 }
 
@@ -875,6 +881,7 @@ impl FrameState {
             guest: None,
             guest_view: None,
             hint: None,
+            player_deeds: 0,
             guest_damage: 0,
         };
         if Realm::is_underworld_unit(&state.world.level.name) {
@@ -2019,7 +2026,7 @@ impl FrameState {
         if self.player_swing.is_some() {
             doing |= PlayerView::STRIKES;
         }
-        let mut done = 0;
+        let mut done = self.player_deeds;
         if self.player_health.fed() {
             done |= PlayerView::FED;
         }
@@ -2027,7 +2034,7 @@ impl FrameState {
             done |= PlayerView::PERISHED;
         }
         let full = self.player_health.is_full(self.realm.player_plane());
-        self.guest_view.unwrap_or(PlayerView { unit: self.world.level.unit_id, doing, done, full })
+        self.guest_view.unwrap_or(PlayerView { unit: self.world.level.unit_id, doing, done, near: self.near(), full })
     }
 
     /// The terrain group of the floor he stands on. In the air there is none.
@@ -2445,7 +2452,7 @@ impl FrameState {
     /// him takes it; then he holds it, turns with the stick, and the button
     /// again throws it. Returns whether he is in it.
     fn tick_grip(&mut self) -> bool {
-        use crate::engine::grip::{Stage, ARC, HEIGHT, HELD_AHEAD, REACH, THROW_POWER};
+        use crate::engine::grip::{Stage, HELD_AHEAD, THROW_POWER};
         let moves = Arc::clone(&self.player_moves);
         let (Some(grips), Some(feet)) = (moves.grips.as_ref(), self.player_position()) else { return false };
         let facing = self.player_facing.unwrap_or(1024);
@@ -2494,15 +2501,7 @@ impl FrameState {
         if !free || !pressed {
             return false;
         }
-        let near = self.monsters.iter().filter(|(_, brain)| brain.grabbable()).find_map(|(id, _)| {
-            let at = self.live.get(*id).ok()?.position;
-            let gap = [0, 1].map(|axis| i64::from(at[axis] - feet[axis]));
-            let distance = crate::engine::player_health::approx_distance(gap[0], gap[1]);
-            let toward = crate::engine::perception::facing_toward(feet, at) - 0x400;
-            let off = crate::engine::player_physics::angle_diff(facing, toward).abs();
-            (distance < REACH && i64::from(at[UP] - feet[UP]).abs() < HEIGHT && off < ARC).then_some(*id)
-        });
-        let Some(id) = near else { return false };
+        let Some(id) = self.monster_to_grab(feet) else { return false };
         if let Some(brain) = self.monsters.get_mut(&id) {
             brain.grab(facing + 0x400 + 0x800);
         }
@@ -2512,12 +2511,76 @@ impl FrameState {
         true
     }
 
+    /// The stunned monster in front of him that he can take.
+    fn monster_to_grab(&self, feet: [i32; 3]) -> Option<LiveId> {
+        use crate::engine::grip::{ARC, HEIGHT, REACH};
+        let facing = self.player_facing.unwrap_or(1024);
+        self.monsters.iter().filter(|(_, brain)| brain.grabbable()).find_map(|(id, _)| {
+            let at = self.live.get(*id).ok()?.position;
+            let gap = [0, 1].map(|axis| i64::from(at[axis] - feet[axis]));
+            let distance = crate::engine::player_health::approx_distance(gap[0], gap[1]);
+            let toward = crate::engine::perception::facing_toward(feet, at) - 0x400;
+            let off = crate::engine::player_physics::angle_diff(facing, toward).abs();
+            (distance < REACH && i64::from(at[UP] - feet[UP]).abs() < HEIGHT && off < ARC).then_some(*id)
+        })
+    }
+
+    /// The nearest weapon on the floor that he can pick up.
+    fn weapon_in_reach(&self, feet: [i32; 3]) -> Option<(i64, LiveId, u8)> {
+        use crate::engine::weapons::{ABOVE, BELOW, REACH};
+        self
+            .weapons
+            .iter()
+            .filter(|(id, weapon)| weapon.liftable() && !self.missiles.contains_key(id))
+            .filter_map(|(&id, weapon)| {
+                let at = self.live.get(id).ok()?.position;
+                if self.skewers.get(&id).is_some_and(|body| !self.lies_dead(*body)) {
+                    return None;
+                }
+                let gap = [0, 1].map(|axis| i64::from(at[axis] - feet[axis]));
+                let distance = crate::engine::player_health::approx_distance(gap[0], gap[1]);
+                let rise = at[UP] - feet[UP];
+                (distance < REACH && (BELOW..ABOVE).contains(&rise)).then_some((distance, id, weapon.class))
+            })
+            .min()
+    }
+
+    /// The vampire that the weapon in his hand could finish, how far it is,
+    /// where, and which way.
+    fn monster_to_stab(&self, feet: [i32; 3]) -> Option<(i64, LiveId, [i32; 3], i64)> {
+        use crate::engine::weapons::{STAB_ABOVE, STAB_BELOW, STAB_REACH};
+        let facing = self.player_facing.unwrap_or(1024);
+        self
+            .monsters
+            .iter()
+            .filter(|(id, brain)| brain.open_to_a_stab() && self.awake(brain) && !self.cast.away(**id))
+            .filter_map(|(&id, _)| {
+                let at = self.live.get(id).ok()?.position;
+                let distance = crate::engine::player_health::approx_distance(i64::from(at[0] - feet[0]), i64::from(at[1] - feet[1]));
+                let toward = perception::facing_toward(feet, at) - 0x400;
+                let off = crate::engine::player_physics::angle_diff(facing, toward).abs();
+                let level = (STAB_BELOW..STAB_ABOVE).contains(&(at[UP] - feet[UP]));
+                (distance < STAB_REACH && level && off < crate::engine::grip::ARC).then_some((distance, id, at, toward))
+            })
+            .min()
+    }
+
+    /// The nearest door or switch that he can work from `at`.
+    fn switch_in_reach(&self, at: [i32; 3]) -> Option<LiveId> {
+        let facing = (self.player_facing.unwrap_or(1024) + 0x400) & 0xfff;
+        let near = |(&id, switch): (&LiveId, &Switch)| {
+            let object = self.live.get(id).ok().filter(|_| !switch.busy())?;
+            Some((switch.within_reach(object.position, at, facing)?, id))
+        };
+        self.switches.iter().filter_map(near).min().map(|(_, id)| id)
+    }
+
     /// His weapon (`docs/notes/weapons.md`): the action button picks up a
     /// liftable one lying near his feet, a crouch press puts the held one
     /// down, and the held one stays in his hand. `true` when the action
     /// press of this tick went to a pick-up.
     fn tick_lift(&mut self) -> bool {
-        use crate::engine::weapons::{Lift, ABOVE, BELOW, REACH};
+        use crate::engine::weapons::Lift;
         let moves = Arc::clone(&self.player_moves);
         let Some(feet) = self.player_position() else { return false };
         let mut taken = false;
@@ -2543,22 +2606,7 @@ impl FrameState {
             && self.realm.player_plane() == crate::engine::realm::Plane::Material
             && self.current_input.is_pressed(InputButton::Action)
         {
-            let near = self
-                .weapons
-                .iter()
-                .filter(|(id, weapon)| weapon.liftable() && !self.missiles.contains_key(id))
-                .filter_map(|(&id, weapon)| {
-                    let at = self.live.get(id).ok()?.position;
-                    if self.skewers.get(&id).is_some_and(|body| !self.lies_dead(*body)) {
-                        return None;
-                    }
-                    let gap = [0, 1].map(|axis| i64::from(at[axis] - feet[axis]));
-                    let distance = crate::engine::player_health::approx_distance(gap[0], gap[1]);
-                    let rise = at[UP] - feet[UP];
-                    (distance < REACH && (BELOW..ABOVE).contains(&rise)).then_some((distance, id, weapon.class))
-                })
-                .min();
-            if let Some((_, id, class)) = near {
+            if let Some((_, id, class)) = self.weapon_in_reach(feet) {
                 self.climb_plays += 1;
                 self.player_lift = Lift::start(&moves, class, false, self.climb_plays);
                 self.player_held = Some(id);
@@ -2602,7 +2650,7 @@ impl FrameState {
     /// front of him that is stunned or has not noticed him. Returns whether
     /// he is doing it.
     fn tick_stab(&mut self) -> bool {
-        use crate::engine::weapons::{Stab, STAB_ABOVE, STAB_APART, STAB_BELOW, STAB_REACH};
+        use crate::engine::weapons::{Stab, STAB_APART};
         let moves = Arc::clone(&self.player_moves);
         let (Some(feet), Some(player)) = (self.player_position(), self.player) else { return false };
         // The one under way, or the one the weapon in his hand would do.
@@ -2660,21 +2708,7 @@ impl FrameState {
         if !ready || !pressed {
             return false;
         }
-        let facing = self.player_facing.unwrap_or(1024);
-        let near = self
-            .monsters
-            .iter()
-            .filter(|(id, brain)| brain.open_to_a_stab() && self.awake(brain) && !self.cast.away(**id))
-            .filter_map(|(&id, _)| {
-                let at = self.live.get(id).ok()?.position;
-                let distance = crate::engine::player_health::approx_distance(i64::from(at[0] - feet[0]), i64::from(at[1] - feet[1]));
-                let toward = perception::facing_toward(feet, at) - 0x400;
-                let off = crate::engine::player_physics::angle_diff(facing, toward).abs();
-                let level = (STAB_BELOW..STAB_ABOVE).contains(&(at[UP] - feet[UP]));
-                (distance < STAB_REACH && level && off < crate::engine::grip::ARC).then_some((distance, id, at, toward))
-            })
-            .min();
-        let Some((_, id, at, toward)) = near else { return false };
+        let Some((_, id, at, toward)) = self.monster_to_stab(feet) else { return false };
         let facing = toward & 0xfff;
         let end = step_ahead(at, facing + 0x800, apart);
         let body = self.player_body;
@@ -3450,6 +3484,9 @@ impl FrameState {
         }
         if self.guest_view.is_none() {
             self.hint = self.hint.and_then(|hint| hint.tick(self.world.level.unit_id, self.puppet.is_some()));
+            self.note_deeds();
+            let view = self.player_view();
+            self.advise(&view);
         }
         // The scripts begin when everything they name is there.
         if self.spawn_queue.is_empty()
@@ -3856,11 +3893,7 @@ impl FrameState {
             }
             return Some([0; 2]);
         }
-        let near = |(&id, switch): (&LiveId, &Switch)| {
-            let object = self.live.get(id).ok().filter(|_| !switch.busy())?;
-            Some((switch.within_reach(object.position, at, facing)?, id))
-        };
-        let (_, id) = self.switches.iter().filter_map(near).min()?;
+        let id = self.switch_in_reach(at)?;
         let object = self.live.get(id).ok()?;
         let (name, place, yaw) = (object.name.clone(), object.position, object.rotation[2]);
         let switch = self.switches.get_mut(&id)?;
@@ -4148,6 +4181,9 @@ impl FrameState {
         if self.current_input.is_pressed(InputButton::Shift)
             && self.player_health.can_shift_from(plane, self.player_at_planar_portal(player))
         {
+            if plane == crate::engine::realm::Plane::Spectral {
+                self.player_deeds |= near::PORTAL;
+            }
             self.realm.request_shift();
             self.player_health.shifted_from(plane);
             self.cue(self.player_position().map(Cue::shift));
@@ -6367,6 +6403,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_block_near_him_is_told_and_so_is_that_he_has_held_one() {
+        let (mut frame, _) = with_block(500, 5000);
+        use super::near;
+        let seen = |frame: &FrameState| (frame.player_view().near & near::BLOCK, frame.player_view().done & near::BLOCK);
+        assert_eq!(seen(&frame), (near::BLOCK, 0));
+        frame.queue_input(InputEvent::press(InputButton::Action));
+        tick(&mut frame, 1);
+        tick(&mut frame, 2);
+        assert_eq!(seen(&frame), (0, near::BLOCK));
+        let (frame, _) = with_block(1500, 5000);
+        assert_eq!(seen(&frame), (0, 0), "too far");
+    }
+
+    #[test]
+    fn he_is_at_a_warp_gate_only_in_its_middle() {
+        use super::near;
+        for (at, there) in [([0, 200, 0], near::GATE), ([0, 300, 0], 0), ([0, 0, 300], 0)] {
+            let mut world = portal_world("test", [0, 100, 0]);
+            let both = [record("raziel", [0, 0, 0]), record("warpg", at)];
+            let both = both.iter().map(crate::engine::placed::PlacedObject::from_record).collect();
+            world.placed = crate::engine::placed::PlacedDb::from_records(both);
+            let mut frame = FrameState::new(world);
+            tick(&mut frame, 0);
+            assert_eq!(frame.player_view().near & near::GATE, there, "{at:?}");
+        }
+    }
+
+    #[test]
     fn he_takes_hold_of_a_block_in_front_and_pushes_it_one_square() {
         let (mut frame, id) = with_block(500, 5000);
         frame.queue_input(InputEvent::press(InputButton::Action));
@@ -7622,8 +7686,10 @@ pub(crate) mod tests {
             tick(&mut frame, index);
         }
         assert_eq!(frame.realm().settled(), Some(Plane::Spectral));
+        assert_eq!(frame.hint().map(|hint| hint.number), Some(12), "the game says that he can shift here");
         frame.queue_input(InputEvent::press(InputButton::Shift));
         tick(&mut frame, 110);
+        assert_ne!(frame.player_view().done & super::near::PORTAL, 0);
         assert_eq!(frame.realm().player_plane(), Plane::Material, "now the portal works");
     }
 

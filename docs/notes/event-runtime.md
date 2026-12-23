@@ -70,8 +70,8 @@ its objects on its own, so a value belongs to the object's authored id.
 | `player.97 == unit` | he is in that unit, asked by the units around too | CONFIRMED |
 | `player.13 == n` | bit `n` of what he does now: 5 the start of a running jump, 18 swims, 29 strikes | CONFIRMED |
 | `player.9F` | his health is full | CONFIRMED |
-| `game.9B == n` | bit `n` of what he did at least once: 12 ate a soul (also set when the game does not start in an `under*` unit), 15 ran out of spectral health | CONFIRMED |
-| `game.9A == n` | bit `n` of what he could do here. Not answered yet: never true | CONFIRMED |
+| `game.9B == n` | bit `n` of what he did at least once: 12 ate a soul (also set when the game does not start in an `under*` unit), 15 ran out of spectral health; the rest below | CONFIRMED |
+| `game.9A == n` | bit `n` of what he could do here (below) | CONFIRMED |
 | `game.9D == n` | the number of the advice on the screen, `-1` without one | CONFIRMED |
 | `object.92` | it was there and is no more: dead, broken or eaten | CONFIRMED |
 
@@ -79,6 +79,25 @@ its objects on its own, so a value belongs to the object's authored id.
 - `game.8E = n` shows an advice and `game.9C = n` takes that one away, once it is
   all there. See [advice](advice.md).
 - `object.3E = 1` makes an object whose record has the flag `8`, which waits for it.
+
+The two words `game.9A` and `game.9B` share their bits. The first is worked out
+again every frame. The second only grows (`engine::frame::near`):
+
+| Bit | He could, or he did |
+|---|---|
+| 0 | hold a block, standing |
+| 1 | roll a block over, crouching |
+| 2, 3 | work a switch; work a door |
+| 4 | pick up a weapon, with empty hands, in the material realm |
+| 5 | a monster nearer than 1920 and 512 up or down; he has attacked |
+| 6 | grab a stunned monster, with empty hands |
+| 7, 8 | run a stunned vampire through; set it on fire with the torch in his hand |
+| 9 | aim the weapon in his hand; he has thrown it |
+| 11 | use a warp gate: nearer than 256 to its `warpg` mark |
+| 13 | shift at a portal, from the spectral realm |
+| 10, 14, 16 | use his force, slow a glide, go through a gate: not answered yet |
+
+All CONFIRMED. The last three wait for those moves.
 
 Two levels at the start depend on this. In `under3` Raziel steps on the platform of
 the warp gate; its scene opens the invisible wall in front of the way out. In
