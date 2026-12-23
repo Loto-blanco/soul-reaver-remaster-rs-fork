@@ -724,6 +724,25 @@ impl CollisionMesh {
         end
     }
 
+    /// The face of a room under the feet at `at`, by its place in `faces`, and
+    /// its height: the highest one within the reach of the ground probe.
+    pub fn floor_under(vertices: &[[i32; 3]], faces: &[[u32; 3]], at: [i32; 3]) -> Option<(usize, i32)> {
+        let point = horizontal_of(at).map(|axis| i64::from(axis) * SUBUNITS);
+        let heights = faces.iter().enumerate().filter_map(|(number, face)| {
+            let [a, b, c] = face.map(|corner| vertices.get(corner as usize).copied());
+            let corners = [a?, b?, c?];
+            let normal = face_normal(corners[0], corners[1], corners[2]);
+            if classify_face(corners[0], corners[1], corners[2]) != FaceClass::Floor {
+                return None;
+            }
+            let floor = FloorTriangle { vertices: corners, normal, flags: 0 };
+            Some((number, to_world(floor.height_at(point[0], point[1])?)))
+        });
+        heights
+            .filter(|(_, height)| (at[UP] - PLAYER_PROBE_DOWN..=at[UP] + MAX_STEP_UP_UNITS).contains(height))
+            .max_by_key(|(number, height)| (*height, std::cmp::Reverse(*number)))
+    }
+
     /// Highest surface at horizontal point `(h0, h1)` that is at or below
     /// `max_up`, in integer world units.
     ///

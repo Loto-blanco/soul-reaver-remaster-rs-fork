@@ -118,6 +118,31 @@ enum PlayerJump {
     Glide { target: i64, ticks: u32, lean: i8 },
 }
 
+/// A placed record's flag: the object is not made with the unit, a script makes
+/// it (only used for souls).
+const WAITS: u32 = 8;
+
+/// What a script can ask about Raziel, wherever he is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PlayerView {
+    /// The unit he is in.
+    pub unit: Option<i16>,
+    /// Bits of what he does now.
+    pub doing: u32,
+    /// Bits of what he has done at least once.
+    pub done: u32,
+    /// Whether his health is full.
+    pub full: bool,
+}
+
+impl PlayerView {
+    pub const RUNNING_JUMP: u32 = 1 << 5;
+    pub const SWIMS: u32 = 1 << 18;
+    pub const STRIKES: u32 = 1 << 29;
+    pub const FED: u32 = 1 << 12;
+    pub const PERISHED: u32 = 1 << 15;
+}
+
 /// The clip Raziel's jump, fall or glide state switches to
 /// (`docs/notes/player-physics.md` §5e): presentation only, never folded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -718,6 +743,7 @@ pub struct FrameState {
     /// The player as the monsters of this unit see him from the next one
     /// (`engine::region`), and the damage they did to him.
     guest: Option<Prey>,
+    guest_view: Option<PlayerView>,
     guest_damage: i64,
 }
 
@@ -844,6 +870,7 @@ impl FrameState {
             realm: Realm::default(),
             player_health,
             guest: None,
+            guest_view: None,
             guest_damage: 0,
         };
         if Realm::is_underworld_unit(&state.world.level.name) {
@@ -1123,7 +1150,6 @@ impl FrameState {
         if Realm::is_underworld_unit(&self.world.level.name) {
             self.realm = Realm::settled_spectral();
         }
-        self.player_health.enter_unit(&self.world.level.name, self.realm.player_plane());
         if was.vertex_weight() != self.realm.vertex_weight() {
             self.apply_realm_geometry();
         }
@@ -1144,6 +1170,7 @@ impl FrameState {
             sight_point: moved(prey.sight_point),
             ..prey
         });
+        self.guest_view = Some(main.player_view());
         self.view = CullView { eye: moved(main.view.eye), radius: main.view.radius };
         self.run_tick(ObjectTick::step(main.tick_index))?;
         let damage = std::mem::take(&mut self.guest_damage);
@@ -1183,7 +1210,6 @@ impl FrameState {
         if Realm::is_underworld_unit(&world.level.name) {
             self.realm = Realm::settled_spectral();
         }
-        self.player_health.enter_unit(&world.level.name, self.realm.player_plane());
         self.world = world;
         match self.player {
             Some(player) => {
@@ -1305,6 +1331,13 @@ impl FrameState {
     /// The room as it is now: where the realm has its vertices, without the
     /// terrain groups that a script opened.
     fn rebuild_collision(&mut self) {
+        let vertices = self.room_vertices();
+        self.world.collision = CollisionMesh::of_room(&vertices, &self.world.room.solid_faces(), &self.world.room.solid_flags());
+        self.interaction.room_changed();
+    }
+
+    /// The vertices of the room where the realm has them.
+    fn room_vertices(&self) -> Vec<[i32; 3]> {
         let weight = self.realm.vertex_weight();
         let mut vertices = self.world.room.vertices.clone();
         for record in &self.world.morph.vertices {
@@ -1312,8 +1345,7 @@ impl FrameState {
                 *vertex = realm::morph_position(record, weight).map(i32::from);
             }
         }
-        self.world.collision = CollisionMesh::of_room(&vertices, &self.world.room.solid_faces(), &self.world.room.solid_flags());
-        self.interaction.room_changed();
+        vertices
     }
 
     /// Take the terrain groups as the scripts left them.
@@ -1965,9 +1997,49 @@ impl FrameState {
         self.player_hold.as_ref()
     }
 
+    /// What the scripts of any unit can ask about Raziel.
+    pub fn player_view(&self) -> PlayerView {
+        let mut doing = 0;
+        if matches!(self.player_jump, Some(PlayerJump::Prepare { kind: JumpKind::Running, .. })) {
+            doing |= PlayerView::RUNNING_JUMP;
+        }
+        if self.player_swim.is_some() {
+            doing |= PlayerView::SWIMS;
+        }
+        if self.player_swing.is_some() {
+            doing |= PlayerView::STRIKES;
+        }
+        let mut done = 0;
+        if self.player_health.fed() {
+            done |= PlayerView::FED;
+        }
+        if self.player_health.perished() {
+            done |= PlayerView::PERISHED;
+        }
+        let full = self.player_health.is_full(self.realm.player_plane());
+        self.guest_view.unwrap_or(PlayerView { unit: self.world.level.unit_id, doing, done, full })
+    }
+
+    /// The terrain group of the floor he stands on. In the air there is none.
+    pub fn player_ground(&self) -> Option<i16> {
+        let at = self.player_position().filter(|_| self.player_grounded)?;
+        let room = &self.world.room;
+        let faces = room.solid_faces();
+        let (face, _) = CollisionMesh::floor_under(&self.room_vertices(), &faces, at)?;
+        let number = room.solid_groups().nth(face)??;
+        room.groups.get(usize::from(number)).map(|group| group.id)
+    }
+
     /// Which record the spawn queued last is of, so that scripts can name it.
     pub fn cast_spawn(&mut self, slot: usize, flags: u32, manner: Manner) {
         if let Some(spawn) = self.spawn_queue.last_mut() {
+            if spawn.name == "soul" {
+                // One without a body: it floats where it is, and with this flag
+                // it is not there until a script calls it.
+                spawn.soul = Some(Soul::placed(spawn.position));
+                (spawn.monster, spawn.anchor) = (None, None);
+            }
+            let flags = if spawn.soul.is_some() && flags & WAITS != 0 { flags | crate::engine::cast::HIDDEN } else { flags };
             spawn.role = Some((slot, flags, manner));
         }
     }
@@ -2904,7 +2976,7 @@ impl FrameState {
         let mut eaten = Vec::new();
         for (id, soul) in &mut self.souls {
             let Ok(object) = self.live.get_mut(*id) else { continue };
-            object.visible = soul.spectral == spectral;
+            object.visible = soul.spectral == spectral && !self.cast.away(*id);
             if !object.visible || self.frozen {
                 continue;
             }
@@ -6549,6 +6621,44 @@ pub(crate) mod tests {
         let mut frame = FrameState::new(world);
         frame.set_player_moves(super::PlayerMoves { pelvis: 317, ..Default::default() });
         frame
+    }
+
+    #[test]
+    fn a_soul_of_the_level_waits_for_the_script_that_makes_it() {
+        let manner = crate::engine::cast::Manner::default;
+        let mut frame = FrameState::new(world_with_raziel());
+        frame.queue_spawn_placed("soul", None, [500, 0, 0], [0; 3], None);
+        frame.cast_spawn(3, super::WAITS, manner());
+        frame.queue_spawn_placed("soul", None, [900, 0, 0], [0; 3], None);
+        frame.cast_spawn(4, 0, manner());
+        tick(&mut frame, 0);
+        assert_eq!(frame.souls.len(), 2);
+        let [waits, there] = [3, 4].map(|slot| frame.cast().who(slot).unwrap());
+        assert!(frame.cast().away(waits) && !frame.cast().away(there));
+        assert!(frame.souls.values().all(|soul| soul.spectral), "they belong to the spectral realm");
+        frame.direct(3, super::CastOrder::Draw(true));
+        frame.direct(3, super::CastOrder::Solid(true));
+        assert!(!frame.cast().away(waits), "a script made it");
+    }
+
+    #[test]
+    fn he_stands_on_the_terrain_group_of_the_highest_floor_in_reach() {
+        let mut world = world_with_raziel();
+        let square = |z: i32| [[-500, -500, z], [500, -500, z], [500, 500, z], [-500, 500, z]];
+        world.room.vertices = [square(-400), square(0)].concat();
+        world.room.faces = vec![[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]];
+        world.room.groups = vec![TerrainGroup { id: 3, flags: 0 }, TerrainGroup { id: 9, flags: 0 }];
+        world.room.face_groups = vec![0, 0, 1, 1];
+        let mut frame = FrameState::new(world);
+        frame.rebuild_collision();
+        let at = frame.player_position().unwrap();
+        frame.player_grounded = true;
+        assert_eq!((at[2], frame.player_ground()), (0, Some(9)));
+        frame.player_grounded = false;
+        assert_eq!(frame.player_ground(), None, "in the air");
+        frame.player_grounded = true;
+        frame.set_terrain(&[TerrainGroup { id: 3, flags: 0 }, TerrainGroup { id: 9, flags: TerrainGroup::OPEN }]);
+        assert_eq!(frame.player_ground(), None, "an open group holds nobody, and the other floor is far below");
     }
 
     #[test]

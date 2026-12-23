@@ -116,8 +116,11 @@ pub struct Health {
     upgrades: i64,
     /// Remaining pause in time units; the update is skipped while non-zero.
     pause: i64,
-    /// `false` in the `under*` units, where health is frozen.
+    /// `false` until his first soul when the game starts in an `under*` unit:
+    /// health is frozen.
     enabled: bool,
+    /// He ran out of spectral health at least once.
+    perished: bool,
     /// In the dying state (a player-flag bit in the original).
     dying: bool,
 }
@@ -128,7 +131,7 @@ impl Health {
     pub fn for_unit(unit: &str, plane: Plane) -> Self {
         let enabled = !crate::engine::realm::Realm::is_underworld_unit(unit);
         let mut health =
-            Self { value: 0, upgrades: START_UPGRADES, pause: 0, enabled, dying: false };
+            Self { value: 0, upgrades: START_UPGRADES, pause: 0, enabled, perished: false, dying: false };
         health.value = if !enabled {
             UNDER_HEALTH
         } else {
@@ -137,13 +140,18 @@ impl Health {
         health
     }
 
-    /// Entering another unit keeps the (global) health; only a change between
-    /// an `under*` unit and any other re-initialises it.
-    pub fn enter_unit(&mut self, unit: &str, plane: Plane) {
-        let next = Self::for_unit(unit, plane);
-        if next.enabled != self.enabled {
-            *self = next;
-        }
+    /// Whether he ate a soul, or did not start in an `under*` unit.
+    pub fn fed(&self) -> bool {
+        self.enabled
+    }
+
+    pub fn perished(&self) -> bool {
+        self.perished
+    }
+
+    /// Whether the bar of `plane` is full.
+    pub fn is_full(&self, plane: Plane) -> bool {
+        self.value == self.full(plane)
     }
 
     pub fn value(&self) -> i64 {
@@ -191,6 +199,7 @@ impl Health {
                     HealthEvent::Dying
                 } else if self.value < 0 {
                     self.dying = false;
+                    self.perished = true;
                     self.value = RESPAWN_HEALTH;
                     HealthEvent::Died
                 } else {
@@ -240,11 +249,10 @@ impl Health {
     }
 
     /// A soul reached him (the soul suck state's `0x1000016`): `juice *
-    /// 20000 >> 12` more. In material it stops at full health.
+    /// 20000 >> 12` more. In material it stops at full health. The first one
+    /// ends the frozen health of the start.
     pub fn devour(&mut self, plane: Plane, juice: i16) {
-        if !self.enabled {
-            return;
-        }
+        self.enabled = true;
         self.value += scale12(i64::from(juice), HIT_HEALTH_PER_UNIT);
         if plane == Plane::Material {
             self.value = self.value.min(self.full(plane));
@@ -404,5 +412,10 @@ mod tests {
         health.shifted_from(Plane::Material);
         assert_eq!(health.value(), UNDER_HEALTH);
         assert!(!health.can_shift_from(Plane::Spectral, true), "no return to material there");
+        assert!(!health.fed());
+        health.devour(Plane::Spectral, 0x1000);
+        assert_eq!((health.value(), health.fed()), (UNDER_HEALTH + 20_000, true), "his first soul");
+        health.tick(Plane::Spectral);
+        assert!(health.value() > UNDER_HEALTH + 20_000, "from then on it grows");
     }
 }

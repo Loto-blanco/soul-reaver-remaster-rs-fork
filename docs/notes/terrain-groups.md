@@ -60,6 +60,7 @@ lists the groups of one level and which one closes each door.
 - Groups that move with a spline (`0x2C` to `0x2F`) stay in place.
 - Showing an object together with a group (`0x0B` with an object) also changes the
   shade of its corners in the original. Here it does not.
-- The group that Raziel stands on (`player.2B`) is not told to scripts.
+- `player.2B` is the group of the floor Raziel stands on. The original also gives
+  the object he stands on, if it is one. Here it is always the level's floor.
 - The editor shows and picks the faces of every group, hidden or not.
 - When Raziel leaves a level and it is dropped, its groups start again.

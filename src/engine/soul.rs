@@ -75,6 +75,11 @@ impl Soul {
         Self { fine: at.map(|axis| axis << 12), velocity: [0; 3], phase: Phase::Birth, age: 0, juice, spectral: false, body: None }
     }
 
+    /// One that a level has: it floats where it is, in the spectral realm.
+    pub fn placed(at: [i32; 3]) -> Self {
+        Self { fine: at.map(|axis| i64::from(axis) << 12), phase: Phase::Idle, spectral: true, ..Self::born(at, HUMAN_JUICE) }
+    }
+
     pub fn position(&self) -> [i32; 3] {
         self.fine.map(|axis| (axis >> 12) as i32)
     }

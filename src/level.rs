@@ -672,6 +672,11 @@ impl RoomTriangles {
         self.faces_without(TerrainGroup::OPEN).map(|(_, face)| face).collect()
     }
 
+    /// The place in `groups` of the group of each of [`Self::solid_faces`].
+    pub fn solid_groups(&self) -> impl Iterator<Item = Option<u16>> + '_ {
+        self.faces_without(TerrainGroup::OPEN).map(|(face, _)| self.face_groups.get(face).copied())
+    }
+
     /// The [`TerrainGroup::TOUCH`] flags of the group of each of [`Self::solid_faces`].
     pub fn solid_flags(&self) -> Vec<u16> {
         let flags = |face: usize| self.groups.get(usize::from(*self.face_groups.get(face)?)).map(|group| group.flags & TerrainGroup::TOUCH);
