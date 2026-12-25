@@ -35,6 +35,8 @@ pub enum CastOrder {
     Floor(bool),
     /// Start this one of its own list of effects.
     Effect(u8),
+    /// Be gone: 2 and 5 in pieces, 1 as its header says, 0 and 6 at once.
+    End(u8),
 }
 
 /// A clip an object plays by order.

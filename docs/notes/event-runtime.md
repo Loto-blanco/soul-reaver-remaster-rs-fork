@@ -106,11 +106,14 @@ has an answer, so the slot fails.
 | `game.9A == n` | bit `n` of what he could do here (below) | CONFIRMED |
 | `game.9D == n` | the number of the advice on the screen, `-1` without one | CONFIRMED |
 | `object.39` | he has just run around it twice ([constrict](constrict.md)) | CONFIRMED |
+| `object.3C` | he struck it with his hands or the weapon in them ([struck things](struck-things.md)) | CONFIRMED |
 | `object.92` | it was there and is no more: dead, broken or eaten | CONFIRMED |
 
 - For the three with bits, `==` and `!=` test one bit; they do not compare numbers.
 - `game.8E = n` shows an advice and `game.9C = n` takes that one away, once it is
   all there. See [advice](advice.md).
+- `object.04 = n` ends an object, with 2 or 5 in pieces. See
+  [struck things](struck-things.md).
 - `object.3E = 1` makes an object whose record has the flag `8`, which waits for it.
 
 The two words `game.9A` and `game.9B` share their bits. The first is worked out

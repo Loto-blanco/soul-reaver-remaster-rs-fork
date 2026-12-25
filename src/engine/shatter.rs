@@ -30,6 +30,9 @@ pub struct Splinters {
 }
 
 impl Splinters {
+    /// Of something whose record does not say how it breaks.
+    pub const PLAIN: Self = Self { speed: 15, rise: 100, spread: 4, scatter: 4, life: 32, turn: 4, fall: -8 };
+
     pub fn read(data: &[u8], at: usize) -> Option<Self> {
         let half = |field: usize| Some(i32::from(i16::from_le_bytes(data.get(at + field..at + field + 2)?.try_into().ok()?)));
         Some(Self {

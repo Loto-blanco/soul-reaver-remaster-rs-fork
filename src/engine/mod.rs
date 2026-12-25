@@ -42,6 +42,7 @@ pub mod blocks;
 pub mod blood;
 pub mod climb;
 pub mod constrict;
+pub mod touch;
 pub mod grip;
 pub mod soul;
 pub mod weapons;
