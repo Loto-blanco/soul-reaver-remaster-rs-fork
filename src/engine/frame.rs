@@ -53,7 +53,7 @@ use crate::engine::player_physics::{
     AIR_CONTROL_FORWARD, FALL_STATE_BELOW, GLIDE_OPEN_TICKS, HIGH_JUMP_AIR_CONTROL_FORWARD, HIGH_JUMP_VELOCITY,
     HIGH_TAKEOFF_TICKS, MOVING_HIGH_TAKEOFF_TICKS, GLIDE_DESCENT, GLIDE_FORWARD, GRAVITY, JUMP_VELOCITY, KEYBOARD_MAGNITUDE, RUNNING_JUMP_FORWARD,
     RUNNING_TAKEOFF_TICKS, STANDING_TAKEOFF_TICKS, angle_diff, approach, direction_angle,
-    glide_turn_step, ground_forward_per_frame, step_along, stick_magnitude, turn_step,
+    glide_turn_step, ground_forward_per_frame, quarter, step_along, stick_magnitude, turn_step,
 };
 
 /// Which jump the press started (`docs/notes/player-physics.md`).
@@ -234,7 +234,7 @@ use crate::engine::input::{InputButton, InputEvent, InputFrame, InputQueue};
 use crate::engine::event_runtime::{EventRuntime, UNIT_ENTERED};
 use crate::engine::hint::Hint;
 use crate::engine::daytime::{Daytime, Phase};
-use crate::level::TerrainGroup;
+use crate::level::{TerrainGroup, Who};
 use crate::engine::blocks::{self, Block, Hold};
 use crate::engine::pickups::{Gift, Pickup};
 use crate::engine::movers::Mover;
@@ -1059,7 +1059,7 @@ impl FrameState {
         let Some(mut camera) = self.camera.take() else { return };
         match self.event_runtime.as_ref().and_then(EventRuntime::scene_camera) {
             Some(view) => camera.lend(view, who),
-            None => camera.tick(who, &self.world.collision),
+            None => camera.tick(who, self.world.camera_walls()),
         }
         self.camera = Some(camera);
     }
@@ -1073,6 +1073,24 @@ impl FrameState {
             None => 1024,
         };
         Some((direction_angle(stick)? - 1024 + away) & 0xfff)
+    }
+
+    /// The stick that takes him toward a place of the level, all the way. None
+    /// when he is there: his last step brings him nearer.
+    pub fn stick_to(&self, [x, y]: [i32; 2]) -> [i16; 2] {
+        let there = self.player_position().map(|at| [f64::from(x - at[0]), f64::from(y - at[1])]);
+        let Some([east, north]) = there.filter(|way| way[0].hypot(way[1]) > 120.0) else { return [0; 2] };
+        let away = self.aim([0, 1]).unwrap_or(1024) as f64 / 4096.0 * std::f64::consts::TAU;
+        let (sin, cos) = away.sin_cos();
+        let (right, forward) = (east * sin - north * cos, east * cos + north * sin);
+        [right, forward].map(|part| (part / right.abs().max(forward.abs()) * 128.0).round() as i16)
+    }
+
+    /// Where the stick points from his own facing, `[right, forward]`, wherever
+    /// the camera is: how he moves a block, a ledge's hold or on a wall.
+    fn own_way(&self) -> [i32; 2] {
+        let facing = self.player_facing.unwrap_or(1024);
+        self.aim(self.current_input.stick()).map_or([0; 2], |target| quarter(angle_diff(facing, target)))
     }
 
     /// Move this frame into a different unit, preserving the player's identity.
@@ -1412,7 +1430,7 @@ impl FrameState {
     /// terrain groups that a script opened.
     fn rebuild_collision(&mut self) {
         let vertices = self.room_vertices();
-        self.world.collision = CollisionMesh::of_room(&vertices, &self.world.room.solid_faces(), &self.world.room.solid_flags());
+        self.world.raise_walls(&vertices);
         self.interaction.room_changed();
     }
 
@@ -2372,7 +2390,7 @@ impl FrameState {
                 continue;
             };
             if self.sense_turn == Some(*id) {
-                brain.refresh_senses(object.position, &prey, &self.world.collision);
+                brain.refresh_senses(object.position, &prey, self.world.monster_walls());
             }
         }
         self.sense_turn = self.sense_turns.next(&awake);
@@ -2383,16 +2401,16 @@ impl FrameState {
             let act = if brain.duty() {
                 MonsterAct { step: brain.run_duty(object.position, &prey), damage: None }
             } else {
-                brain.think(object.position, &prey, zone, &self.world.collision)
+                brain.think(object.position, &prey, zone, self.world.monster_walls())
             };
             if act.step != [0; 2] {
                 let spheres = brain.setup.moves.as_ref().map(|moves| Body::of(&moves.body));
                 let body = spheres.flatten().unwrap_or_default();
-                let to = monster_step(&self.world.collision, object.position, act.step, prey.position, body);
+                let to = monster_step(self.world.monster_walls(), object.position, act.step, prey.position, body);
                 // It does not walk onto ground that hurts it, unless something
                 // makes it.
                 let led = brain.duty() || brain.state() == crate::engine::monster_hurt::REELING;
-                if led || !ground_exposures(&self.world.collision, sun, to, ON_FEET).any(|what| brain.fears(what) != 0) {
+                if led || !ground_exposures(self.world.monster_walls(), sun, to, ON_FEET).any(|what| brain.fears(what) != 0) {
                     object.position = to;
                 }
             }
@@ -2403,7 +2421,7 @@ impl FrameState {
             let wet = !dry && water.is_some_and(|water| object.position[UP] + pelvis <= water);
             // Out of the water the ground under it counts, if nobody holds it.
             let depth = if brain.flying() { FLYING_OVER } else { ON_FEET };
-            let ground = (!dry && !wet && !brain.held()).then(|| ground_exposures(&self.world.collision, sun, object.position, depth));
+            let ground = (!dry && !wet && !brain.held()).then(|| ground_exposures(self.world.monster_walls(), sun, object.position, depth));
             let near = hazards.iter().flat_map(|(hazard, at)| hazard.reaches([0, 1, 2].map(|axis| at[axis] - object.position[axis])));
             let near = near.filter(|&what| !wet || what != Exposure::Fire);
             for what in wet.then_some(Exposure::Water).into_iter().chain(ground.into_iter().flatten()).chain(near) {
@@ -2543,7 +2561,8 @@ impl FrameState {
             let travel = flight.step();
             let across = [travel[0], travel[1], 0];
             let body = brain.setup.moves.as_ref().and_then(|moves| Body::of(&moves.body)).unwrap_or_default();
-            let mut to = self.world.collision.sweep(from, across, body);
+            let walls = self.world.monster_walls();
+            let mut to = walls.sweep(from, across, body);
             let wanted = [from[0] + travel[0], from[1] + travel[1]];
             let blocked = (to[0] - wanted[0]).abs() + (to[1] - wanted[1]).abs() > 1;
             let mut wound = None;
@@ -2556,7 +2575,7 @@ impl FrameState {
                     let length = f64::from(travel[0]).hypot(f64::from(travel[1])).max(1.0);
                     let past = (length + 2.0 * f64::from(radius)) / length;
                     let end = [0, 1, 2].map(|axis| centre[axis] + (f64::from(across[axis]) * past) as i32);
-                    for what in self.world.collision.line_flags(centre, end).flat_map(|flags| Exposure::of_ground(flags, sun)) {
+                    for what in walls.line_flags(centre, end).flat_map(|flags| Exposure::of_ground(flags, sun)) {
                         if brain.exposed(what) {
                             wound = brain.own_wound(id, WORLD_DROPS);
                         }
@@ -2574,8 +2593,8 @@ impl FrameState {
                 continue;
             }
             to[UP] = from[UP] + travel[UP];
-            let ground = if self.world.collision.has_ground() {
-                self.world.collision.ground_height(to[0], to[1], from[UP].max(to[UP]) + MONSTER_STEP_HEIGHT)
+            let ground = if walls.has_ground() {
+                walls.ground_height(to[0], to[1], from[UP].max(to[UP]) + MONSTER_STEP_HEIGHT)
             } else {
                 None
             };
@@ -3392,7 +3411,7 @@ impl FrameState {
     /// above or below it (shipped monsters sit up to ~50 units under their
     /// floor). A crawler looks for a wall first.
     fn footing(&self, position: [i32; 3], setup: &MonsterSetup) -> Footing {
-        let walls = &self.world.collision;
+        let walls = self.world.monster_walls();
         let reach = GROUND_PROBE_DEPTH + i32::from(setup.variant.probe_height);
         let ground = walls.ground_height(position[0], position[1], position[UP] + reach);
         if setup.model_flags == CRAWLER && ground.is_some() {
@@ -3725,7 +3744,8 @@ impl FrameState {
     /// way. No block may move while another does.
     fn block_way(&self, id: LiveId, at: [i32; 3], axis: [i32; 2]) -> blocks::Way {
         let others = || self.solids.iter().filter(move |(other, _)| **other != id).map(|(_, solid)| solid);
-        let collision = &self.world.collision;
+        let walls = self.world.walls_by_a_block(Who::Block, &self.room_vertices());
+        let collision = walls.as_ref();
         let clear = blocks::clear_ahead(at, axis, collision) && others().all(|solid| blocks::clear_ahead(at, axis, solid));
         if self.blocks.values().any(Block::moving) || !clear {
             return blocks::Way::Shut;
@@ -3754,7 +3774,7 @@ impl FrameState {
                 self.player_hold = None;
                 return Some([0; 2]);
             }
-            let path = match self.current_input.move_axis() {
+            let path = match self.own_way() {
                 [_, 1] => Some(blocks::PUSH_PATH),
                 [_, -1] => Some(blocks::PULL_PATH),
                 [1, _] => Some(blocks::RIGHT_PATH),
@@ -3766,7 +3786,8 @@ impl FrameState {
                 // Unless he pushes, he steps a square along with it himself.
                 let his_way = path == blocks::PUSH_PATH || {
                     let his = [block_at[0] + hold.toward[0] * blocks::SQUARE, block_at[1] + hold.toward[1] * blocks::SQUARE, block_at[2]];
-                    blocks::floor_ahead(his, axis, &self.world.collision) && blocks::clear_ahead(his, axis, &self.world.collision)
+                    let walls = self.world.walls_by_a_block(Who::Mover, &self.room_vertices());
+                    blocks::floor_ahead(his, axis, &walls) && blocks::clear_ahead(his, axis, &walls)
                 };
                 let start = match self.block_way(hold.block, block_at, axis) {
                     blocks::Way::Plain => Some((path, block_at[2])),
@@ -4727,7 +4748,7 @@ impl FrameState {
             return;
         };
         let facing = self.player_facing.unwrap_or(1024);
-        let [_, forward] = self.current_input.move_axis();
+        let [_, forward] = self.own_way();
         let pull = forward > 0 || self.current_input.is_pressed(InputButton::Jump);
         let mut start = |gait: &crate::player_moves::Gait| {
             self.climb_plays += 1;
@@ -4800,7 +4821,7 @@ impl FrameState {
             self.player_air_clip = Some(PlayerClip::once(climb::DROP_CLIP, 0));
             return;
         }
-        let [right, forward] = self.current_input.move_axis();
+        let [right, forward] = self.own_way();
         let way = match (forward.signum(), right.signum()) {
             (1, _) => Some(climb::UP_WAY),
             (-1, _) => Some(climb::DOWN_WAY),
@@ -6829,28 +6850,28 @@ pub(crate) mod tests {
         run(&mut frame, held + 1, 21);
         assert_eq!(clip_of(&frame), Some(76), "then he holds still");
         assert_eq!(frame.player_position(), Some(grabbed), "without falling");
-        frame.queue_input(InputEvent::press(InputButton::Forward));
+        frame.queue_input(InputEvent::press(InputButton::Back));
         run(&mut frame, held + 22, 10);
         assert_eq!(clip_of(&frame), Some(104));
         let climbed = frame.player_position().expect("player")[crate::engine::axis::UP] - grabbed[crate::engine::axis::UP];
         assert!((300..=330).contains(&climbed), "half the clip's 640: {climbed}");
-        frame.queue_input(InputEvent::release(InputButton::Forward));
+        frame.queue_input(InputEvent::release(InputButton::Back));
         tick(&mut frame, held + 32);
         assert_eq!(clip_of(&frame), Some(106), "letting go of the stick stops");
         run(&mut frame, held + 33, 21);
         assert_eq!(clip_of(&frame), Some(76));
-        frame.queue_input(InputEvent::press(InputButton::Left));
+        frame.queue_input(InputEvent::press(InputButton::Right));
         tick(&mut frame, held + 54);
         assert_eq!(frame.player_clip().map(|clip| clip.sections), Some(Some([145, 145, 0])));
-        frame.queue_input(InputEvent::release(InputButton::Left));
+        frame.queue_input(InputEvent::release(InputButton::Right));
         // Down to the ground: he steps off the wall.
-        frame.queue_input(InputEvent::press(InputButton::Back));
+        frame.queue_input(InputEvent::press(InputButton::Forward));
         let off = (held + 55..held + 200).find(|&index| {
             tick(&mut frame, index);
             frame.player_climb.is_none()
         });
         assert!(off.is_some(), "the ground ends the climb");
-        frame.queue_input(InputEvent::release(InputButton::Back));
+        frame.queue_input(InputEvent::release(InputButton::Forward));
         run(&mut frame, held + 200, 10);
         assert!(frame.player_grounded);
     }
@@ -6929,10 +6950,10 @@ pub(crate) mod tests {
         run(&mut frame, 1, 30);
         assert_eq!(frame.player_clip().map(|clip| clip.clip), Some(6), "then he hangs");
         assert_eq!(frame.player_position().map(|at| at[2]), Some(502), "without falling");
-        frame.queue_input(InputEvent::press(InputButton::Forward));
+        frame.queue_input(InputEvent::press(InputButton::Back));
         tick(&mut frame, 31);
         assert_eq!(frame.player_clip().map(|clip| clip.clip), Some(8));
-        frame.queue_input(InputEvent::release(InputButton::Forward));
+        frame.queue_input(InputEvent::release(InputButton::Back));
         run(&mut frame, 32, 30);
         assert!(frame.player_ledge.is_none());
         assert!(frame.player_grounded, "on the top");
@@ -6945,10 +6966,10 @@ pub(crate) mod tests {
     fn the_stick_back_lets_go_of_a_ledge() {
         let mut frame = under_a_ledge();
         run(&mut frame, 0, 31);
-        frame.queue_input(InputEvent::press(InputButton::Back));
+        frame.queue_input(InputEvent::press(InputButton::Forward));
         tick(&mut frame, 31);
         assert!(frame.player_ledge.is_none());
-        frame.queue_input(InputEvent::release(InputButton::Back));
+        frame.queue_input(InputEvent::release(InputButton::Forward));
         let landed = (32..120).find(|&index| {
             tick(&mut frame, index);
             assert!(frame.player_ledge.is_none(), "no new hold before he stands");
@@ -7227,6 +7248,23 @@ pub(crate) mod tests {
         frame.queue_input(InputEvent::release(InputButton::Forward));
         run(&mut frame, 30, 2);
         assert_eq!(frame.player_clip(), None);
+    }
+
+    #[test]
+    fn what_he_holds_is_ahead_wherever_he_looks() {
+        let mut frame = FrameState::new(world_with_floor(0, 0));
+        tick(&mut frame, 0);
+        frame.queue_input(InputEvent::press(InputButton::Right));
+        tick(&mut frame, 1);
+        // The stick points at angle 0; he looks there, away, and to each side.
+        let ways = [0, 2048, 1024, 3072, 0x1ff, 0x200].map(|facing| {
+            frame.player_facing = Some(facing);
+            frame.own_way()
+        });
+        assert_eq!(ways, [[0, 1], [0, -1], [1, 0], [-1, 0], [0, 1], [1, 0]]);
+        frame.queue_input(InputEvent::release(InputButton::Right));
+        tick(&mut frame, 2);
+        assert_eq!(frame.own_way(), [0; 2]);
     }
 
     #[test]

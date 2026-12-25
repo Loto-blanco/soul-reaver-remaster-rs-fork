@@ -105,7 +105,5 @@ reproduced here.
     not follow a wall that bends.
 - The top of a wall is a stop. The original's climb over the edge (the
   ledge hang state) is not reproduced.
-- The steering mode's exact split of a diagonal stick is not read. Forward
-  and back win over the sides.
 - In the released levels he climbs once `cathy55`'s script has given the
   ability; a [saved game](saved-games.md) keeps it.

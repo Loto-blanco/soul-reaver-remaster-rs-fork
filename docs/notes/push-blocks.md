@@ -162,7 +162,9 @@ blow, not by a hold:
   below, and within `0x3C7` of his facing. He stands 461 from its centre on
   the nearest side, faces it, plays clip 21 (blend 6), then holds clip 22.
   Letting go of the button lets go of the block.
-- Forward pushes it (clip 46), back pulls it (clip 31). Right and left
+- Forward, from his own facing (`ledges.md`), pushes it (clip 46), back pulls
+  it (clip 31). Some walls stop only blocks, or only him while he moves one
+  (`terrain-groups.md`). Right and left
   move it across with paths 2 and 3 (clips 30 and 45). It goes one square
   of 640 in its clip's keys as ticks (92, 82, 102), and he goes with it. A
   move starts when:

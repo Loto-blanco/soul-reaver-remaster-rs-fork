@@ -125,6 +125,8 @@ impl CameraMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScriptStep {
     pub buttons: Vec<InputButton>,
+    /// The place he is steered to, whatever the camera does.
+    pub toward: Option<[i32; 2]>,
     pub ticks: u32,
 }
 
@@ -146,7 +148,8 @@ pub const MAX_SCRIPT_TOTAL_TICKS: u64 = 1_000_000;
 
 impl InputScript {
     /// Parse `button:ticks[,button:ticks...]`. Buttons held together are joined
-    /// with a `+`, as in `forward+jump:20`.
+    /// with a `+`, as in `forward+jump:20`. A place `x/y` of the level among them
+    /// steers him there, and `wait` is no button.
     ///
     /// Buttons are `forward`, `back`, `left`, `right`, `jump`, `action` and `shift`.
     /// Every step must carry a positive tick count and the total must stay
@@ -156,7 +159,14 @@ impl InputScript {
         let mut total = 0u64;
         for part in spec.split(',') {
             let (raw_button, raw_ticks) = part.split_once(':')?;
-            let buttons = raw_button.split('+').map(|raw| parse_script_button(raw.trim())).collect::<Option<Vec<_>>>()?;
+            let (mut buttons, mut toward) = (Vec::new(), None);
+            for raw in raw_button.split('+').map(str::trim) {
+                if let Some((x, y)) = raw.split_once('/') {
+                    toward = Some([x.parse().ok()?, y.parse().ok()?]);
+                } else if raw != "wait" {
+                    buttons.push(parse_script_button(raw)?);
+                }
+            }
             let ticks = raw_ticks.trim().parse::<u32>().ok()?;
             if ticks == 0 || ticks > MAX_SCRIPT_STEP_TICKS {
                 return None;
@@ -165,7 +175,7 @@ impl InputScript {
             if total > MAX_SCRIPT_TOTAL_TICKS {
                 return None;
             }
-            steps.push(ScriptStep { buttons, ticks });
+            steps.push(ScriptStep { buttons, toward, ticks });
         }
         (!steps.is_empty()).then_some(Self { steps })
     }
@@ -176,6 +186,15 @@ impl InputScript {
             .iter()
             .map(|step| u64::from(step.ticks))
             .sum()
+    }
+
+    /// The step that `tick` is in, and whether it is its last one.
+    pub fn step_at(&self, tick: u64) -> Option<(usize, &ScriptStep, bool)> {
+        let mut end = 0u64;
+        self.steps.iter().enumerate().find_map(|(index, step)| {
+            end += u64::from(step.ticks);
+            (tick < end).then_some((index, step, tick + 1 == end))
+        })
     }
 
     /// The key events applied at the start of `tick`, in step order.
@@ -2721,6 +2740,9 @@ fn apply_script_tick(frame: &mut FrameState, script: &InputScript, tick: u64) {
     for event in script.events_at(tick) {
         frame.queue_input(event);
     }
+    let toward = script.step_at(tick).and_then(|(_, step, _)| step.toward);
+    let stick = toward.map_or([0; 2], |place| frame.stick_to(place));
+    frame.set_stick(stick);
 }
 
 /// Run `ticks` fixed steps with `script` applied from tick 0 and measure the
@@ -2781,7 +2803,15 @@ fn run_scripted(
         tracker.observe(0);
     }
     let mut region = Region::of(memory.unwrap_or_default());
+    let mut tick = 0;
     let report = run_script_ticks(&mut frame, script, u64::from(ticks), &mut |frame, door| {
+        if let Some((step, _, true)) = script.step_at(tick)
+            && let Some([x, y, z]) = frame.player_position()
+        {
+            let unit = &frame.world().level.name;
+            outln!("step={} unit={unit} at={x},{y},{z} grounded={}", step + 1, u8::from(frame.player_grounded()));
+        }
+        tick += 1;
         if let Some(tracker) = tracker.as_mut() {
             tracker.observe(frame.ticks());
         }
@@ -6305,6 +6335,21 @@ mod tests {
             .collect();
         assert_eq!(held, [(true, true), (true, true), (true, false), (false, false)]);
         assert_eq!(InputScript::parse("forward+:2"), None);
+    }
+
+    #[test]
+    fn a_script_steers_him_to_a_place_and_he_stays_there() {
+        let script = InputScript::parse("-900/600:80,wait:5").expect("script must parse");
+        let mut frame = FrameState::new(free_world());
+        for index in 0..85u64 {
+            apply_script_tick(&mut frame, &script, index);
+            frame.run_tick(ObjectTick::step(index)).expect("synthetic tick");
+        }
+        let [x, y, _] = frame.player_position().expect("player");
+        assert!((x + 900).abs() < 150 && (y - 600).abs() < 150, "{x},{y}");
+        assert_eq!(script.step_at(79).map(|(step, _, last)| (step, last)), Some((0, true)));
+        assert_eq!((script.step_at(80).map(|(step, _, _)| step), script.step_at(85)), (Some(1), None));
+        assert_eq!(InputScript::parse("5/:3"), None);
     }
 
     #[test]

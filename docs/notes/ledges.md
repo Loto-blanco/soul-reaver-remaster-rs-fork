@@ -46,6 +46,9 @@ The hang state then plays:
 | 6 | 3 | loop | hanging; nothing on the third section |
 | 8 | 2 | once | pulling up: its root goes 324 ahead and 511 up |
 
+- Ahead and back are measured from his own facing, not from the camera: within
+  `0x1FF` of it is ahead, up to `0x5FF` a side, the rest back. Walls he climbs
+  and blocks he holds use the same split.
 - **The stick ahead** (or a button with bit `1`) plays clip 8. When it
   ends he is idle on the top, or starting a walk if the stick is held.
   511 up from 498 under the top leaves him 13 over it, and the ground
