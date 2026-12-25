@@ -288,8 +288,8 @@ is in and from his state:
   | `0x40` | 7 |
   | `0x80` | 8 |
 
-  Flag `0x2` without `0x40` or `0x80` also picks 7 or 8 by the time of
-  day.
+  Flag `0x2` without `0x40` or `0x80` also picks 7 by day and 8 at night
+  (`daytime.md`). Neither sets a variable.
 - His mode bit `0x40000` → modifier 5. Being in the spectral plane →
   modifier 12.
 - The mood is set every frame, first match wins:

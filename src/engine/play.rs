@@ -4023,6 +4023,7 @@ impl PlayApp {
             at: self.frame.player_position().filter(|_| scene.is_none()).unwrap_or(eye),
             yaw: crate::pose::binary_yaw_from_direction(x, y).map_or(0, |yaw| yaw.round() as i32),
             spectral: soundscape::spectral(&self.frame),
+            hour: self.frame.day().phase(),
         };
         sounds.tick(&mut self.frame, &mut self.region, listener);
     }

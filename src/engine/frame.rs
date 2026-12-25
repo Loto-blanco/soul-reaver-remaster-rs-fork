@@ -231,7 +231,7 @@ use crate::engine::events::{EngineEvent, EventQueue};
 use crate::engine::input::{InputButton, InputEvent, InputFrame, InputQueue};
 use crate::engine::event_runtime::{EventRuntime, UNIT_ENTERED};
 use crate::engine::hint::Hint;
-use crate::engine::daytime::Daytime;
+use crate::engine::daytime::{Daytime, Phase};
 use crate::level::TerrainGroup;
 use crate::engine::blocks::{self, Block, Hold};
 use crate::engine::pickups::{Gift, Pickup};
@@ -553,10 +553,10 @@ const ON_FEET: i32 = 100;
 const FLYING_OVER: i32 = 400;
 
 /// What the ground `depth` or less under `at` does to a body.
-fn ground_exposures(ground: &CollisionMesh, sunny: bool, at: [i32; 3], depth: i32) -> impl Iterator<Item = Exposure> {
+fn ground_exposures(ground: &CollisionMesh, sun: Option<bool>, at: [i32; 3], depth: i32) -> impl Iterator<Item = Exposure> {
     let under = ground.ground(at[HORIZONTAL_A], at[HORIZONTAL_B], at[UP].saturating_add(ON_FEET));
     let under = under.filter(|(height, _)| *height >= at[UP].saturating_sub(depth));
-    under.into_iter().flat_map(move |(_, flags)| Exposure::of_ground(flags, sunny))
+    under.into_iter().flat_map(move |(_, flags)| Exposure::of_ground(flags, sun))
 }
 
 /// `distance` ahead of `at` along a binary angle, across.
@@ -1353,6 +1353,11 @@ impl FrameState {
     }
 
     /// The advice on the screen.
+    /// Whether the unit lies in the sun; `None` when there is none, at night.
+    fn sun(&self) -> Option<bool> {
+        (self.day.phase() != Phase::Night).then_some(self.world.level.sunny)
+    }
+
     pub fn day(&self) -> &Daytime {
         &self.day
     }
@@ -2343,7 +2348,7 @@ impl FrameState {
         let mut drops = Vec::new();
         // The water reaches material monsters while the world is not morphing.
         let water = self.world.level.water.filter(|_| !spectral && self.realm.morph_time() == crate::engine::realm::MORPH_DONE);
-        let sunny = self.world.level.sunny;
+        let sun = self.sun();
         let hazards = self.hazards.iter().filter_map(|(&id, hazard)| self.live.get(id).ok().filter(|object| object.visible).map(|object| (*hazard, object.position)));
         let hazards: Vec<_> = hazards.collect();
         let awake: Vec<LiveId> = self
@@ -2377,7 +2382,7 @@ impl FrameState {
                 // It does not walk onto ground that hurts it, unless something
                 // makes it.
                 let led = brain.duty() || brain.state() == crate::engine::monster_hurt::REELING;
-                if led || !ground_exposures(&self.world.collision, sunny, to, ON_FEET).any(|what| brain.fears(what) != 0) {
+                if led || !ground_exposures(&self.world.collision, sun, to, ON_FEET).any(|what| brain.fears(what) != 0) {
                     object.position = to;
                 }
             }
@@ -2388,7 +2393,7 @@ impl FrameState {
             let wet = !dry && water.is_some_and(|water| object.position[UP] + pelvis <= water);
             // Out of the water the ground under it counts, if nobody holds it.
             let depth = if brain.flying() { FLYING_OVER } else { ON_FEET };
-            let ground = (!dry && !wet && !brain.held()).then(|| ground_exposures(&self.world.collision, sunny, object.position, depth));
+            let ground = (!dry && !wet && !brain.held()).then(|| ground_exposures(&self.world.collision, sun, object.position, depth));
             let near = hazards.iter().flat_map(|(hazard, at)| hazard.reaches([0, 1, 2].map(|axis| at[axis] - object.position[axis])));
             let near = near.filter(|&what| !wet || what != Exposure::Fire);
             for what in wet.then_some(Exposure::Water).into_iter().chain(ground.into_iter().flatten()).chain(near) {
@@ -2514,6 +2519,7 @@ impl FrameState {
             self.flights.entry(id).or_insert_with(Flight::dropped);
         }
         let ids: Vec<LiveId> = self.flights.keys().copied().collect();
+        let sun = self.sun();
         for id in ids {
             let (Some(brain), Ok(object), Some(flight)) = (self.monsters.get_mut(&id), self.live.get_mut(id), self.flights.get_mut(&id)) else {
                 self.flights.remove(&id);
@@ -2540,8 +2546,7 @@ impl FrameState {
                     let length = f64::from(travel[0]).hypot(f64::from(travel[1])).max(1.0);
                     let past = (length + 2.0 * f64::from(radius)) / length;
                     let end = [0, 1, 2].map(|axis| centre[axis] + (f64::from(across[axis]) * past) as i32);
-                    let sunny = self.world.level.sunny;
-                    for what in self.world.collision.line_flags(centre, end).flat_map(|flags| Exposure::of_ground(flags, sunny)) {
+                    for what in self.world.collision.line_flags(centre, end).flat_map(|flags| Exposure::of_ground(flags, sun)) {
                         if brain.exposed(what) {
                             wound = brain.own_wound(id, WORLD_DROPS);
                         }
@@ -7477,12 +7482,19 @@ pub(crate) mod tests {
 
     #[test]
     fn the_sun_and_the_fires_of_a_level_kill_its_vampires() {
+        use crate::engine::daytime::Daytime;
         use crate::engine::monster_hurt::DYING;
         let sunny = |frame: &mut FrameState| frame.world.level.sunny = true;
         let at = [0, 2000, 0];
         assert_ne!(state_on(0, at, |_| ()), DYING);
         assert_eq!(state_on(0, at, sunny), DYING);
         assert_eq!(state_on(TerrainGroup::SUN, at, |_| ()), DYING);
+        let at_hour = |hour| move |frame: &mut FrameState| {
+            frame.world.level.sunny = true;
+            *frame.day_mut() = Daytime::at(hour, 0);
+        };
+        assert_ne!(state_on(TerrainGroup::SUN, at, at_hour(22)), DYING, "there is no sun at night");
+        assert_eq!(state_on(TerrainGroup::SUN, at, at_hour(18)), DYING);
         assert_ne!(state_on(TerrainGroup::SHADE, at, sunny), DYING);
         assert_ne!(state_on(0, [0, 2000, 900], sunny), DYING, "the ground is too far down");
         // A fire 200 away reaches it, one 300 away does not.
