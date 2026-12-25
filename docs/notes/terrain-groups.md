@@ -13,8 +13,10 @@ A record has 36 bytes:
 |---|---|
 | `+0x00` | root of the group's tree |
 | `+0x04`, `+0x08` | its leaves and where they end; a leaf has 48 bytes |
+| `+0x0C`, `+0x14` | how far it is moved, in all and by the level itself; always 0 in the file |
 | `+0x12` | flags, `u16` |
 | `+0x1A` | id, `i16`; scripts name the group by it |
+| `+0x1C` | the id of the placed object it moves with, or `0` or `-1` |
 
 A leaf has the place of its first face (`u32`, `+0x08`) and how many follow it
 (`i16`, `+0x0C`). In the 372 levels of the archive every face is in exactly one
@@ -61,6 +63,33 @@ that stand in a doorway has an invisible wall in it.
 | `0x0B` | the opposite | clears both bits; `= 0` sets them |
 | `0x34` | not drawn | sets or clears bit 1 |
 | `0x35` | open | sets or clears bit 2 |
+| `0x73` | | sets or clears bit `0x40` |
+| `0x95` | | sets or clears bit `0x20`: it burns |
+| `0x2C(z, n)` | | moves it to `z` over where the level has it, evenly in `n` frames of 1/30 s |
+| `0x2E(z, n)` | | the same, and the water of the unit as far |
+| `0x2D(z)`, `0x2F(z)` | | the same two, at once |
+
+## Groups that move
+
+All CONFIRMED in the binary.
+
+- **With an object.** 68 groups in 28 levels name a `spldum` or `spldus`, an
+  object that is not seen and goes along a path ([object paths](object-paths.md)). In each
+  frame the group moves as far as it did. These are gates, lifts and pistons made of
+  the level's own faces. They only move; they do not turn.
+- **By a script**, with `0x2C` to `0x2F`: `skinnr1`, `skinnr14`, `oracle17`, `tower11`
+  and `nighta5`. In the last two the water goes with it.
+- Who stands on it goes along: Raziel, the monsters and the blocks. In the original
+  that is only for the groups of an object; on the others he is lifted by the floor
+  under his feet, which comes to the same.
+
+Here a group has an `offset`. A corner of a group that moved counts as one more
+vertex (`RoomTriangles::moved`), because its neighbours may stay. The walls are built
+again in each tick in which one that is not open moves. A saved game keeps where
+scripts put a group.
+
+Tried headless: in `oracle5`, two laps around the dial turn it, one gate comes down
+1906 and the other goes up 1903.
 
 `src/level.rs` reads the groups with the faces and tells whom each face stops
 (`RoomTriangles::faces_that_stop`), `world.rs` builds the walls of Raziel, and
@@ -71,13 +100,16 @@ window leaves hidden faces out, in the levels around too.
 ## Tool
 
 `tools/py/terrain_groups.py <BIGFILE.DAT> [unit]` checks the numbers above, or
-lists the groups of one level and which one closes each door.
+lists the groups of one level, the object each one moves with and which one closes
+each door. The line `terrain group=5 moved=x,y,z` of a headless run says which ones are
+not where the level has them.
 
 ## Limits
 
 - Some monsters of the original still touch a group that burns or wets them when it
   is open or only for blocks. Here they do not.
-- Groups that move with a spline (`0x2C` to `0x2F`) stay in place.
+- The climbable walls of a group stay where the level has them.
+- The original moves at most five groups by script at once. Here there is no limit.
 - Showing an object together with a group (`0x0B` with an object) also changes the
   shade of its corners in the original. Here it does not.
 - `player.2B` is the group of the floor Raziel stands on. The original also gives

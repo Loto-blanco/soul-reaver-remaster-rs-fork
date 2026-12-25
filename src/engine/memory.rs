@@ -93,6 +93,8 @@ pub struct UnitMemory {
     pub vars: BTreeMap<usize, [i16; 5]>,
     /// The flags of the terrain groups that changed.
     pub groups: BTreeMap<i16, u16>,
+    /// How far scripts raised some of them, and whether the water with them.
+    pub lifts: BTreeMap<i16, (i32, bool)>,
     /// The records whose object is dead, broken or taken.
     pub gone: BTreeSet<usize>,
     pub things: BTreeMap<usize, Thing>,
@@ -140,6 +142,9 @@ impl Memory {
             }
             for (group, flags) in &unit.groups {
                 line("group", &[i64::from(*group), i64::from(*flags)]);
+            }
+            for (group, (height, wet)) in &unit.lifts {
+                line("lift", &[i64::from(*group), i64::from(*height), i64::from(*wet)]);
             }
             for slot in &unit.gone {
                 line("gone", &[*slot as i64]);
@@ -207,6 +212,11 @@ impl UnitMemory {
             self.groups.insert(i16::try_from(*first).ok()?, all::<1, _>(rest)?[0]);
             return Some(());
         }
+        if word == "lift" {
+            let [height, wet] = all::<2, i32>(rest)?;
+            self.lifts.insert(i16::try_from(*first).ok()?, (height, wet != 0));
+            return Some(());
+        }
         let slot = usize::try_from(*first).ok()?;
         let things = &mut self.things;
         match word {
@@ -251,6 +261,7 @@ mod tests {
         let unit = UnitMemory {
             vars: BTreeMap::from([(2, [1, 0, -300, 0, 0])]),
             groups: BTreeMap::from([(-1, 3), (7, 0)]),
+            lifts: BTreeMap::from([(4, (-1900, true))]),
             gone: BTreeSet::from([1, 12]),
             things: things.into(),
         };

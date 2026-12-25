@@ -5,7 +5,8 @@ Usage (inside tools/py, without -I, because it imports other scripts):
 
 A room lists its terrain in groups (room +0x44 count, +0x48 records of 36 bytes).
 Each one is a tree whose leaves name runs of faces, and scripts hide it or let
-Raziel through it by its id (docs/notes/terrain-groups.md). Without a unit it
+Raziel through it by its id, or move it, or it moves with an object
+(docs/notes/terrain-groups.md). Without a unit it
 checks all of them: that every face belongs to one group, the flags they start with
 and how many closed doors are a group. Read-only.
 """
@@ -83,7 +84,10 @@ def main(argv):
                 twice += face in owner
                 owner[face] = index
             if len(argv) == 3:
-                print('group id=%d flags=%d faces=%d' % (ident, flag, len(faces)))
+                room = u32(region, 0)
+                follows = u32(region, u32(region, room + 0x48) + GROUP * index + 0x1C)
+                names = [name for name, record in placed(region) if follows and u32(region, record + 0x14) == follows]
+                print('group id=%d flags=%d faces=%d%s' % (ident, flag, len(faces), ' with %s %d' % (names[0], follows) if names else ''))
         loose += u32(region, u32(region, 0) + 0x14) - len(owner)
         for name, record in placed(region):
             if name.lower() in DOORS:

@@ -2,7 +2,8 @@
 //! the room-geometry summary. Read-only: no placement, transform, or audio
 //! decode.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -651,13 +652,21 @@ fn has_texture_attribute(data: &[u8], record: usize, face: usize, attribute: u16
 
 /// Faces that level scripts hide, show and open together
 /// (`docs/notes/terrain-groups.md`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TerrainGroup {
     pub id: i16,
     pub flags: u16,
+    /// The authored id of the object it moves with; `0` when it stays.
+    pub follows: u32,
+    /// How far it is from where the level has it.
+    pub offset: [i32; 3],
 }
 
 impl TerrainGroup {
+    pub fn new(id: i16, flags: u16) -> Self {
+        Self { id, flags, ..Self::default() }
+    }
+
     /// It is not drawn.
     pub const HIDDEN: u16 = 1;
     /// Nothing collides with it.
@@ -708,11 +717,35 @@ impl RoomTriangles {
     }
 
     /// The faces that stop `who`, with their places.
-    fn faces_for(&self, who: Who) -> impl Iterator<Item = (usize, [u32; 3])> + '_ {
+    pub fn faces_for(&self, who: Who) -> impl Iterator<Item = (usize, [u32; 3])> + '_ {
         let group = move |face: usize| self.groups.get(usize::from(*self.face_groups.get(face)?));
         self.faces_without(TerrainGroup::OPEN).filter(move |&(face, _)| {
             !self.passable.get(face).is_some_and(|&passable| passable) && group(face).is_none_or(|group| group.stops(who))
         })
+    }
+
+    /// The same faces with the groups where they are now. A corner of a group
+    /// that moved is one more vertex.
+    pub fn moved<'a>(&self, vertices: &'a [[i32; 3]], faces: Vec<(usize, [u32; 3])>) -> (Cow<'a, [[i32; 3]]>, Vec<[u32; 3]>) {
+        let offset = |face: usize| {
+            let group = *self.face_groups.get(face)?;
+            Some((group, self.groups.get(usize::from(group))?.offset)).filter(|(_, offset)| *offset != [0; 3])
+        };
+        let mut vertices = Cow::Borrowed(vertices);
+        let mut corners = HashMap::new();
+        let faces = faces.into_iter().map(|(number, face)| {
+            let Some((group, offset)) = offset(number) else { return face };
+            face.map(|corner| {
+                let Some(place) = vertices.get(corner as usize).copied() else { return corner };
+                *corners.entry((group, corner)).or_insert_with(|| {
+                    let vertices = vertices.to_mut();
+                    vertices.push([0, 1, 2].map(|axis| place[axis] + offset[axis]));
+                    vertices.len() as u32 - 1
+                })
+            })
+        });
+        let faces = faces.collect();
+        (vertices, faces)
     }
 
     /// Whether some group is for `who` and not for Raziel, or the other way
@@ -749,6 +782,8 @@ const GROUP_STRIDE: usize = 36;
 const GROUP_LEAVES: usize = 4;
 const GROUP_FLAGS: usize = 0x12;
 const GROUP_ID: usize = 0x1A;
+/// In a group: the object it moves with, `0` or `-1` without one.
+const GROUP_FOLLOWS: usize = 0x1C;
 /// In a leaf: its first face and how many it has.
 const LEAF_STRIDE: usize = 48;
 const LEAF_FACES: usize = 8;
@@ -768,7 +803,10 @@ fn terrain_groups(data: &[u8], room: usize, faces: usize) -> (Vec<TerrainGroup>,
                 let first = read_u32(data, leaf + LEAF_FACES)? as usize;
                 runs.push((first, usize::from(read_u16(data, leaf + LEAF_FACES + 4)?), groups.len() as u16));
             }
-            groups.push(TerrainGroup { id: read_i16(data, record + GROUP_ID)?, flags: read_u16(data, record + GROUP_FLAGS)? });
+            let group = TerrainGroup::new(read_i16(data, record + GROUP_ID)?, read_u16(data, record + GROUP_FLAGS)?);
+            // The faces of doorways and triggers never move.
+            let follows = read_u32(data, record + GROUP_FOLLOWS)?;
+            groups.push(TerrainGroup { follows: if group.id < 0 || follows == u32::MAX { 0 } else { follows }, ..group });
         }
         // Leaves name faces by where the level was built with them, and an edited
         // level may have moved the array: the lowest is its first face.
@@ -3831,10 +3869,27 @@ mod tests {
     }
 
     #[test]
+    fn a_group_that_moved_takes_its_corners_along() {
+        let mut groups = vec![TerrainGroup::new(0, 0), TerrainGroup::new(4, 0)];
+        groups[1].offset = [0, 0, 100];
+        let vertices = vec![[0, 0, 0], [10, 0, 0], [0, 10, 0], [10, 10, 0]];
+        let mut room = RoomTriangles { vertices, faces: vec![[0, 1, 2], [1, 3, 2]], groups, face_groups: vec![0, 1], ..Default::default() };
+        let (vertices, faces) = room.moved(&room.vertices, room.faces_for(Who::Raziel).collect());
+        assert_eq!(faces, [[0, 1, 2], [4, 5, 6]], "the corners it shares stay for the other");
+        assert_eq!(vertices[4..], [[10, 0, 100], [10, 10, 100], [0, 10, 100]]);
+        room.groups[1].offset = [0; 3];
+        assert!(matches!(room.moved(&room.vertices, Vec::new()).0, Cow::Borrowed(_)));
+    }
+
+    #[test]
     fn every_face_takes_the_group_whose_leaves_name_it() {
         let data = grouped(&[(0, 0, &[(0, 1), (3, 1)]), (7, TerrainGroup::OPEN, &[(1, 2)])]);
         let (groups, face_groups) = terrain_groups(&data, 0, 5);
-        assert_eq!(groups, [TerrainGroup { id: 0, flags: 0 }, TerrainGroup { id: 7, flags: 2 }]);
+        assert_eq!(groups, [TerrainGroup::new(0, 0), TerrainGroup::new(7, 2)]);
+        let mut tied = data.clone();
+        tied[0x80 + GROUP_FOLLOWS] = 9;
+        tied[0x80 + GROUP_STRIDE + GROUP_FOLLOWS..][..4].fill(0xFF);
+        assert_eq!(terrain_groups(&tied, 0, 5).0.iter().map(|group| group.follows).collect::<Vec<_>>(), [9, 0]);
         assert_eq!(face_groups, [0, 1, 1, 0]);
         let room = RoomTriangles { faces: (0..5).map(|face| [face; 3]).collect(), groups, face_groups, ..Default::default() };
         assert_eq!(room.solid_faces(), [[0; 3], [3; 3], [4; 3]], "an added face is in no group and stays solid");
@@ -3844,7 +3899,7 @@ mod tests {
     #[test]
     fn some_walls_are_only_for_blocks_monsters_or_the_camera() {
         use super::Who::{Block, Camera, Monster, Mover, Raziel};
-        let stops = |flags| [Raziel, Mover, Block, Monster, Camera].map(|who| TerrainGroup { id: 1, flags }.stops(who));
+        let stops = |flags| [Raziel, Mover, Block, Monster, Camera].map(|who| TerrainGroup::new(1, flags).stops(who));
         assert_eq!(stops(1), [true; 5]);
         assert_eq!(stops(0x100), [false, false, true, false, false]);
         assert_eq!(stops(0x4000), [false, true, false, false, false]);
@@ -3852,7 +3907,7 @@ mod tests {
         assert_eq!(stops(0x2000), [false, false, false, true, false]);
         assert_eq!(stops(0x1000), [true, true, true, true, false]);
         // The water's surface stops nobody.
-        let groups = vec![TerrainGroup { id: 0, flags: 0 }, TerrainGroup { id: 1, flags: 0x100 }];
+        let groups = vec![TerrainGroup::new(0, 0), TerrainGroup::new(1, 0x100)];
         let passable = vec![true, false, false];
         let room = RoomTriangles { faces: (0..4).map(|face| [face; 3]).collect(), groups, face_groups: vec![0, 0, 1], passable, ..Default::default() };
         assert_eq!((room.solid_faces(), room.faces_that_stop(Block)), (vec![[1; 3], [3; 3]], vec![[1; 3], [2; 3], [3; 3]]));

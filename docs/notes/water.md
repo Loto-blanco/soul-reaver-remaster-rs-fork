@@ -79,5 +79,6 @@ and the `RazielData` swim fields): `swimming.md`.
 - The swim ability comes from `aluka6`'s script, or with the Lost Levels
   and the demo (`abilities.md`).
 - The unit flag that makes a whole unit water is not read.
-- The water of a moving-water event (scripts that raise or lower it) is not
-  followed.
+- Scripts raise or lower the water with a part of the level
+  ([terrain groups](terrain-groups.md)); how the original draws its surface
+  meanwhile was not read.

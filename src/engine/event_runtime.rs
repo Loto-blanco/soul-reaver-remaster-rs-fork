@@ -325,8 +325,12 @@ pub struct EventRuntime {
     signal_blocks: HashMap<u16, i32>,
     /// The blocks that fired: their flags last for one evaluation.
     fired: Vec<u16>,
-    /// The unit's terrain groups, as the scripts left them.
+    /// The unit's terrain groups, as the scripts left them, and their flags at
+    /// first.
     terrain: Vec<TerrainGroup>,
+    first_flags: Vec<u16>,
+    /// The ones that scripts raised or lowered, by their place there.
+    lifts: BTreeMap<usize, Lift>,
     /// The states of the doors and switches, and what the scripts ask of them.
     switches: HashMap<u32, u16>,
     /// How many times each was worked, and how many the scripts noticed. Asking
@@ -372,6 +376,24 @@ pub struct EventRuntime {
     player_orders: Vec<PlayerOrder>,
 }
 
+/// A part of the level that a script moves up or down, in ticks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Lift {
+    from: i32,
+    to: i32,
+    length: i32,
+    ticks: i32,
+    /// The water goes with it; how far it has.
+    wet: i32,
+    wets: bool,
+}
+
+impl Lift {
+    fn height(&self) -> i32 {
+        if self.ticks >= self.length { self.to } else { self.from + (self.to - self.from) * (self.ticks / 2) / (self.length / 2) }
+    }
+}
+
 /// The flags of a terrain group that an attribute stands for, and whether it is
 /// true when the group has all of them.
 fn group_flags(attr: u16) -> Option<(u16, bool)> {
@@ -380,6 +402,8 @@ fn group_flags(attr: u16) -> Option<(u16, bool)> {
         0x0B => Some((TerrainGroup::HIDDEN | TerrainGroup::OPEN, false)),
         0x34 => Some((TerrainGroup::HIDDEN, true)),
         0x35 => Some((TerrainGroup::OPEN, true)),
+        0x73 => Some((TerrainGroup::UNLIT, true)),
+        0x95 => Some((TerrainGroup::FIRE, true)),
         _ => None,
     }
 }
@@ -554,7 +578,7 @@ impl EventRuntime {
         let room = read_u32(&data, 0).filter(|room| *room != 0).map(|room| room as usize).unwrap_or(0);
         let signal_table = if room == 0 { 0 } else { read_u32(&data, room + 0x50).unwrap_or(0) as usize };
         let trigger_faces = level::trigger_faces(&data).unwrap_or_default();
-        let mut runtime = Self { data, script, states, positions, placed, here: HashMap::new(), to_use: None, turned: HashMap::new(), pending, spent: HashSet::new(), once: false, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), movers: HashMap::new(), path_orders: Vec::new(), signal_values: HashMap::new(), signal_blocks, fired: Vec::new(), terrain: world.room.groups.clone(), switches: HashMap::new(), worked: HashMap::new(), orders: Vec::new(), actions: 0, plane: None, trigger_faces, signal_table, previous_player: None, view: PlayerView::default(), ground: None, met: HashMap::new(), fates: HashMap::new(), found: Vec::new(), around: HashMap::new(), hint: None, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, next_levels: NextLevels::around(world), behind: SceneView::default(), camera_tilt: 0, camera_roll: 0, camera_distance: 0, camera_focus: [None, None], shot: None, watched: None, roll: Roll::default(), bigfile: bigfile.to_path_buf(), voices: None, voice_end: 0, clips: HashMap::new(), cast_orders: Vec::new(), sound: 0, sound_orders: Vec::new(), music_orders: Vec::new(), player_orders: Vec::new() };
+        let mut runtime = Self { data, script, states, positions, placed, here: HashMap::new(), to_use: None, turned: HashMap::new(), pending, spent: HashSet::new(), once: false, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), movers: HashMap::new(), path_orders: Vec::new(), signal_values: HashMap::new(), signal_blocks, fired: Vec::new(), terrain: world.room.groups.clone(), first_flags: world.room.groups.iter().map(|group| group.flags).collect(), lifts: BTreeMap::new(), switches: HashMap::new(), worked: HashMap::new(), orders: Vec::new(), actions: 0, plane: None, trigger_faces, signal_table, previous_player: None, view: PlayerView::default(), ground: None, met: HashMap::new(), fates: HashMap::new(), found: Vec::new(), around: HashMap::new(), hint: None, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, next_levels: NextLevels::around(world), behind: SceneView::default(), camera_tilt: 0, camera_roll: 0, camera_distance: 0, camera_focus: [None, None], shot: None, watched: None, roll: Roll::default(), bigfile: bigfile.to_path_buf(), voices: None, voice_end: 0, clips: HashMap::new(), cast_orders: Vec::new(), sound: 0, sound_orders: Vec::new(), music_orders: Vec::new(), player_orders: Vec::new() };
         runtime.signal(UNIT_LOADED);
         Some(runtime)
     }
@@ -610,6 +634,7 @@ impl EventRuntime {
                 }
             }
         }
+        self.move_terrain();
         let watched = self.watched_point(pos);
         if let Some(shot) = &mut self.shot {
             shot.tick(watched);
@@ -799,6 +824,43 @@ impl EventRuntime {
         }
     }
 
+    /// `0x2C(height, frames)` raises or lowers a group in so many 1/30 s, and
+    /// `0x2E` the water with it. `0x2D(height)` and `0x2F(height)` do it at once.
+    fn lift_terrain(&mut self, signal_index: usize, desc: u16, attr: u16, numbers: &[i16]) {
+        let (Some(group), Some(to)) = (self.terrain_group(signal_index, desc), numbers.first()) else { return };
+        let frames = if matches!(attr, 0x2C | 0x2E) { numbers.get(1).copied().unwrap_or(0) } else { 0 };
+        let lift = self.lifts.entry(group).or_default();
+        *lift = Lift { from: lift.height(), to: i32::from(*to), length: 2 * i32::from(frames), ticks: 0, wet: lift.wet, wets: matches!(attr, 0x2E | 0x2F) };
+    }
+
+    /// Put the groups where the scripts and the objects they go with have them.
+    fn move_terrain(&mut self) {
+        for lift in self.lifts.values_mut() {
+            let was = lift.height();
+            lift.ticks = (lift.ticks + 1).min(lift.length);
+            lift.wet += if lift.wets { lift.height() - was } else { 0 };
+        }
+        for (index, group) in self.terrain.iter_mut().enumerate() {
+            let home = || self.positions.iter().find(|(id, _)| *id == group.follows).map(|(_, home)| *home);
+            let gone = (group.follows != 0).then(|| self.here.get(&group.follows).copied().zip(home())).flatten();
+            group.offset = gone.map_or([0; 3], |(here, home)| [0, 1, 2].map(|axis| here[axis] - home[axis]));
+            group.offset[2] += self.lifts.get(&index).map_or(0, Lift::height);
+        }
+    }
+
+    /// How far the scripts have raised the water.
+    pub fn water_rise(&self) -> i32 {
+        self.lifts.values().map(|lift| lift.wet).sum()
+    }
+
+    /// The flags of the groups that scripts changed, and how far they raised
+    /// them, with the water or without.
+    pub fn changed_groups(&self) -> (BTreeMap<i16, u16>, BTreeMap<i16, (i32, bool)>) {
+        let flags = self.terrain.iter().zip(&self.first_flags).filter(|(group, flags)| group.flags != **flags);
+        let lifts = self.lifts.iter().map(|(group, lift)| (self.terrain[*group].id, (lift.to, lift.wet != 0 || lift.wets)));
+        (flags.map(|(group, _)| (group.id, group.flags)).collect(), lifts.collect())
+    }
+
     /// How many actions the monitors started.
     pub fn actions(&self) -> u64 {
         self.actions
@@ -892,6 +954,11 @@ impl EventRuntime {
         }
         for group in &mut self.terrain {
             group.flags = memory.groups.get(&group.id).copied().unwrap_or(group.flags);
+        }
+        for (index, group) in self.terrain.iter().enumerate() {
+            if let Some((to, wets)) = memory.lifts.get(&group.id).copied() {
+                self.lifts.insert(index, Lift { from: to, to, wet: if wets { to } else { 0 }, wets, ..Lift::default() });
+            }
         }
         // What is gone was there.
         let gone = self.placed.iter().filter(|(_, placed)| memory.gone.contains(&placed.slot));
@@ -1681,8 +1748,11 @@ impl EventRuntime {
                             }
                         }
                         path @ Val::Attr { .. } if spline_of(&path).is_some() => self.order_path(&path, None, signal_index),
-                        Val::Attr { target, attr, .. } if matches!(*target, Val::Obj(Kind::TGroup, _)) => {
+                        Val::Attr { target, attr, inline } if matches!(*target, Val::Obj(Kind::TGroup, _)) => {
                             if let Val::Obj(_, Id::Desc(desc)) = *target {
+                                if matches!(attr, 0x2C..=0x2F) {
+                                    self.lift_terrain(signal_index, desc, attr, &inline);
+                                }
                                 self.set_terrain(signal_index, desc, attr, true);
                             }
                         }
@@ -1745,7 +1815,7 @@ mod tests {
         events.data[0x2C..0x30].copy_from_slice(&0x70u32.to_le_bytes());
         events.data[0x70..0x72].copy_from_slice(&5i16.to_le_bytes());
         events.data[0x74..0x78].copy_from_slice(&(-9231i32).to_le_bytes());
-        events.terrain = vec![TerrainGroup { id: 7, flags: 0 }];
+        events.terrain = vec![TerrainGroup::new(7, 0)];
         let ask = |events: &EventRuntime, kind: Kind, attr: u16, with: StepOp| {
             let (whose, what) = (if kind == Kind::Game { StepOp::PushGame } else { StepOp::PushPlayer }, StepOp::Attr { target: kind, attr, inline: Vec::new() });
             let ops = [whose, what, with, StepOp::Compare("=="), StepOp::Apply, StepOp::End];
@@ -1825,6 +1895,8 @@ mod tests {
             signal_blocks: HashMap::new(),
             fired: Vec::new(),
             terrain: Vec::new(),
+            first_flags: Vec::new(),
+            lifts: BTreeMap::new(),
             switches: HashMap::new(),
             worked: HashMap::new(),
             orders: Vec::new(),
@@ -1958,7 +2030,7 @@ mod tests {
         events.data[0x28..0x2C].copy_from_slice(&0x60u32.to_le_bytes());
         events.data[0x60] = 4;
         events.data[0x62] = 5;
-        events.terrain = vec![TerrainGroup { id: 0, flags: 0 }, TerrainGroup { id: 5, flags: 0x1001 }];
+        events.terrain = vec![TerrainGroup::new(0, 0), TerrainGroup::new(5, 0x1001)];
         let group = |attr| Val::Attr { target: Box::new(Val::Obj(Kind::TGroup, Id::Desc(2))), attr, inline: Vec::new() };
         let mut flags = |attr, value| {
             events.assign_target(&group(attr), Val::Num(value), 0, 0, [0; 3]);
@@ -2151,6 +2223,34 @@ mod tests {
         }
         assert_eq!(rt.take_music_orders(), [(13, true), (13, false)]);
         assert!(rt.take_music_orders().is_empty());
+    }
+
+    #[test]
+    fn scripts_and_objects_move_parts_of_the_level() {
+        let mut events = runtime();
+        // Object 2 is the terrain group 7.
+        events.data[0x28..0x2C].copy_from_slice(&0x60u32.to_le_bytes());
+        events.data[0x60] = 4;
+        events.data[0x62] = 7;
+        events.terrain = vec![TerrainGroup { follows: 40, ..TerrainGroup::new(3, 0) }, TerrainGroup::new(7, 0)];
+        events.first_flags = vec![0; 2];
+        events.positions.push((40, [10, 20, 30]));
+        events.lift_terrain(0, 2, 0x2C, &[1280, 100]);
+        let height = |events: &mut EventRuntime, ticks| {
+            (0..ticks).for_each(|_| events.move_terrain());
+            events.terrain()[1].offset
+        };
+        assert_eq!(height(&mut events, 100), [0, 0, 640], "half of its 100 frames");
+        assert_eq!(height(&mut events, 200), [0, 0, 1280]);
+        assert_eq!(events.water_rise(), 0);
+        events.lift_terrain(0, 2, 0x2E, &[280, 1]);
+        assert_eq!((height(&mut events, 2), events.water_rise()), ([0, 0, 280], -1000), "the water goes with it");
+        events.set_terrain(0, 2, 0x0A, true);
+        assert_eq!(events.changed_groups(), (BTreeMap::from([(7, 3)]), BTreeMap::from([(7, (280, true))])));
+        assert_eq!(events.terrain()[0].offset, [0; 3]);
+        events.here.insert(40, [10, 25, 90]);
+        events.move_terrain();
+        assert_eq!(events.terrain()[0].offset, [0, 5, 60], "as far as its object");
     }
 
     #[test]
