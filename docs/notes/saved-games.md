@@ -44,6 +44,8 @@ standing, and a dead one lies dead.
 - An event's variables are kept when they differ from the file of the level. The
   scripts then put the level as he left it, as the original's do
   ([event-runtime](event-runtime.md)).
+- `far <unit> <event> <five numbers>` has the same variables by the number of the unit
+  and of the event, for what others wrote for a unit that was not loaded.
 - A file that is cut or changed is refused whole.
 - The menus keep the games in `.sr1_save_NN.txt`, in the user's folder, from 01 to
   32. An experience has its own, `.sr1_save_<title>_NN.txt`: its levels are others.

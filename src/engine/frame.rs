@@ -125,7 +125,9 @@ const WAITS: u32 = 8;
 
 pub mod gate;
 mod near;
+pub mod beyond;
 mod remember;
+mod scripts;
 
 /// What a script can ask about Raziel, wherever he is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -234,6 +236,7 @@ use crate::engine::determinism::{WorldEntry, WorldState, world_state_hash_with_i
 use crate::engine::events::{EngineEvent, EventQueue};
 use crate::engine::input::{InputButton, InputEvent, InputFrame, InputQueue};
 use crate::engine::event_runtime::{EventRuntime, UNIT_ENTERED};
+use crate::engine::event_runtime::abroad::Abroad;
 use crate::engine::shatter::Splinters;
 use crate::engine::force::{self, Bolt};
 use crate::engine::reaver::{self, Reaver};
@@ -724,6 +727,9 @@ pub struct FrameState {
     /// The unit's doors and switches, and the one Raziel uses.
     switches: BTreeMap<LiveId, Switch>,
     player_use: Option<Use>,
+    /// What he could use in the units around, and what he has used there.
+    beyond: Vec<beyond::Found>,
+    worked_beyond: Option<beyond::Worked>,
     player_uses: u64,
     /// The objects that move along a path, what they are solid with where they
     /// are now, and the one Raziel stands on.
@@ -781,6 +787,8 @@ pub struct FrameState {
     circled: Vec<(LiveId, i32)>,
     /// The unit's event scripts.
     event_runtime: Option<EventRuntime>,
+    /// The scripts of the units around the player's.
+    abroad: Abroad,
     spawn_queue: Vec<DeferredSpawn>,
     despawn_queue: Vec<LiveId>,
     scene: Vec<RenderItem>,
@@ -936,8 +944,11 @@ impl FrameState {
             circling: Default::default(),
             circled: Vec::new(),
             player_use: None,
+            beyond: Vec::new(),
+            worked_beyond: None,
             player_uses: 0,
             event_runtime: None,
+            abroad: Abroad::default(),
             spawn_queue: Vec::new(),
             despawn_queue: Vec::new(),
             scene: Vec::new(),
@@ -1185,6 +1196,7 @@ impl FrameState {
     /// the unit he left, as he left it.
     pub fn walk_into_unit(&mut self, next: &mut Self, shift: [i32; 3]) {
         let player = self.player.take().and_then(|id| self.live.despawn(id).ok());
+        self.carry_use(&self.world.level.name.clone(), &next.world.level.name);
         // The weapon in his hand comes along.
         let was_held = self.player_held;
         let held = self.player_held.take().and_then(|id| {
@@ -1297,7 +1309,10 @@ impl FrameState {
         (self.guest_view, self.hint) = (Some(main.player_view()), main.hint);
         self.view = CullView { eye: moved(main.view.eye), radius: main.view.radius };
         self.day = main.day;
-        self.run_tick(ObjectTick::step(main.tick_index))?;
+        main.lend_scripts(self, shift.map(|axis| -axis));
+        let ran = self.run_tick(ObjectTick::step(main.tick_index));
+        main.take_scripts(self);
+        ran?;
         main.hint = self.hint;
         let damage = std::mem::take(&mut self.guest_damage);
         if damage > 0 {
@@ -1401,7 +1416,9 @@ impl FrameState {
         self.solids.clear();
         self.blocks.clear();
         (self.player_use, self.player_rides, self.player_hold) = (None, None, None);
+        self.beyond.clear();
         self.set_event_runtime(None);
+        self.abroad = Abroad::default();
         self.spawn_queue.clear();
         self.despawn_queue.clear();
         self.events = EventQueue::new();
@@ -3991,7 +4008,9 @@ impl FrameState {
         if self.spawn_queue.is_empty()
             && let Some(mut events) = self.event_runtime.take()
         {
+            events.abroad = std::mem::take(&mut self.abroad);
             events.poll(self);
+            self.abroad = std::mem::take(&mut events.abroad);
             self.struck.clear();
             self.gate_awake = events.gate_awake();
             self.hint = events.hint();
@@ -4329,14 +4348,18 @@ impl FrameState {
     }
 
     /// What using a fixture does, at that time of his clip.
-    fn work_fixture(&mut self, target: LiveId, way: usize) {
+    fn work_fixture(&mut self, target: LiveId, way: usize, beyond: Option<String>) {
         use crate::switch_data::{LIGHTS, PULLS, TAKES_REAVER};
-        let Some(fixture) = self.fixtures.get(&target).cloned() else { return };
+        let fixture = match &beyond {
+            Some(unit) => self.beyond.iter().find(|found| found.id == target && found.unit.as_ref() == Some(unit)).map(|found| Arc::clone(&found.fixture)),
+            None => self.fixtures.get(&target).cloned(),
+        };
+        let Some(fixture) = fixture else { return };
         let used = &fixture.ways[way];
-        for mark in fixture.marks(way) {
-            self.struck.push((Struck::Object(target), mark));
+        match beyond {
+            Some(unit) => self.worked_beyond = Some((unit, target, way)),
+            None => self.mark_fixture(target, way),
         }
-        self.used_fixtures.insert(target, 0);
         if used.takes & TAKES_REAVER != 0 {
             // A fire sets the Soul Reaver on fire.
             if let (Some(reaver), 1 | 2 | 6) = (&mut self.reaver, used.does) {
@@ -4359,25 +4382,6 @@ impl FrameState {
     /// The object whose clip Raziel plays with his own body.
     pub fn player_borrows(&self) -> Option<&str> {
         self.player_use.as_ref().filter(|used| used.borrows()).map(|used| used.lender.as_str())
-    }
-
-    /// The nearest fixture that he can use here with what he holds, and which of
-    /// its ways that is.
-    fn fixture_in_reach(&self, at: [i32; 3], facing: i64) -> Option<(LiveId, Arc<crate::switch_data::Fixture>, usize)> {
-        let material = self.realm.player_plane() == crate::engine::realm::Plane::Material;
-        let holds = self.holds();
-        let way = |fixture: &crate::switch_data::Fixture| fixture.way(holds).filter(|_| material || fixture.weapon.is_none());
-        let spent = |id: &LiveId, fixture: &crate::switch_data::Fixture| fixture.once && self.used_fixtures.contains_key(id);
-        let near = self.fixtures.iter().filter(|(id, fixture)| way(fixture).is_some() && !spent(id, fixture)).filter_map(|(&id, fire)| {
-            let (distance, local) = perception::relative(at, facing, self.live.get(id).ok()?.position);
-            let [around, up] = fire.cone;
-            let within = distance < fire.reach && (fire.below + 1..fire.above).contains(&local[2]);
-            (within && perception::in_cone(local, around, up)).then_some((distance, id))
-        });
-        let (_, id) = near.min()?;
-        let fixture = Arc::clone(&self.fixtures[&id]);
-        let way = way(&fixture)?;
-        Some((id, fixture, way))
     }
 
     /// Water puts a torch out.
@@ -4434,12 +4438,12 @@ impl FrameState {
         if let Some(used) = self.player_use.as_mut() {
             let held = self.current_input.is_held(InputButton::Action);
             let tick = used.tick(held);
-            let (target, way) = (used.target(), used.way());
-            if tick.lets_go && let Some(turn) = self.switches.get_mut(&target).map(Switch::work) {
+            let (target, way, beyond) = (used.target(), used.way(), used.beyond.clone());
+            if tick.lets_go && beyond.is_none() && let Some(turn) = self.switches.get_mut(&target).map(Switch::work) {
                 self.turn_object(target, turn);
             }
             if tick.acts {
-                self.work_fixture(target, way);
+                self.work_fixture(target, way, beyond);
             }
             if tick.over {
                 self.player_use = None;
@@ -4453,16 +4457,16 @@ impl FrameState {
         let at = self.player_position()?;
         // The model looks along -y, Raziel's angle 0 along +x.
         let facing = (self.player_facing.unwrap_or(1024) + 0x400) & 0xfff;
-        if let Some((id, fire, way)) = self.fixture_in_reach(at, facing) {
-            let object = self.live.get(id).ok()?;
-            let (name, place) = (object.name.clone(), object.position);
-            let toward = match fire.squared {
-                true => i64::from(object.rotation[2]) + 0x400,
-                false => perception::facing_toward(at, place) - 0x400,
+        if let Some((found, way)) = self.fixture_in_reach(at, facing) {
+            let toward = match found.fixture.squared {
+                true => i64::from(found.yaw) + 0x400,
+                false => perception::facing_toward(at, found.at) - 0x400,
             };
-            let stands = step_ahead(place, toward + 0x800, fire.stand);
+            let stands = step_ahead(found.at, toward + 0x800, found.fixture.stand);
             self.player_uses += 1;
-            self.player_use = Some(Use::work(id, &name, &fire, way, self.player_uses));
+            let mut used = Use::work(found.id, &found.name, &found.fixture, way, self.player_uses);
+            used.beyond = found.unit;
+            self.player_use = Some(used);
             self.player_carry = [0; 2];
             self.player_facing = Some(toward & 0xfff);
             if let Ok(object) = self.live.get_mut(player) {
@@ -8012,6 +8016,32 @@ pub(crate) mod tests {
         assert!(frame.hit_player(0x1000));
         tick(&mut frame, 40);
         assert!(frame.reaver.is_some_and(|reaver| !reaver.out()) && !reach(&frame), "a blow takes it away");
+    }
+
+    #[test]
+    fn he_works_a_door_of_the_next_unit_and_the_marks_are_left_there() {
+        let (mut next, torch, place) = with_torch(true, 300);
+        let door = crate::switch_data::Fixture {
+            ways: [way(1, 0), way(0, 1)],
+            acts: 500, stand: 256, reach: 640, below: -128, above: 128, cone: [1365, 1024], squared: false, rest: None, used: None, repeats: false, once: true, weapon: None,
+        };
+        next.fixtures.insert(place, std::sync::Arc::new(door));
+        let (mut frame, ..) = with_torch(true, 9000);
+        let there = |next: &FrameState| next.found_fixtures([0, 100, 0]).map(|found| super::beyond::Found { unit: Some("next".into()), ..found }).collect::<Vec<_>>();
+        frame.look_beyond(there(&next));
+        frame.queue_input(InputEvent::press(InputButton::Action));
+        frame.queue_input(InputEvent::release(InputButton::Action));
+        tick(&mut frame, 1);
+        assert_eq!(frame.player_position().map(|at| at[1]), Some(400 - 256), "before it, in his own unit");
+        let worked = (2..40).find_map(|index| {
+            tick(&mut frame, index);
+            frame.take_worked()
+        });
+        assert_eq!(worked, Some(("next".to_string(), place, 0)));
+        assert!(frame.marks().is_empty() && frame.weapons[&torch].lit);
+        next.mark_fixture(place, 0);
+        assert_eq!(next.marks(), [(super::Struck::Object(place), 0x79)]);
+        assert!(there(&next).is_empty(), "it works once");
     }
 
     #[test]

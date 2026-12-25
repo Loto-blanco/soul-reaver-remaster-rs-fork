@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 
 use crate::engine::doorway::Doorway;
+use crate::engine::frame::beyond::Found;
 use crate::engine::frame::gate::Beyond;
 use crate::engine::frame::{FrameError, FrameState};
 use crate::engine::memory::Memory;
@@ -56,8 +57,9 @@ impl Region {
         memory.ticks += main.ticks();
         memory.day = main.day().ticks();
         memory.hero = main.hero();
+        memory.far = main.far();
         for unit in self.units.values().chain([main]) {
-            memory.units.insert(key(&unit.world().level.name), unit.remember());
+            memory.units.insert(key(&unit.world().level.name), unit.remember(main.scripts_of(unit)));
         }
         memory
     }
@@ -138,7 +140,17 @@ impl Region {
     /// One tick of every unit around `main`.
     pub fn tick(&mut self, main: &mut FrameState) -> Result<(), FrameError> {
         let names: BTreeSet<String> = self.places.iter().map(|place| place.name.clone()).collect();
+        main.wake_scripts(names.iter().filter_map(|name| self.units.get(name)));
+        if let Some((name, target, way)) = main.take_worked()
+            && let Some(unit) = self.units.get_mut(&name)
+        {
+            unit.mark_fixture(target, way);
+        }
         names.iter().try_for_each(|name| self.tick_unit(main, name))?;
+        // One doorway away is as far as his hands go.
+        let next = self.places.iter().filter(|place| place.doors.len() == 1);
+        let found = next.filter_map(|place| Some((place, self.units.get(&place.name)?.found_fixtures(place.shift))));
+        main.look_beyond(found.flat_map(|(place, found)| found.map(|found| Found { unit: Some(place.name.clone()), ..found })).collect());
         let around: Vec<_> = self.places.iter().filter_map(|place| Some((&self.units.get(&place.name)?.world().collision, place.shift))).collect();
         main.grab_ledge_beyond(&around);
         if let Some(room) = main.gate_target() {
@@ -193,7 +205,7 @@ impl Region {
             return Ok(None);
         };
         let left = key(&main.world().level.name);
-        main.walk_into_unit(&mut unit, std::array::from_fn(|axis| corner[axis] - door.corner[axis]));
+        main.cross_with_scripts(&mut unit, std::array::from_fn(|axis| corner[axis] - door.corner[axis]));
         self.units.insert(left.clone(), unit);
         self.join(main);
         Ok(Some(left))

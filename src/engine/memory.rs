@@ -107,6 +107,9 @@ pub struct Memory {
     /// The time of day, in ticks since the hour at which a game begins.
     pub day: u32,
     pub hero: Hero,
+    /// The variables of events by the numbers of their unit and their own, for
+    /// what other units ask of one that is not loaded.
+    pub far: crate::engine::event_runtime::abroad::Far,
     /// By name, in small letters.
     pub units: BTreeMap<String, UnitMemory>,
 }
@@ -135,6 +138,9 @@ impl Memory {
         line("time", &[self.ticks as i64]);
         line("day", &[self.day.into()]);
         line("raziel", &[hero.abilities.into(), hero.deeds.into(), hero.bars, hero.pieces, hero.fed.into(), hero.perished.into()]);
+        for ((unit, event), vars) in &self.far {
+            line("far", &[&[(*unit).into(), (*event).into()][..], &vars.map(i64::from)].concat());
+        }
         for (name, unit) in &self.units {
             line(&format!("unit {name}"), &[]);
             for (event, vars) in &unit.vars {
@@ -190,6 +196,10 @@ impl Memory {
                     let (abilities, deeds) = (u32::try_from(abilities).ok()?, u32::try_from(deeds).ok()?);
                     memory.hero = Hero { abilities, deeds, bars, pieces, fed: fed != 0, perished: perished != 0 };
                     whole[1] = true;
+                }
+                ("far", None) => {
+                    let [unit, event, vars @ ..] = all::<7, i16>(&numbers)?;
+                    memory.far.insert((unit, event), vars);
                 }
                 (word, Some(unit)) => unit.read(word, &numbers)?,
                 _ => return None,
@@ -266,7 +276,7 @@ mod tests {
             things: things.into(),
         };
         let hero = Hero { abilities: 0x48, deeds: 1 << 13, bars: 2, pieces: 7, fed: true, perished: false };
-        Memory { ticks: 90_000, day: 4321, hero, units: BTreeMap::from([("under1".into(), unit), ("train1".into(), UnitMemory::default())]) }
+        Memory { ticks: 90_000, day: 4321, hero, far: BTreeMap::from([((-9231, 1), [0, 0, 1, -2, 0])]), units: BTreeMap::from([("under1".into(), unit), ("train1".into(), UnitMemory::default())]) }
     }
 
     #[test]

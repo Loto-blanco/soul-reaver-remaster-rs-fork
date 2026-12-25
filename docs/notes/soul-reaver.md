@@ -73,6 +73,11 @@ The Soul Reaver counts as bare hands too. The first way goes before the second.
 that of the first way, and `object.7A` if it is that of the second; `srdoor` gets
 both. Asking for a mark clears it. The script then moves the door.
 
+**From the next room.** The object can stand in the unit behind a doorway. The door of
+`pillars2` looks at `pillars1`, and the script that shuts and opens it is there
+([other units](event-runtime.md)). He uses it from his side; the mark is left in its
+unit. A weapon stuck in a wall is only taken out in its own unit.
+
 ## 4. How it looks (CONFIRMED)
 
 The tuning of `sreavr` (`+0x1C`) is three lists of eight colours, one of each kind:
