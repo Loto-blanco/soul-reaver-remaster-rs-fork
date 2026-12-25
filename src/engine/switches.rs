@@ -8,7 +8,7 @@ use crate::engine::monster_fight::Play;
 use crate::engine::perception;
 use crate::engine::player_physics::angle_diff;
 use crate::monster_moves::MonsterClip;
-use crate::switch_data::{Fixture, ENABLED, HELD, ON, SwitchModel, TURNING_OFF, TURNING_ON, TURNS};
+use crate::switch_data::{Fixture, Way, ENABLED, HELD, ON, SwitchModel, TURNING_OFF, TURNING_ON, TURNS};
 
 /// What a script asks of a switch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,6 +193,9 @@ pub struct Use {
     holds: bool,
     /// The time of his clip at which what he does happens.
     acts: Option<i64>,
+    /// He has no clip of the object, and which way he uses a fixture.
+    stands: bool,
+    way: usize,
 }
 
 /// What one tick of it does.
@@ -203,7 +206,7 @@ pub struct UseTick {
     pub over: bool,
     /// He lets go of a lever: it is worked again.
     pub lets_go: bool,
-    /// The torch in his hand takes fire, or a weapon comes out of the wall.
+    /// What a fixture does happens now.
     pub acts: bool,
 }
 
@@ -249,17 +252,25 @@ impl Use {
             walking: false,
             holds: record.kind == HELD,
             acts: None,
+            stands: false,
+            way: 0,
         };
         Some((use_, [place[0], place[1], player[2]], facing, turn))
     }
 
-    /// Hold an unlit torch in a fire, or pull a weapon out of a wall.
-    pub fn work(target: LiveId, name: &str, fixture: &Fixture, serial: u64) -> Self {
+    /// Use a fixture in one of its ways. Without a clip he stands still for as
+    /// long as its frame says, and one more.
+    pub fn work(target: LiveId, name: &str, fixture: &Fixture, way: usize, serial: u64) -> Self {
+        let Way { clip, gesture, .. } = &fixture.ways[way];
+        let still = MonsterClip { speed: 0x1000, blend: 0, start: 0, key_time: 100, tail: 100, root: vec![[0; 3]; (fixture.acts / 100) as usize + 2] };
+        let motion = gesture.clone().unwrap_or(still);
         Self {
             target,
             lender: name.to_owned(),
-            motion: Some(fixture.gesture.clone()),
-            play: Play::new(usize::from(fixture.clip), &fixture.gesture, false, serial),
+            play: Play::new(usize::from(clip.unwrap_or_default()), &motion, false, serial),
+            motion: Some(motion),
+            stands: clip.is_none(),
+            way,
             walk: 0,
             walking: false,
             holds: false,
@@ -268,13 +279,22 @@ impl Use {
         }
     }
 
+    /// Whether he only stands there meanwhile.
+    pub fn stands(&self) -> bool {
+        self.stands
+    }
+
+    pub fn way(&self) -> usize {
+        self.way
+    }
+
     pub fn target(&self) -> LiveId {
         self.target
     }
 
     /// Whether his clip is the object's, not his own.
     pub fn borrows(&self) -> bool {
-        !self.walking && self.motion.is_some()
+        !self.walking && !self.stands && self.motion.is_some()
     }
 
     /// One tick. `held` is the action button.

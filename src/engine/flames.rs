@@ -13,6 +13,7 @@ use crate::engine::glows::{self, Beam, Glow, Shape, FIRELIGHT};
 use crate::engine::live::LiveId;
 use crate::engine::next_rooms::ScreenPart;
 use crate::engine::realm;
+use crate::engine::reaver;
 use crate::engine::spells::{self, Bolt, Flash, Ring};
 use crate::engine::rumble::Shock;
 use crate::engine::trails::{self, Cone, Sweep, Trail};
@@ -407,6 +408,8 @@ pub struct Flames {
     /// The last attack of the player whose trail was started.
     attack: u64,
     chance: u32,
+    /// The colours and the sprite of the Soul Reaver, once they are asked for.
+    reaver: Option<Option<(reaver::Colours, Look)>>,
     /// The effects that clips started, and where: some shake the pad.
     shaken: Vec<([u8; 4], [i32; 3])>,
 }
@@ -761,6 +764,29 @@ impl Flames {
         let lights = burning().flat_map(|burning| &burning.lights).copied();
         let sweeps = burning().flat_map(|burning| &burning.sweeps).map(move |sweep| sweep.shape(tick));
         streaks.chain(lights).chain(sweeps).map(move |shape| Beam { shape: shape.moved(shift), part })
+    }
+
+    /// The Soul Reaver on the arm of the Raziel of `unit`.
+    pub fn reaver(&mut self, assets: &mut SceneAssets, unit: &FrameState, poses: &[ActorPose], shift: [i32; 3], part: Option<ScreenPart>) -> (Vec<Sprite>, Vec<Beam>) {
+        let none = (Vec::new(), Vec::new());
+        let Some((blade, player)) = unit.reaver().zip(unit.player()) else { return none };
+        let found = self.reaver.get_or_insert_with(|| {
+            let data = |name: &str| Some(object::object_view(&assets.object_bytes(name)?)?.0.to_vec());
+            Some((reaver::Colours::read(&data(reaver::OBJECT)?)?, look(&data(COMMON)?, 0, 0)?))
+        });
+        let Some((colours, look)) = found else { return none };
+        let Some(object) = unit.live().get(player).ok().filter(|object| object.visible) else { return none };
+        let Some(bones) = assets.bone_places(object, poses.iter().find(|pose| pose.actor == player)) else { return none };
+        let squares = blade.squares(&bones, colours).into_iter().map(|(at, half, colour)| Sprite {
+            at: [0, 1, 2].map(|axis| at[axis] + shift[axis] as f32),
+            half,
+            page: look.page,
+            uv: look.uv,
+            colour: if look.faint { colour.map(|part| part / 4) } else { colour },
+            part,
+        });
+        let beams = blade.shapes(&bones, colours, unit.ticks()).into_iter().map(|shape| Beam { shape: shape.moved(shift), part });
+        (squares.collect(), beams.collect())
     }
 
     /// The particles of a unit as the picture of `tick` shows them.

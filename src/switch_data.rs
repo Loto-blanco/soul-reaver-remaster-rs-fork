@@ -19,13 +19,20 @@ const SWITCH_CLASS: u16 = 2;
 /// The class of things he works with what he holds.
 const FIXTURE_CLASS: u16 = 3;
 const FIXTURE_SIZE: usize = 0x28;
-/// What an unlit torch in his hand gives (`+0x0A`) and what his bare hands do
-/// (`+0x08`), with the uses that light it (`+0x0E`) and pull a weapon out
-/// (`+0x0C`).
-const TAKES_UNLIT: u16 = 0x400;
-const LIGHTS: u16 = 2;
-const TAKES_NOTHING: u16 = 0x800;
-const PULLS: u16 = 1;
+/// What he may have to hold (`+0x08` and `+0x0A`): anything, a kind of the Soul
+/// Reaver, a torch that burns or one that is out, or nothing.
+const TAKES_ANY: u16 = 1;
+pub const TAKES_REAVER: u16 = 0x1FE;
+pub const TAKES_LIT: u16 = 0x200;
+pub const TAKES_UNLIT: u16 = 0x400;
+pub const TAKES_NOTHING: u16 = 0x800;
+/// What it does (`+0x0C` and `+0x0E`): a weapon comes out, his torch burns.
+pub const PULLS: u16 = 1;
+pub const LIGHTS: u16 = 2;
+/// `+0x06`, and `+0x18` once it is used: he can use it.
+const USABLE: u16 = 0x80;
+/// `+0x1C`: nobody can.
+const SHUT: u16 = 2;
 /// `+0x06`: it plays clips of its own.
 const OWN_CLIPS: u16 = 0x8000;
 /// `+0x1C`: he lines up with how it is turned.
@@ -33,6 +40,8 @@ const SQUARED: u16 = 1;
 const RECORD_SIZE: usize = 0x20;
 /// Raziel's bones: his gestures are in the object's own `.SRA`.
 pub const RAZIEL_SLOTS: usize = 66;
+/// The marks of the first and of the second way.
+pub const MARKS: [u16; 2] = [0x79, 0x7A];
 /// A clip field that names none.
 const NO_CLIP: u8 = 0xFF;
 
@@ -160,13 +169,26 @@ impl Hazard {
     }
 }
 
-/// A fire that lights a torch or a weapon stuck in a wall
-/// (`docs/notes/weapons.md` §8 and §9), with his clip.
+/// One of the two ways to use a [`Fixture`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Way {
+    /// `+0x08` or `+0x0A`: what he must hold.
+    pub takes: u16,
+    /// `+0x0C` or `+0x0E`: what it does.
+    pub does: u16,
+    /// `+0x12` or `+0x13`: his clip, if he plays one.
+    pub clip: Option<u8>,
+    pub gesture: Option<MonsterClip>,
+}
+
+/// What he works with what he holds: a fire that lights a torch, a weapon stuck
+/// in a wall, a door of the Soul Reaver (`docs/notes/weapons.md` §8 and §9,
+/// `docs/notes/soul-reaver.md`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fixture {
-    /// `+0x12` or `+0x13`: his clip, and `+0x14`: its time when the torch takes
-    /// fire or the weapon comes out.
-    pub clip: u8,
+    pub ways: [Way; 2],
+    /// `+0x14`: the time of his clip at which it happens. Without a clip, how
+    /// long he waits.
     pub acts: i64,
     /// `+0x16`: how far from it he stands.
     pub stand: i64,
@@ -180,9 +202,13 @@ pub struct Fixture {
     pub squared: bool,
     /// `+0x10`: its own clip until then.
     pub rest: Option<u8>,
+    /// `+0x11`: its own clip once it is used, and `+0x15`: whether that repeats.
+    pub used: Option<u8>,
+    pub repeats: bool,
+    /// `+0x18`: he can use it only once.
+    pub once: bool,
     /// What he pulls out.
     pub weapon: Option<Weapon>,
-    pub gesture: MonsterClip,
 }
 
 impl Fixture {
@@ -190,31 +216,52 @@ impl Fixture {
         let mut fixture = Self::read(object::object_view(bytes)?.0)?;
         fixture.weapon = fixture.weapon.map(|weapon| weapon.with_edges(model, &object::spheres(bytes)));
         let file = dat.with_file_name("OBJECT").join(format!("{}.SRA", model.name.to_uppercase()));
-        let animation = SraAnimation::load_beside(&file, std::fs::read(&file).ok()?, RAZIEL_SLOTS).ok()?;
-        fixture.gesture = MonsterClip::read(&animation, usize::from(fixture.clip), 0x1000, 0, 0)?;
-        Some(fixture)
+        // One that he works without a clip has no file.
+        let animation = std::fs::read(&file).ok().and_then(|sra| SraAnimation::load_beside(&file, sra, RAZIEL_SLOTS).ok());
+        for way in &mut fixture.ways {
+            if let Some(clip) = way.clip {
+                way.gesture = animation.as_ref().and_then(|animation| MonsterClip::read(animation, usize::from(clip), 0x1000, 0, 0));
+                way.takes = if way.gesture.is_some() { way.takes } else { 0 };
+            }
+        }
+        fixture.works().then_some(fixture)
+    }
+
+    /// Whether there is any way to use it.
+    fn works(&self) -> bool {
+        self.ways.iter().any(|way| way.takes != 0)
+    }
+
+    /// Which way he uses it with what he holds. One that takes anything takes
+    /// nothing else into account.
+    pub fn way(&self, holds: u16) -> Option<usize> {
+        let any = self.ways.iter().any(|way| way.takes & TAKES_ANY != 0);
+        self.ways.iter().position(|way| way.takes & if any { 0xFFFF } else { holds } != 0)
+    }
+
+    /// The marks that a use leaves for the scripts.
+    pub fn marks(&self, way: usize) -> impl Iterator<Item = u16> + use<> {
+        let does = self.ways[way].does;
+        let marks = [(self.ways[0].does, MARKS[0]), (self.ways[1].does, MARKS[1])];
+        marks.into_iter().filter(move |(of, _)| *of == does).map(|(_, mark)| mark)
     }
 
     fn read(data: &[u8]) -> Option<Self> {
         let at = u32::from_le_bytes(data.get(TUNING..TUNING + 4)?.try_into().ok()?) as usize;
         let record = data.get(at..at.checked_add(FIXTURE_SIZE)?).filter(|_| at != 0)?;
         let word = |at: usize| u16::from_le_bytes([record[at], record[at + 1]]);
-        if word(4) != PHYSICAL || word(2) != FIXTURE_CLASS {
+        if word(4) != PHYSICAL || word(2) != FIXTURE_CLASS || word(6) & USABLE == 0 || word(0x1C) == SHUT {
             return None;
         }
-        let (clip, weapon) = if word(0x0A) & TAKES_UNLIT != 0 && word(0x0E) == LIGHTS {
-            (record[0x13], None)
-        } else if word(8) & TAKES_NOTHING != 0 && word(0x0C) == PULLS {
-            (record[0x12], Some(weapons::stuck_weapon(data, at)?))
-        } else {
-            return None;
-        };
-        if clip == NO_CLIP {
-            return None;
-        }
+        let named = |clip: u8| (clip != NO_CLIP).then_some(clip);
+        let way = |way: usize| Way { takes: word(8 + 2 * way), does: word(0x0C + 2 * way), clip: named(record[0x12 + way]), gesture: None };
+        let ways = [way(0), way(1)];
+        let pulls = ways.iter().any(|way| way.takes != 0 && way.does == PULLS);
+        let weapon = if pulls { Some(weapons::stuck_weapon(data, at)?) } else { None };
+        let own = |clip: u8| named(clip).filter(|_| word(6) & OWN_CLIPS != 0);
         let degrees = |at: usize| i64::from(record[at]) * 4096 / 360;
-        Some(Self {
-            clip,
+        let fixture = Self {
+            ways,
             acts: i64::from(record[0x14]) * 100,
             stand: i64::from(word(0x16)),
             reach: i64::from(word(0x1E)),
@@ -222,10 +269,13 @@ impl Fixture {
             above: i64::from(word(0x22) as i16),
             cone: [degrees(0x24), degrees(0x25)],
             squared: word(0x1C) == SQUARED,
-            rest: (word(6) & OWN_CLIPS != 0 && record[0x10] != NO_CLIP).then_some(record[0x10]),
+            rest: own(record[0x10]),
+            used: own(record[0x11]),
+            repeats: record[0x15] & 0x30 == 0,
+            once: word(0x18) & USABLE == 0,
             weapon,
-            gesture: MonsterClip { speed: 0x1000, blend: 0, start: 0, key_time: 0, tail: 0, root: Vec::new() },
-        })
+        };
+        fixture.works().then_some(fixture)
     }
 }
 
@@ -301,14 +351,15 @@ pub(crate) mod tests {
     #[test]
     fn a_fire_is_a_fixture_that_takes_an_unlit_torch() {
         let mut data = vec![0u8; 0x80];
-        data[TUNING] = 0x40;
+        (data[TUNING], data[0x46]) = (0x40, 0x80);
         data[0x42] = 3;
         data[0x44..0x46].copy_from_slice(&PHYSICAL.to_le_bytes());
         data[0x48..0x66].copy_from_slice(&[
             0x40, 0, 0, 4, 6, 0, 2, 0, 0xFF, 0xFF, 1, 2, 0x14, 0, 0x40, 1, 0x80, 0, 0, 0, 0, 0, 0xF4, 1, 0x80, 0xFD, 0x80, 1, 0x78, 0x5A,
         ]);
         let lit = Fixture::read(&data).expect("a fire");
-        assert_eq!((lit.clip, lit.acts, lit.stand, lit.reach), (2, 2000, 320, 500));
+        assert_eq!((lit.way(TAKES_UNLIT), lit.ways[1].clip, lit.acts, lit.stand, lit.reach), (Some(1), Some(2), 2000, 320, 500));
+        assert_eq!((lit.way(TAKES_LIT), lit.way(0x46), lit.marks(1).collect::<Vec<_>>()), (None, Some(0), vec![MARKS[1]]));
         assert_eq!((lit.below, lit.above, lit.cone), (-640, 384, [1365, 1024]));
         // It also burns the monsters by it.
         let hazard = Hazard::read(&data).expect("it burns");
@@ -317,13 +368,20 @@ pub(crate) mod tests {
         assert_eq!(reaches([249, 0, 383]), [Exposure::Fire]);
         assert!([[270, 0, 0], [0, 0, 384], [0, 0, -640]].into_iter().all(|away| reaches(away).is_empty()));
         // Decoration: it takes nothing.
-        data[0x4B] = 0;
+        (data[0x48], data[0x4B]) = (0, 0);
         assert_eq!(Fixture::read(&data), None);
+        // One that takes anything, without a clip of his.
+        (data[0x48], data[0x4C], data[0x4E], data[0x52]) = (1, 0, 0, 0xFF);
+        let any = Fixture::read(&data).expect("a door");
+        assert_eq!((any.way(0), any.ways[0].clip, any.marks(0).collect::<Vec<_>>()), (Some(0), None, MARKS.to_vec()));
+        data[0x46] = 0;
+        assert_eq!(Fixture::read(&data), None, "nobody can use it");
     }
 
     #[test]
     fn a_weapon_in_a_wall_is_a_fixture_for_his_bare_hands() {
         let mut data = vec![0u8; 0x90];
+        data[0x46] = 0x80;
         data[TUNING] = 0x40;
         data[0x42] = 3;
         data[0x44..0x46].copy_from_slice(&PHYSICAL.to_le_bytes());
@@ -332,7 +390,7 @@ pub(crate) mod tests {
             0x6C, 0, 0, 0, 0, 0x20, 0, 0, 0, 0x10, 0, 0, 0xC8, 0, 4, 0, 1, 0, 0, 2, 0, 0, 0, 0,
         ]);
         let stuck = Fixture::read(&data).expect("a staff in a wall");
-        assert_eq!((stuck.clip, stuck.acts, stuck.stand, stuck.reach, stuck.squared), (1, 2400, 208, 320, true));
+        assert_eq!((stuck.ways[0].clip, stuck.acts, stuck.stand, stuck.reach, stuck.squared), (Some(1), 2400, 208, 320, true));
         let staff = stuck.weapon.expect("a staff");
         assert_eq!((staff.kind, staff.damage, staff.alt_damage, staff.class, staff.segments), (0x201, 0x2000, 0x1000, 1, [0, 0, 2]));
         assert_eq!(stuck.rest, None);

@@ -107,6 +107,7 @@ has an answer, so the slot fails.
 | `game.9D == n` | the number of the advice on the screen, `-1` without one | CONFIRMED |
 | `object.39` | he has just run around it twice ([constrict](constrict.md)) | CONFIRMED |
 | `object.3C` | he struck it with his hands or the weapon in them ([struck things](struck-things.md)) | CONFIRMED |
+| `object.79`, `object.7A` | he used it with what he held, in its first or second way ([Soul Reaver](soul-reaver.md)); of a switch, `79` says that it was worked | CONFIRMED |
 | `object.6A`, `group.6A` | his [force bolt](force.md) hit it | CONFIRMED |
 | `object.92` | it was there and is no more: dead, broken or eaten | CONFIRMED |
 

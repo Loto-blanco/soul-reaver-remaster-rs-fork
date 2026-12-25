@@ -236,6 +236,7 @@ use crate::engine::input::{InputButton, InputEvent, InputFrame, InputQueue};
 use crate::engine::event_runtime::{EventRuntime, UNIT_ENTERED};
 use crate::engine::shatter::Splinters;
 use crate::engine::force::{self, Bolt};
+use crate::engine::reaver::{self, Reaver};
 use crate::engine::touch::{Struck, Touch};
 use crate::engine::hint::Hint;
 use crate::engine::daytime::{Daytime, Phase};
@@ -759,6 +760,10 @@ pub struct FrameState {
     missiles: BTreeMap<LiveId, crate::engine::weapons::Missile>,
     /// The force bolt he is about to throw, by its age, and those in the air.
     player_force: Option<u32>,
+    /// The Soul Reaver, once he has it.
+    reaver: Option<Reaver>,
+    /// The fixtures of this unit that he used, and for how many ticks.
+    used_fixtures: BTreeMap<LiveId, u32>,
     bolts: Vec<Bolt>,
     /// The fires that light a torch and the weapons stuck in walls.
     fixtures: BTreeMap<LiveId, Arc<crate::switch_data::Fixture>>,
@@ -918,6 +923,8 @@ impl FrameState {
             player_toss: None,
             missiles: BTreeMap::new(),
             player_force: None,
+            reaver: None,
+            used_fixtures: BTreeMap::new(),
             bolts: Vec::new(),
             fixtures: BTreeMap::new(),
             hazards: BTreeMap::new(),
@@ -1207,6 +1214,7 @@ impl FrameState {
         std::mem::swap(&mut self.movers, &mut next.movers);
         std::mem::swap(&mut self.weapons, &mut next.weapons);
         std::mem::swap(&mut self.fixtures, &mut next.fixtures);
+        std::mem::swap(&mut self.used_fixtures, &mut next.used_fixtures);
         std::mem::swap(&mut self.hazards, &mut next.hazards);
         std::mem::swap(&mut self.pickups, &mut next.pickups);
         std::mem::swap(&mut self.skewers, &mut next.skewers);
@@ -1382,6 +1390,7 @@ impl FrameState {
         self.effect_orders.clear();
         self.wounds.clear();
         self.fixtures.clear();
+        self.used_fixtures.clear();
         self.hazards.clear();
         self.pickups.clear();
         self.sense_turns = SenseTurns::default();
@@ -1635,6 +1644,7 @@ impl FrameState {
         let hurt = self.player_health.hit(damage);
         if hurt {
             self.shake_pad(Shock::HURT);
+            self.reaver_goes();
         }
         hurt
     }
@@ -1693,7 +1703,7 @@ impl FrameState {
                 None => PlayerClip::looped(blocks::HOLD_CLIP, 3),
             });
         }
-        if let Some(used) = &self.player_use {
+        if let Some(used) = self.player_use.as_ref().filter(|used| !used.stands()) {
             let (clip, interp_frames, looping) = used.clip();
             return Some(PlayerClip { clip, interp_frames, looping, leave_frames: 3, serial: used.serial(), torso: false, sections: None, kept: false, paced: None });
         }
@@ -1970,7 +1980,13 @@ impl FrameState {
             PlayerOrder::Place(place) => _ = self.place_player(place),
             PlayerOrder::Face(yaw) => self.face_player(yaw as f32),
             PlayerOrder::Freeze(on) => self.frozen = on,
-            PlayerOrder::Ability(bit) => self.player_abilities |= 1 << bit,
+            PlayerOrder::Ability(bit) => {
+                self.player_abilities |= 1 << bit;
+                // A new kind of the Soul Reaver is the one he has from then on.
+                if let Some(reaver) = self.reaver.as_mut().filter(|_| (10..=17).contains(&bit)) {
+                    reaver.turn_into(bit as u8 - 9);
+                }
+            }
             PlayerOrder::Look(place) => self.gaze = Gaze::At(place),
             PlayerOrder::Light(group) => self.player_shine.groups[0] = group,
             PlayerOrder::SpectralLight(group) => self.player_shine.groups[1] = group,
@@ -2595,6 +2611,9 @@ impl FrameState {
                 if self.player.is_some() {
                     // A blow that lands makes him drop what he holds.
                     if self.player_health.hit(damage) {
+                        if self.realm.player_plane() == crate::engine::realm::Plane::Material {
+                            self.reaver.iter_mut().for_each(|reaver| reaver.turn_into(reaver::MATERIAL));
+                        }
                         self.shocks.push(Shock::HURT);
                         if let Some(grip) = self.player_grip.take() {
                             drops.push(grip.monster);
@@ -4258,6 +4277,80 @@ impl FrameState {
         &self.fixtures
     }
 
+    /// The fixtures he used, and how many ticks ago.
+    pub fn used_fixtures(&self) -> &BTreeMap<LiveId, u32> {
+        &self.used_fixtures
+    }
+
+    /// The Soul Reaver on his arm.
+    pub fn reaver(&self) -> Option<&Reaver> {
+        self.reaver.as_ref()
+    }
+
+    /// A blow in the material realm takes it away until he is whole again
+    /// (`docs/notes/soul-reaver.md`).
+    fn reaver_goes(&mut self) {
+        if self.realm.player_plane() == crate::engine::realm::Plane::Material
+            && let Some(reaver) = &mut self.reaver
+        {
+            reaver.turn_into(reaver::MATERIAL);
+        }
+    }
+
+    /// It is out while his hands are empty: always in the spectral realm, and in
+    /// the material one with all his health, which it then keeps.
+    fn tick_reaver(&mut self, plane: crate::engine::realm::Plane) {
+        self.player_health.kept = self.player_abilities & reaver::REAVER != 0;
+        if !self.player_health.kept {
+            self.reaver = None;
+            return;
+        }
+        if self.reaver.is_none() {
+            self.player_abilities |= reaver::GIVES;
+            self.player_health.fill(plane);
+        }
+        let whole = plane == crate::engine::realm::Plane::Spectral || self.player_health.is_full(plane);
+        let out = whole && self.player_held.is_none();
+        let wet = self.world.level.water.zip(self.player_position()).is_some_and(|(water, at)| at[UP] + self.player_moves.pelvis < water);
+        self.reaver.get_or_insert_with(|| Reaver::new(plane)).tick(out, plane, wet);
+    }
+
+    /// What he holds, as a fixture asks for it: his bare hands are his kinds of
+    /// the Soul Reaver too while he is whole.
+    fn holds(&self) -> u16 {
+        use crate::switch_data::{TAKES_LIT, TAKES_NOTHING, TAKES_REAVER, TAKES_UNLIT};
+        if self.player_held.is_some() {
+            let Some(weapon) = self.held_weapon() else { return 0 };
+            return if weapon.spent() { TAKES_UNLIT } else if weapon.sets_fire() { TAKES_LIT } else { 0 };
+        }
+        let Some(reaver) = self.reaver.filter(|_| self.player_health.is_full(self.realm.player_plane())) else { return TAKES_NOTHING };
+        let kinds = (self.player_abilities >> 9) as u16 & TAKES_REAVER;
+        TAKES_NOTHING | kinds | if reaver.kind() == reaver::FIRE { TAKES_LIT } else { 0 }
+    }
+
+    /// What using a fixture does, at that time of his clip.
+    fn work_fixture(&mut self, target: LiveId, way: usize) {
+        use crate::switch_data::{LIGHTS, PULLS, TAKES_REAVER};
+        let Some(fixture) = self.fixtures.get(&target).cloned() else { return };
+        let used = &fixture.ways[way];
+        for mark in fixture.marks(way) {
+            self.struck.push((Struck::Object(target), mark));
+        }
+        self.used_fixtures.insert(target, 0);
+        if used.takes & TAKES_REAVER != 0 {
+            // A fire sets the Soul Reaver on fire.
+            if let (Some(reaver), 1 | 2 | 6) = (&mut self.reaver, used.does) {
+                reaver.turn_into(used.does as u8);
+            }
+        } else if let (PULLS, Some(weapon)) = (used.does, &fixture.weapon) {
+            self.fixtures.remove(&target);
+            self.weapons.insert(target, weapon.clone());
+            self.player_held = Some(target);
+        } else if let (LIGHTS, Some(torch)) = (used.does, self.player_held.and_then(|held| self.weapons.get_mut(&held))) {
+            torch.lit = true;
+        }
+    }
+
     /// Doors and switches Raziel has used.
     pub fn player_uses(&self) -> u64 {
         self.player_uses
@@ -4268,25 +4361,23 @@ impl FrameState {
         self.player_use.as_ref().filter(|used| used.borrows()).map(|used| used.lender.as_str())
     }
 
-    /// Raziel's use of a door or a switch (`docs/notes/physical-objects.md`).
-    /// The button uses what he has in front of him; with nothing there it is an
-    /// attack. Returns the world step of the clip while it holds him.
-    fn fixture_in_reach(&self, at: [i32; 3], facing: i64) -> Option<(LiveId, Arc<crate::switch_data::Fixture>)> {
+    /// The nearest fixture that he can use here with what he holds, and which of
+    /// its ways that is.
+    fn fixture_in_reach(&self, at: [i32; 3], facing: i64) -> Option<(LiveId, Arc<crate::switch_data::Fixture>, usize)> {
         let material = self.realm.player_plane() == crate::engine::realm::Plane::Material;
-        let spent = self.held_weapon().is_some_and(crate::engine::weapons::Weapon::spent);
-        // A fire takes a torch that is out, a weapon in a wall his bare hands.
-        let takes = |fixture: &crate::switch_data::Fixture| match fixture.weapon {
-            Some(_) => self.player_held.is_none() && material,
-            None => spent,
-        };
-        let near = self.fixtures.iter().filter(|(_, fixture)| takes(fixture)).filter_map(|(&id, fire)| {
+        let holds = self.holds();
+        let way = |fixture: &crate::switch_data::Fixture| fixture.way(holds).filter(|_| material || fixture.weapon.is_none());
+        let spent = |id: &LiveId, fixture: &crate::switch_data::Fixture| fixture.once && self.used_fixtures.contains_key(id);
+        let near = self.fixtures.iter().filter(|(id, fixture)| way(fixture).is_some() && !spent(id, fixture)).filter_map(|(&id, fire)| {
             let (distance, local) = perception::relative(at, facing, self.live.get(id).ok()?.position);
             let [around, up] = fire.cone;
             let within = distance < fire.reach && (fire.below + 1..fire.above).contains(&local[2]);
             (within && perception::in_cone(local, around, up)).then_some((distance, id))
         });
         let (_, id) = near.min()?;
-        Some((id, Arc::clone(&self.fixtures[&id])))
+        let fixture = Arc::clone(&self.fixtures[&id]);
+        let way = way(&fixture)?;
+        Some((id, fixture, way))
     }
 
     /// Water puts a torch out.
@@ -4322,6 +4413,9 @@ impl FrameState {
         Some((self.shining?, torch.light.as_ref()?, torch.glow))
     }
 
+    /// Raziel's use of a door or a switch (`docs/notes/physical-objects.md`).
+    /// The button uses what he has in front of him; with nothing there it is an
+    /// attack. Returns the world step of the clip while it holds him.
     fn tick_use(&mut self, player: LiveId) -> Option<[i32; 2]> {
         if !self.player_grounded || self.player_jump.is_some() || self.player_health.dying() {
             (self.player_use, self.player_hold) = (None, None);
@@ -4340,19 +4434,12 @@ impl FrameState {
         if let Some(used) = self.player_use.as_mut() {
             let held = self.current_input.is_held(InputButton::Action);
             let tick = used.tick(held);
-            let target = used.target();
+            let (target, way) = (used.target(), used.way());
             if tick.lets_go && let Some(turn) = self.switches.get_mut(&target).map(Switch::work) {
                 self.turn_object(target, turn);
             }
             if tick.acts {
-                // A weapon comes out of the wall, or the torch in his hand takes fire.
-                if let Some(weapon) = self.fixtures.get(&target).and_then(|fixture| fixture.weapon.clone()) {
-                    self.fixtures.remove(&target);
-                    self.weapons.insert(target, weapon);
-                    self.player_held = Some(target);
-                } else if let Some(torch) = self.player_held.and_then(|held| self.weapons.get_mut(&held)) {
-                    torch.lit = true;
-                }
+                self.work_fixture(target, way);
             }
             if tick.over {
                 self.player_use = None;
@@ -4366,7 +4453,7 @@ impl FrameState {
         let at = self.player_position()?;
         // The model looks along -y, Raziel's angle 0 along +x.
         let facing = (self.player_facing.unwrap_or(1024) + 0x400) & 0xfff;
-        if let Some((id, fire)) = self.fixture_in_reach(at, facing) {
+        if let Some((id, fire, way)) = self.fixture_in_reach(at, facing) {
             let object = self.live.get(id).ok()?;
             let (name, place) = (object.name.clone(), object.position);
             let toward = match fire.squared {
@@ -4375,7 +4462,7 @@ impl FrameState {
             };
             let stands = step_ahead(place, toward + 0x800, fire.stand);
             self.player_uses += 1;
-            self.player_use = Some(Use::work(id, &name, &fire, self.player_uses));
+            self.player_use = Some(Use::work(id, &name, &fire, way, self.player_uses));
             self.player_carry = [0; 2];
             self.player_facing = Some(toward & 0xfff);
             if let Ok(object) = self.live.get_mut(player) {
@@ -4722,6 +4809,8 @@ impl FrameState {
             self.player_health.drown();
         }
         self.tick_pickups();
+        self.used_fixtures.values_mut().for_each(|ticks| *ticks = ticks.saturating_add(1));
+        self.tick_reaver(plane);
         match self.player_health.tick(plane) {
             HealthEvent::ForcedShift => {
                 self.realm.request_shift();
@@ -5513,6 +5602,7 @@ impl FrameState {
                 }
                 self.switches.remove(&id);
                 self.fixtures.remove(&id);
+                self.used_fixtures.remove(&id);
                 self.hazards.remove(&id);
                 self.pickups.remove(&id);
                 self.movers.remove(&id);
@@ -7886,12 +7976,50 @@ pub(crate) mod tests {
         assert_eq!(frame.player_position().map(|at| at[1]), Some(314), "486 before where it was");
     }
 
+    /// One way to use a fixture, with a clip of 40 frames.
+    fn way(takes: u16, does: u16) -> crate::switch_data::Way {
+        crate::switch_data::Way { takes, does, clip: Some(1), gesture: Some(crate::switch_data::tests::clip(40, [0; 3])) }
+    }
+
+    #[test]
+    fn the_soul_reaver_works_a_door_while_he_is_whole() {
+        let (mut frame, torch, place) = with_torch(true, 300);
+        let door = crate::switch_data::Fixture {
+            ways: [way(4, 0), way(0x40, 0)],
+            acts: 500, stand: 256, reach: 640, below: -128, above: 128, cone: [1365, 1024], squared: false, rest: None, used: None, repeats: false, once: false, weapon: None,
+        };
+        frame.fixtures.insert(place, std::sync::Arc::new(door));
+        let reach = |frame: &FrameState| frame.fixture_in_reach([0; 3], 0x800).is_some();
+        frame.player_held = None;
+        frame.weapons.remove(&torch);
+        tick(&mut frame, 1);
+        assert!(frame.reaver.is_none() && !reach(&frame), "he does not have it");
+        frame.obey_scene(crate::engine::scenes::PlayerOrder::Ability(3));
+        (2..12).for_each(|index| tick(&mut frame, index));
+        assert!(frame.reaver.is_some_and(|reaver| reaver.out()) && frame.player_abilities & 0xC08 == 0xC08);
+        assert!(frame.player_health.is_full(Plane::Material), "it keeps him whole");
+        assert!(reach(&frame));
+        frame.queue_input(InputEvent::press(InputButton::Action));
+        frame.queue_input(InputEvent::release(InputButton::Action));
+        let mut marks = Vec::new();
+        for index in 12..40 {
+            tick(&mut frame, index);
+            marks.extend(frame.marks().iter().map(|(_, mark)| *mark));
+        }
+        marks.sort_unstable();
+        marks.dedup();
+        assert_eq!(marks, [0x79, 0x7A], "both of its ways do the same");
+        assert!(frame.hit_player(0x1000));
+        tick(&mut frame, 40);
+        assert!(frame.reaver.is_some_and(|reaver| !reaver.out()) && !reach(&frame), "a blow takes it away");
+    }
+
     #[test]
     fn he_lights_a_torch_that_went_out_in_a_fire_and_water_puts_it_out() {
         let (mut frame, torch, place) = with_torch(false, 400);
         let fire = crate::switch_data::Fixture {
-            clip: 2, acts: 2000, stand: 320, reach: 500, below: -640, above: 384, cone: [1365, 1024], squared: false, rest: None, weapon: None,
-            gesture: crate::switch_data::tests::clip(40, [0; 3]),
+            ways: [way(0x40, 6), way(crate::switch_data::TAKES_UNLIT, crate::switch_data::LIGHTS)],
+            acts: 2000, stand: 320, reach: 500, below: -640, above: 384, cone: [1365, 1024], squared: false, rest: None, used: None, repeats: false, once: false, weapon: None,
         };
         frame.fixtures.insert(place, std::sync::Arc::new(fire));
         frame.queue_input(InputEvent::press(InputButton::Action));
@@ -7916,10 +8044,10 @@ pub(crate) mod tests {
     fn he_pulls_a_weapon_out_of_a_wall_with_his_bare_hands() {
         let (mut frame, torch, place) = with_torch(true, 300);
         let fixture = |squared| crate::switch_data::Fixture {
-            clip: 1, acts: 2400, stand: 208, reach: 320, below: -128, above: 128, cone: [682, 682], squared,
-            rest: None,
+            ways: [way(crate::switch_data::TAKES_NOTHING, crate::switch_data::PULLS), Default::default()],
+            acts: 2400, stand: 208, reach: 320, below: -128, above: 128, cone: [682, 682], squared,
+            rest: None, used: None, repeats: false, once: false,
             weapon: Some(crate::engine::weapons::Weapon { kind: 0x201, class: 1, ..torch_weapon(false) }),
-            gesture: crate::switch_data::tests::clip(40, [0; 3]),
         };
         frame.fixtures.insert(place, std::sync::Arc::new(fixture(false)));
         assert!(frame.fixture_in_reach([0; 3], 0x800).is_none(), "his hand is full");

@@ -204,7 +204,8 @@ enemy. Any other gets a blow.
 **Going out.** The flame fades in 30 frames. Below the water of the unit a
 torch goes out at once.
 
-**Lighting it again.** Fires are family 3, the same as the stakes in the walls:
+**Lighting it again.** Fires are family 3, the same as the stakes in the walls
+([all of the record](soul-reaver.md)):
 
 | Offset | Meaning | `flamed`, `blaze`, `flamblk` |
 |---|---|---|
