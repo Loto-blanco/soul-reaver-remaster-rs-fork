@@ -34,9 +34,11 @@ pub const RUNNING: usize = 10;
 /// `block + 0x1C`: his gait records with nothing in hand
 /// (`docs/notes/raziel-animation.md` §3c). Each is 8 bytes: the clip of each
 /// of the three sections, the blend-in, the mode (`2` loops), the alpha and
-/// a 16-bit start frame. `+0x00` starts a walk, `+0x10` ends one.
+/// a 16-bit start frame. `+0x00` starts a walk, `+0x08` sneaks and `+0x10` ends
+/// a walk.
 const GAITS: usize = 0x1C;
 const START_GAIT: usize = 0x00;
+const SNEAK_GAIT: usize = 0x08;
 const STOP_GAIT: usize = 0x10;
 /// The same table's records of the moves on a wall: up, down, to his left
 /// and to his right (`docs/notes/wall-climbing.md`).
@@ -60,6 +62,9 @@ const SWIM_TUNING: usize = 0x44;
 /// their blend-in.
 pub const TURN_CLIPS: [usize; 2] = [53, 54];
 const TURN_BLEND: u8 = 2;
+/// The clip that walks crouched, and its blend-in.
+const CROUCH_WALK: usize = 74;
+const CROUCH_WALK_BLEND: u8 = 3;
 
 /// What he does when he has stood idle for long.
 pub const FIDGET_CLIP: usize = 24;
@@ -489,6 +494,9 @@ pub struct Gaits {
     pub start: Gait,
     pub stop: Gait,
     pub turn: [Gait; 2],
+    /// Walking without a sound, and crouched.
+    pub sneak: Gait,
+    pub crouch: Gait,
     /// The feet of the three gaits' clips, slowest first.
     pub steps: [Steps; 3],
     /// When a stick that is not at its end cuts the start short.
@@ -531,7 +539,7 @@ impl Gaits {
     /// Without any motion, for the tests.
     pub fn still() -> Self {
         let gait = || Gait { clips: [0; 3], blend: 0, looping: false, motion: MonsterClip { speed: 0x1000, blend: 0, start: 0, key_time: 100, tail: 100, root: vec![[0; 3]; 2] } };
-        Self { start: gait(), stop: gait(), turn: [gait(), gait()], steps: Default::default(), start_until: i64::MAX }
+        Self { start: gait(), stop: gait(), turn: [gait(), gait()], sneak: gait(), crouch: gait(), steps: Default::default(), start_until: i64::MAX }
     }
 }
 
@@ -577,6 +585,8 @@ fn gaits(data: &[u8], block: usize, animation: &SraAnimation) -> Option<Gaits> {
         start,
         stop: Gait::parse(record(STOP_GAIT)?, animation)?,
         turn: [turn(0)?, turn(1)?],
+        sneak: Gait::parse(record(SNEAK_GAIT)?, animation)?,
+        crouch: Gait { looping: true, ..Gait::of([CROUCH_WALK; 3], CROUCH_WALK_BLEND, animation)? },
     })
 }
 

@@ -826,10 +826,14 @@ mod tests {
             title.press(Press::Down);
         }
         assert_eq!(chosen(&title), key("line 112", "[W]"), "the one that had it took the old one");
-        for _ in 0..3 {
+        for _ in 0..2 {
             title.press(Press::Down);
         }
-        assert_eq!(chosen(&title), ("line 79".to_string(), None), "it passes over what the engine has not");
+        assert_eq!(chosen(&title), key("line 116", "[Shift]"), "it passes over what the engine has not");
+        for _ in 0..2 {
+            title.press(Press::Down);
+        }
+        assert_eq!(chosen(&title), ("line 79".to_string(), None));
         assert!(title.press(Press::Accept) && title.take_change());
         assert_eq!(title.settings.keys, Keys::default());
     }

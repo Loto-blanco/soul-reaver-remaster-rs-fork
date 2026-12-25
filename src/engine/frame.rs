@@ -202,6 +202,8 @@ enum Stride {
     Walk,
     /// The same, at the pace of the stick, when his clips are known.
     Pace(Pace),
+    /// Without a sound, or crouched (`low`).
+    Creep { low: bool, play: Play },
     Stop(Play),
 }
 
@@ -1038,7 +1040,7 @@ impl FrameState {
             feet,
             facing: self.player_facing.unwrap_or(1024),
             in_the_air: !self.player_grounded,
-            slow: self.player_crouching || self.player_swim.is_some(),
+            slow: self.player_crouching || matches!(self.stride, Stride::Creep { .. }) || self.player_swim.is_some(),
             swimming: self.player_swim.as_ref().and_then(|swim| {
                 let at_surface = swim.phase == crate::engine::swim::Phase::Surface;
                 Some(crate::engine::follow_camera::Swimming { pelvis: swim.pelvis(), pitch: swim.pitch, at_surface, water: self.world.level.water? })
@@ -1479,7 +1481,7 @@ impl FrameState {
         let stepping = self.player_jump.is_none() && self.player_vertical_velocity >= FALL_STATE_BELOW;
         crate::engine::actors::Footing {
             grounded: self.player_grounded || stepping,
-            moving: self.player_moving || matches!(self.stride, Stride::Walk | Stride::Pace(_)),
+            moving: self.player_moving || matches!(self.stride, Stride::Walk | Stride::Pace(_) | Stride::Creep { .. }),
         }
     }
 
@@ -1638,10 +1640,16 @@ impl FrameState {
                 let paced = Some(Paced { first: pace.first, clock: pace.clock() });
                 return Some(PlayerClip { serial: pace.serial, paced, ..PlayerClip::looped(pace.clip(), pace.blend) });
             }
+            Stride::Creep { low, play } => (if *low { &gaits.crouch } else { &gaits.sneak }, play),
             Stride::Still | Stride::Walk | Stride::Pace(_) => return None,
         };
-        let clip = PlayerClip::once(gait.clips[0], gait.blend);
+        let clip = PlayerClip { looping: gait.looping, ..PlayerClip::once(gait.clips[0], gait.blend) };
         Some(PlayerClip { serial: play.serial(), sections: Some(gait.clips), ..clip })
+    }
+
+    /// He crouches, in his place or walking.
+    fn is_low(&self) -> bool {
+        self.player_crouching || matches!(self.stride, Stride::Creep { low: true, .. })
     }
 
     /// He has stood idle for so long that he moves a little.
@@ -2286,8 +2294,10 @@ impl FrameState {
             return None;
         }
         let pressed = self.current_input.is_pressed(InputButton::Action) && !self.action_taken;
-        if self.player_swing.is_none() && pressed && !self.player_crouching {
-            let combo = if self.player_moving && stick.is_some() { RUNNING } else { STANDING };
+        if self.player_swing.is_none() && pressed && !self.is_low() {
+            // Only at a full run he strikes on the run.
+            let slow = matches!(self.stride, Stride::Creep { .. }) || matches!(self.stride, Stride::Pace(pace) if !pace.is_full());
+            let combo = if self.player_moving && stick.is_some() && !slow { RUNNING } else { STANDING };
             let combo = self.held_weapon().map_or(combo, |weapon| weapon.combo(combo));
             self.player_swing = Swing::start(&moves, combo, self.player_swings + 1);
             if self.player_swing.is_some() {
@@ -3226,7 +3236,7 @@ impl FrameState {
         Some(Prey {
             position,
             sight_point: [0, 1, 2].map(|axis| position[axis] + self.player_sight_point[axis]),
-            silent: self.player_crouching || still,
+            silent: (self.player_crouching || still || matches!(self.stride, Stride::Creep { .. })) && self.player_swing.is_none(),
             moving: self.player_moving,
             attacking: self.player_swing.is_some(),
             // Raziel's angle 0 looks along +x, a monster's along -y.
@@ -3772,7 +3782,7 @@ impl FrameState {
             self.player_hold = Some(hold);
             return Some([0; 2]);
         }
-        if !self.current_input.is_pressed(InputButton::Action) || self.player_crouching || self.player_swing.is_some() {
+        if !self.current_input.is_pressed(InputButton::Action) || self.is_low() || self.player_swing.is_some() {
             return None;
         }
         let (id, place) = self.block_in_front(at, blocks::PUSHED, blocks::GRAB_REACH, blocks::GRAB_HEIGHT)?;
@@ -4017,7 +4027,7 @@ impl FrameState {
             return Some(self.carry(tick.travel));
         }
         let pressed = self.current_input.is_pressed(InputButton::Action);
-        if !pressed || self.player_crouching || self.player_swing.is_some() {
+        if !pressed || self.is_low() || self.player_swing.is_some() {
             return None;
         }
         let at = self.player_position()?;
@@ -4155,6 +4165,9 @@ impl FrameState {
     ///   the root forward along the facing (60 per frame for a key).
     /// - Letting go stops the walk with its clip; letting go while starting
     ///   stands him still, and the stick while stopping starts again.
+    /// - With the sneak button, or else crouched, the clip carries him at once
+    ///   and wherever the stick points; letting go stands him still or leaves
+    ///   him crouched.
     fn stride_step(&mut self, target: Option<i64>) -> Option<[i32; 2]> {
         let moves = Arc::clone(&self.player_moves);
         let Some(gaits) = moves.gaits.as_ref() else {
@@ -4166,9 +4179,27 @@ impl FrameState {
         let facing = self.player_facing.or(target).unwrap_or(1024);
         let mut play = |gait: &crate::player_moves::Gait| {
             self.strides += 1;
-            Play::new(gait.clips[0], &gait.motion, false, self.strides)
+            Play::new(gait.clips[0], &gait.motion, gait.looping, self.strides)
         };
+        let input = self.current_input;
+        let held = [InputButton::Sneak, InputButton::Crouch].map(|button| input.is_held(button));
+        let creeps = (held != [false; 2]).then_some(!held[0]);
+        let creep = |low: bool| if low { &gaits.crouch } else { &gaits.sneak };
         let mut stride = match (self.stride, target) {
+            (Stride::Creep { .. }, Some(_)) if creeps.is_none() => {
+                self.strides += 1;
+                Stride::Pace(Pace::new(magnitude, if part_way { SLOW_BLEND } else { 0 }, self.strides))
+            }
+            (stride @ Stride::Creep { low, .. }, Some(_)) if creeps == Some(low) => stride,
+            (Stride::Creep { low, .. }, None) => {
+                self.player_crouching = low && held[1];
+                Stride::Still
+            }
+            (Stride::Walk | Stride::Pace(_) | Stride::Creep { .. }, Some(_)) if creeps.is_some() => {
+                Stride::Creep { low: !held[0], play: play(creep(!held[0])) }
+            }
+            (Stride::Still | Stride::Start(_) | Stride::Stop(_), Some(_)) if held[0] => Stride::Creep { low: false, play: play(creep(false)) },
+            (Stride::Start(_), Some(_)) if input.is_pressed(InputButton::Crouch) => Stride::Creep { low: true, play: play(creep(true)) },
             (Stride::Still, Some(target)) if angle_diff(facing, target).abs() > TURN_ON_THE_SPOT => {
                 let side = usize::from(angle_diff(facing, target) < 0);
                 Stride::Turn { side, target, play: play(&gaits.turn[side]) }
@@ -4208,6 +4239,11 @@ impl FrameState {
             (Stride::Pace(pace), Some(target)) => {
                 let forward = pace.tick(magnitude, gaits, &mut self.strides);
                 Some(self.walk_toward(target, forward))
+            }
+            (Stride::Creep { low, play }, Some(target)) => {
+                self.player_facing = Some(approach(facing, target, turn_step(angle_diff(facing, target))));
+                let travel = play.advance(&creep(*low).motion);
+                Some(self.carry(travel))
             }
             (Stride::Stop(play), None) => {
                 let travel = play.advance(&gaits.stop.motion);
@@ -4392,16 +4428,22 @@ impl FrameState {
             self.player_heading = [right, forward];
         }
         // The crouch state: a crouch press while standing still enters it; it
-        // holds Raziel in place. The release, the stick (which pops back to
-        // the idle state and walks from the next tick) or leaving the ground
-        // stands him up. A jump press there is the high jump.
+        // holds Raziel in place. The release or leaving the ground stands him
+        // up; the stick makes him walk crouched. A jump press there is the high jump.
         let mut stood_up_by_stick = false;
         if self.player_crouching {
             if !self.player_grounded || !self.current_input.is_held(InputButton::Crouch) {
                 self.player_crouching = false;
             } else if axis_held {
                 self.player_crouching = false;
-                stood_up_by_stick = true;
+                let moves = Arc::clone(&self.player_moves);
+                if let Some(gaits) = moves.gaits.as_ref() {
+                    self.strides += 1;
+                    let play = Play::new(gaits.crouch.clips[0], &gaits.crouch.motion, true, self.strides);
+                    self.stride = Stride::Creep { low: true, play };
+                } else {
+                    stood_up_by_stick = true;
+                }
             }
         } else if self.player_grounded
             && self.player_jump.is_none()
@@ -7088,6 +7130,8 @@ pub(crate) mod tests {
             start: gait([42, 42, 0], 2, 400),
             stop: gait([32, 32, 70], 0, 100),
             turn: [gait([53; 3], 2, 0), gait([54; 3], 2, 0)],
+            sneak: Gait { looping: true, ..gait([1, 1, 0], 3, 200) },
+            crouch: Gait { looping: true, ..gait([74; 3], 3, 150) },
             ..Gaits::still()
         };
         super::PlayerMoves { gaits: Some(gaits), ..Default::default() }
@@ -7141,6 +7185,48 @@ pub(crate) mod tests {
         frame.set_stick([58, 100]);
         run(&mut frame, 12, 20);
         assert_eq!(frame.player_facing, super::direction_angle([58, 100]), "he goes where it points");
+    }
+
+    #[test]
+    fn he_sneaks_at_once_and_walks_crouched_without_a_sound() {
+        let mut world = world_with_floor(0, 0);
+        world.collision = floor_mesh(&[(0, -5000, 5000, -5000, 5000)]);
+        let mut frame = FrameState::new(world);
+        frame.set_player_moves(gait_moves());
+        tick(&mut frame, 0);
+        frame.player_facing = Some(1024);
+        let shown = |frame: &FrameState| frame.player_clip().map(|clip| (clip.sections, clip.looping));
+        let silent = |frame: &FrameState| frame.prey().expect("prey").silent;
+        // To his right, with no turn on the spot and no start.
+        frame.queue_input(InputEvent::press(InputButton::Sneak));
+        frame.queue_input(InputEvent::press(InputButton::Right));
+        run(&mut frame, 1, 20);
+        assert_eq!(shown(&frame), Some((Some([1, 1, 0]), true)));
+        assert!(silent(&frame) && frame.player_moving() && frame.player_position().expect("player")[0] > 100);
+        // Without the button he runs on.
+        frame.queue_input(InputEvent::release(InputButton::Sneak));
+        tick(&mut frame, 21);
+        assert_eq!(frame.player_clip().map(|clip| (clip.clip, clip.interp_frames)), Some((2, 0)));
+        assert!(!silent(&frame));
+        // The crouch button on the way, and the stick let go: he stays low.
+        frame.queue_input(InputEvent::press(InputButton::Crouch));
+        run(&mut frame, 22, 5);
+        assert_eq!(shown(&frame), Some((Some([74; 3]), true)));
+        assert!(silent(&frame));
+        frame.queue_input(InputEvent::press(InputButton::Action));
+        tick(&mut frame, 27);
+        assert_eq!(shown(&frame), Some((Some([74; 3]), true)), "no blow from down there");
+        frame.queue_input(InputEvent::release(InputButton::Right));
+        tick(&mut frame, 28);
+        assert_eq!(clip_of(&frame), Some(4));
+        // And from there the stick takes him on, crouched.
+        frame.queue_input(InputEvent::press(InputButton::Forward));
+        tick(&mut frame, 29);
+        assert_eq!(shown(&frame), Some((Some([74; 3]), true)));
+        frame.queue_input(InputEvent::release(InputButton::Crouch));
+        frame.queue_input(InputEvent::release(InputButton::Forward));
+        run(&mut frame, 30, 2);
+        assert_eq!(frame.player_clip(), None);
     }
 
     #[test]
