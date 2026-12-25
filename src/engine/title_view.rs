@@ -24,7 +24,7 @@ pub(super) const LINES: f32 = 240.0;
 pub(super) const MIDDLE: f32 = 256.0;
 const NARROW: f32 = 292.0 / 512.0;
 /// The letters' sheets are 256 units wide.
-const SHEET: f32 = 256.0;
+pub(super) const SHEET: f32 = 256.0;
 
 /// The middle, the top and the width of the menus, in the frame of the picture
 /// and over a game.
@@ -109,7 +109,7 @@ fn face_picture(first: [f32; 4], frame: usize) -> Rect {
     Rect::from_min_size(corner, vec2(width, height)).shrink(FACE_EDGE).scale_from_origin(1.0 / FACE_SHEET)
 }
 
-trait FromOrigin {
+pub(super) trait FromOrigin {
     fn scale_from_origin(self, by: f32) -> Self;
 }
 

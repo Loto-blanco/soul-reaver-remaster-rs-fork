@@ -778,6 +778,8 @@ pub struct FrameState {
     guest_view: Option<PlayerView>,
     /// The advice on the screen. Raziel takes it along from unit to unit.
     hint: Option<Hint>,
+    /// Where a script waits for his action button.
+    script_place: Option<[i32; 3]>,
     /// What he has done at least once.
     player_deeds: u32,
     /// The warp gate he looks through.
@@ -915,6 +917,7 @@ impl FrameState {
             guest: None,
             guest_view: None,
             hint: None,
+            script_place: None,
             player_deeds: 0,
             gate: None,
             gate_awake: false,
@@ -3612,6 +3615,7 @@ impl FrameState {
             events.poll(self);
             self.gate_awake = events.gate_awake();
             self.hint = events.hint();
+            self.script_place = events.to_use();
             self.set_terrain(events.terrain());
             for (home, order) in events.take_orders() {
                 let switch = self.switches.iter_mut().find(|(_, switch)| switch.home == home);
@@ -6629,8 +6633,10 @@ pub(crate) mod tests {
     #[test]
     fn he_takes_hold_of_a_block_in_front_and_pushes_it_one_square() {
         let (mut frame, id) = with_block(500, 5000);
+        assert_eq!(frame.to_use(), Some([0, 500, 0]), "the mark is over it");
         frame.queue_input(InputEvent::press(InputButton::Action));
         tick(&mut frame, 1);
+        assert_eq!(frame.to_use(), None, "he has it");
         assert_eq!(frame.player_hold().map(|hold| hold.toward), Some([0, -1]));
         assert_eq!(frame.player_position(), Some([0, 500 - crate::engine::blocks::HOLD_AT, 0]), "he stands at his distance");
         assert_eq!(clip_of(&frame), Some(crate::engine::blocks::HOLD_CLIP), "no grab clip in the test moves");

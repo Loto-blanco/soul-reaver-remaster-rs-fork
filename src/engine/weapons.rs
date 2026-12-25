@@ -32,7 +32,7 @@ pub const PLACED_DEAD: u8 = 13;
 pub const CORPSE_REACH: i64 = 1000;
 /// The class too heavy to run a vampire through, and the bone a weapon that
 /// does hangs from.
-const HEAVY: u8 = 3;
+pub const HEAVY: u8 = 3;
 pub const SKEWER_BONE: usize = 3;
 /// He runs through a vampire nearer than this, in front of him and from this
 /// far below his feet to this far above. They end this far apart.

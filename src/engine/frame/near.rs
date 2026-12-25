@@ -34,13 +34,9 @@ const MONSTER_HEIGHT: i64 = 0x200;
 const SHIFT_ADVICE: i32 = 12;
 
 impl FrameState {
-    /// What he could do where he stands.
-    pub(super) fn near(&self) -> u32 {
-        let (Some(player), Some(at)) = (self.player, self.player_position()) else { return 0 };
-        let mut near = 0;
-        let mut mark = |bit, there: bool| near |= if there { bit } else { 0 };
-        let material = self.realm.player_plane() == Plane::Material;
-        let free = self.player_grounded
+    /// Nothing holds him: he stands, walks or crouches.
+    fn free(&self) -> bool {
+        self.player_grounded
             && self.player_jump.is_none()
             && self.player_swing.is_none()
             && self.player_use.is_none()
@@ -48,7 +44,38 @@ impl FrameState {
             && self.player_lift.is_none()
             && self.player_devour.is_none()
             && self.player_grip.is_none()
-            && self.player_stab.is_none();
+            && self.player_stab.is_none()
+    }
+
+    /// Where the thing is that he could use now, for the mark over it
+    /// (`docs/notes/advice.md`): what a script waits for goes first.
+    pub fn to_use(&self) -> Option<[i32; 3]> {
+        let at = self.player_position()?;
+        if !self.free() || self.gate.is_some() || self.puppet.is_some() || self.player_health.dying() {
+            return None;
+        }
+        // Heavy things keep his hands from blocks and switches.
+        let hands = !self.held_weapon().is_some_and(|weapon| weapon.class == crate::engine::weapons::HEAVY);
+        let facing = (self.player_facing.unwrap_or(1024) + 0x400) & 0xfff;
+        let place = |id| self.live.get(id).ok().map(|object| object.position);
+        self.script_place
+            .or_else(|| self.block_in_front(at, blocks::PUSHED, blocks::GRAB_REACH, blocks::GRAB_HEIGHT).filter(|_| hands).map(|(_, place)| place))
+            .or_else(|| place(self.switch_in_reach(at).filter(|_| hands)?))
+            .or_else(|| place(self.fixture_in_reach(at, facing)?.0))
+            .or_else(|| self.warp_mark(at).map(|(place, _)| place))
+            .or_else(|| {
+                let empty = self.player_held.is_none() && self.realm.player_plane() == Plane::Material;
+                place(self.weapon_in_reach(at).filter(|_| empty)?.1)
+            })
+    }
+
+    /// What he could do where he stands.
+    pub(super) fn near(&self) -> u32 {
+        let (Some(player), Some(at)) = (self.player, self.player_position()) else { return 0 };
+        let mut near = 0;
+        let mut mark = |bit, there: bool| near |= if there { bit } else { 0 };
+        let material = self.realm.player_plane() == Plane::Material;
+        let free = self.free();
         let stands = free && !self.player_crouching && !self.player_moving && self.player_toss.is_none();
         let block = |kind, reach, height| self.block_in_front(at, kind, reach, height).is_some();
         mark(BLOCK, stands && block(blocks::PUSHED, blocks::GRAB_REACH, blocks::GRAB_HEIGHT));

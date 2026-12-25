@@ -22,6 +22,8 @@ pub struct Settings {
     pub sensitivity: u8,
     pub compass: bool,
     pub hints: bool,
+    /// The mark over what Raziel could use.
+    pub near_hints: bool,
     pub subtitles: bool,
     pub invert_across: bool,
     pub invert_up: bool,
@@ -45,6 +47,7 @@ pub enum Setting {
     Sensitivity,
     Compass,
     Hints,
+    NearHints,
     Subtitles,
     InvertAcross,
     InvertUp,
@@ -62,6 +65,7 @@ impl Default for Settings {
             sensitivity: 5,
             compass: true,
             hints: true,
+            near_hints: true,
             subtitles: true,
             invert_across: false,
             invert_up: false,
@@ -101,6 +105,7 @@ impl Settings {
             Setting::Sensitivity => stepped(&mut self.sensitivity, up, 1),
             Setting::Compass => flipped(&mut self.compass),
             Setting::Hints => flipped(&mut self.hints),
+            Setting::NearHints => flipped(&mut self.near_hints),
             Setting::Subtitles => flipped(&mut self.subtitles),
             Setting::InvertAcross => flipped(&mut self.invert_across),
             Setting::InvertUp => flipped(&mut self.invert_up),
@@ -155,6 +160,7 @@ impl Settings {
                 "sensitivity" => settings.sensitivity = number(settings.sensitivity, 1),
                 "compass" => settings.compass = flag(settings.compass),
                 "hints" => settings.hints = flag(settings.hints),
+                "near_hints" => settings.near_hints = flag(settings.near_hints),
                 "subtitles" => settings.subtitles = flag(settings.subtitles),
                 "invert_across" => settings.invert_across = flag(settings.invert_across),
                 "invert_up" => settings.invert_up = flag(settings.invert_up),
@@ -176,13 +182,14 @@ impl Settings {
 
     fn text(&self) -> String {
         format!(
-            "sound={}\nmusic={}\nspeech={}\nsensitivity={}\ncompass={}\nhints={}\nsubtitles={}\ninvert_across={}\ninvert_up={}\nvibration={}\ntexts={}\nvoices={}\nslot={}\n{}{}",
+            "sound={}\nmusic={}\nspeech={}\nsensitivity={}\ncompass={}\nhints={}\nnear_hints={}\nsubtitles={}\ninvert_across={}\ninvert_up={}\nvibration={}\ntexts={}\nvoices={}\nslot={}\n{}{}",
             self.sound,
             self.music,
             self.speech,
             self.sensitivity,
             self.compass,
             self.hints,
+            self.near_hints,
             self.subtitles,
             self.invert_across,
             self.invert_up,
@@ -207,7 +214,7 @@ mod tests {
 
     #[test]
     fn what_is_saved_comes_back_and_what_is_wrong_does_not_break_it() {
-        let mut settings = Settings { music: 3, slot: 31, hints: false, invert_up: true, vibration: false, ..Settings::default() };
+        let mut settings = Settings { music: 3, slot: 31, hints: false, near_hints: false, invert_up: true, vibration: false, ..Settings::default() };
         settings.speak("ES");
         settings.pad.read("4", "joy-x");
         assert_ne!(settings.pad, Keys::pad());

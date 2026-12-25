@@ -284,6 +284,8 @@ pub struct EventRuntime {
     /// The placed objects that were there, and whether they still are.
     met: HashMap<u32, bool>,
     hint: Option<Hint>,
+    /// Where the action button would set a script off, this tick.
+    to_use: Option<[i32; 3]>,
     script: EventScript,
     states: Vec<SignalState>,
     /// Authored instance id -> placed record position.
@@ -418,6 +420,41 @@ fn read_i16(data: &[u8], at: usize) -> Option<i16> {
     data.get(at..at.checked_add(2)?).map(|s| i16::from_le_bytes([s[0], s[1]]))
 }
 
+/// The action button in that word.
+const ACTION_WORD: i32 = 0x20;
+
+/// What a condition comes to.
+#[derive(Default)]
+struct Weighed {
+    /// How many of its clauses are not true.
+    misses: usize,
+    /// It asks for the action button, which is not held.
+    waits: bool,
+    /// The place that it wants Raziel at.
+    place: Option<[i32; 3]>,
+}
+
+impl Weighed {
+    /// The place, when all it still needs is the button.
+    fn to_use(&self) -> Option<[i32; 3]> {
+        self.place.filter(|_| self.misses == 1 && self.waits)
+    }
+}
+
+/// `game.1B` next to the action button's number.
+fn is_action(read: &Val, with: &Val) -> bool {
+    matches!((read, with), (Val::Attr { target, attr: 0x1B, .. }, Val::Num(ACTION_WORD)) if matches!(**target, Val::Obj(Kind::Game, _)))
+}
+
+/// `player.05`, with how near or not.
+fn is_his_place(val: &Val) -> bool {
+    match val {
+        Val::Attr { target, attr: 5, .. } => matches!(**target, Val::Obj(_, Id::Player)),
+        Val::Attr { target, .. } => is_his_place(target),
+        _ => false,
+    }
+}
+
 /// The P1 controller command word read by `Game attr 0x1B`, mapped from the
 /// port's held buttons. The original strips bits `0x10|0x80` only when both
 /// are set, so `== 144` can never be true.
@@ -495,7 +532,7 @@ impl EventRuntime {
         let room = read_u32(&data, 0).filter(|room| *room != 0).map(|room| room as usize).unwrap_or(0);
         let signal_table = if room == 0 { 0 } else { read_u32(&data, room + 0x50).unwrap_or(0) as usize };
         let trigger_faces = level::trigger_faces(&data).unwrap_or_default();
-        let mut runtime = Self { data, script, states, positions, placed, here: HashMap::new(), turned: HashMap::new(), pending, spent: HashSet::new(), once: false, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), movers: HashMap::new(), path_orders: Vec::new(), signal_values: HashMap::new(), signal_blocks, fired: Vec::new(), terrain: world.room.groups.clone(), switches: HashMap::new(), worked: HashMap::new(), orders: Vec::new(), actions: 0, plane: None, trigger_faces, signal_table, previous_player: None, view: PlayerView::default(), ground: None, met: HashMap::new(), hint: None, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, next_levels: NextLevels::around(world), behind: SceneView::default(), camera_tilt: 0, camera_roll: 0, camera_distance: 0, camera_focus: [None, None], shot: None, watched: None, roll: Roll::default(), bigfile: bigfile.to_path_buf(), voices: None, voice_end: 0, clips: HashMap::new(), cast_orders: Vec::new(), sound: 0, sound_orders: Vec::new(), music_orders: Vec::new(), player_orders: Vec::new() };
+        let mut runtime = Self { data, script, states, positions, placed, here: HashMap::new(), to_use: None, turned: HashMap::new(), pending, spent: HashSet::new(), once: false, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), movers: HashMap::new(), path_orders: Vec::new(), signal_values: HashMap::new(), signal_blocks, fired: Vec::new(), terrain: world.room.groups.clone(), switches: HashMap::new(), worked: HashMap::new(), orders: Vec::new(), actions: 0, plane: None, trigger_faces, signal_table, previous_player: None, view: PlayerView::default(), ground: None, met: HashMap::new(), hint: None, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, next_levels: NextLevels::around(world), behind: SceneView::default(), camera_tilt: 0, camera_roll: 0, camera_distance: 0, camera_focus: [None, None], shot: None, watched: None, roll: Roll::default(), bigfile: bigfile.to_path_buf(), voices: None, voice_end: 0, clips: HashMap::new(), cast_orders: Vec::new(), sound: 0, sound_orders: Vec::new(), music_orders: Vec::new(), player_orders: Vec::new() };
         runtime.signal(UNIT_LOADED);
         Some(runtime)
     }
@@ -517,6 +554,7 @@ impl EventRuntime {
     /// the signals newly armed this tick.
     pub fn poll(&mut self, frame: &FrameState) -> Vec<usize> {
         self.ticks = self.ticks.saturating_add(1);
+        self.to_use = None;
         let word = controller_word(frame);
         let pos = frame.player_position().unwrap_or(NOWHERE);
         self.view = frame.player_view();
@@ -601,10 +639,13 @@ impl EventRuntime {
                     None => true,
                     Some(record) => {
                         let signal = self.script.signals[signal_index].clone();
-                        match event_decode::decode(&self.data, &signal, &record) {
-                            Ok(steps) => self.eval_condition(&steps, signal_index, word, pos),
-                            Err(_) => false,
+                        let steps = event_decode::decode(&self.data, &signal, &record);
+                        let weighed = steps.ok().and_then(|steps| self.weigh(&steps, signal_index, word, pos));
+                        if let Some(place) = weighed.as_ref().and_then(Weighed::to_use) {
+                            let far = |at: [i32; 3]| [0, 1, 2].map(|axis| i64::from(at[axis] - pos[axis]).pow(2)).iter().sum::<i64>();
+                            self.to_use = self.to_use.filter(|other| far(*other) <= far(place)).or(Some(place));
                         }
+                        weighed.is_some_and(|weighed| weighed.misses == 0)
                     }
                 };
                 if !passes {
@@ -815,6 +856,11 @@ impl EventRuntime {
     /// Whether the warp gate of the unit is on: variable 0 of event 1.
     pub fn gate_awake(&self) -> bool {
         self.script.signals.iter().zip(&self.states).any(|(signal, state)| signal.control == 1 && state.vars[0] == 1)
+    }
+
+    /// Where something waits only for the action button, by the scripts.
+    pub fn to_use(&self) -> Option<[i32; 3]> {
+        self.to_use
     }
 
     /// The advice that the scripts leave on the screen.
@@ -1211,9 +1257,15 @@ impl EventRuntime {
 
     /// Evaluate a condition record: its `apply` comparisons are ANDed. Any
     /// unsupported attribute/comparison fails closed (`false`).
+    #[cfg(test)]
     fn eval_condition(&self, steps: &[Step], signal_index: usize, word: i32, player_pos: [i32; 3]) -> bool {
+        self.weigh(steps, signal_index, word, player_pos).is_some_and(|weighed| weighed.misses == 0)
+    }
+
+    /// Go through a condition record. `None` when it cannot be told.
+    fn weigh(&self, steps: &[Step], signal_index: usize, word: i32, player_pos: [i32; 3]) -> Option<Weighed> {
         let mut stack: Vec<Val> = Vec::new();
-        let mut result = true;
+        let mut weighed = Weighed::default();
         for step in steps {
             match &step.op {
                 StepOp::PushObj { index, kind } => stack.push(Val::Obj(*kind, Id::Desc(*index))),
@@ -1222,7 +1274,7 @@ impl EventRuntime {
                 StepOp::PushList(index) => stack.push(Val::Obj(Kind::List, Id::List(*index))),
                 StepOp::PushConst(value) => stack.push(Val::Num(i32::from(*value))),
                 StepOp::Attr { attr, inline, .. } => {
-                    let Some(top) = stack.pop() else { return false; };
+                    let top = stack.pop()?;
                     if let Val::Obj(kind, id) = top
                         && let Some(next) = crate::event_decode::attr_kind_transform(kind, *attr)
                     {
@@ -1232,44 +1284,48 @@ impl EventRuntime {
                     }
                 }
                 StepOp::Compare(op) => {
-                    let (Some(b), Some(a)) = (stack.pop(), stack.pop()) else { return false; };
-                    let (Some(a), Some(b)) = (
-                        self.resolve(&a, signal_index, word, player_pos),
-                        self.resolve(&b, signal_index, word, player_pos),
-                    ) else { return false; };
+                    let (b, a) = (stack.pop()?, stack.pop()?);
+                    let presses = [(&a, &b), (&b, &a)].into_iter().any(|(read, with)| is_action(read, with));
+                    let his = [is_his_place(&a), is_his_place(&b)];
+                    let a = self.resolve(&a, signal_index, word, player_pos)?;
+                    let b = self.resolve(&b, signal_index, word, player_pos)?;
+                    match (his, &a, &b) {
+                        ([true, _], _, Val::Vec3(at) | Val::Near(at, _)) | ([_, true], Val::Vec3(at) | Val::Near(at, _), _) => weighed.place = Some(*at),
+                        _ => {}
+                    }
                     let value = match (*op, a, b) {
                         ("==" | "!=", a, b) => {
                             let sides = (self.comparable(a, signal_index), self.comparable(b, signal_index));
-                            let (Some(a), Some(b)) = sides else { return false; };
-                            let Some(equal) = Self::equal(&a, &b) else { return false; };
+                            let (Some(a), Some(b)) = sides else { return None; };
+                            let equal = Self::equal(&a, &b)?;
                             equal == (*op == "==")
                         }
                         ("&", Val::Num(a) | Val::Bits(a), Val::Num(b)) => a & b != 0,
-                        _ => return false,
+                        _ => return None,
                     };
+                    weighed.waits |= presses && !value;
                     stack.push(Val::Num(i32::from(value)));
                 }
                 StepOp::Math { op } => {
-                    let (Some(b), Some(a)) = (stack.pop(), stack.pop()) else { return false; };
-                    let Some(value) = self.math(*op, &a, &b, signal_index, word, player_pos) else { return false; };
-                    stack.push(value);
+                    let (b, a) = (stack.pop()?, stack.pop()?);
+                    stack.push(self.math(*op, &a, &b, signal_index, word, player_pos)?);
                 }
                 StepOp::Apply => {
                     // A clause may be a bare attribute, such as "this signal fired".
                     if let Some(top) = stack.pop() {
                         match self.resolve(&top, signal_index, word, player_pos) {
-                            Some(Val::Num(0)) => result = false,
+                            Some(Val::Num(0)) => weighed.misses += 1,
                             Some(Val::Num(_)) => {}
-                            _ => return false,
+                            _ => return None,
                         }
                     }
                 }
                 StepOp::End => break,
                 StepOp::Block | StepOp::Nop(_) => {}
-                _ => return false,
+                _ => return None,
             }
         }
-        result
+        Some(weighed)
     }
 
     /// Assign a resolved value to an attribute target (Event vars, Game /
@@ -1655,6 +1711,7 @@ mod tests {
             ground: None,
             met: HashMap::new(),
             hint: None,
+            to_use: None,
             camera_mode: 0,
             camera_saved: Vec::new(),
             camera_smooth: 0,
@@ -2062,6 +2119,29 @@ mod tests {
         assert!(at(Some((0x18, vec![500, 50])), [1400, 0, 49]) && !at(Some((0x18, vec![500, 50])), [1400, 0, 50]));
         assert!(at(Some((0x19, vec![10, 20, 30])), [1010, 20, -30]) && !at(Some((0x19, vec![10, 20, 30])), [1011, 0, 0]));
         assert!(!at(Some((0x17, vec![32767])), NOWHERE));
+    }
+
+    #[test]
+    fn a_place_that_only_waits_for_the_button_is_told() {
+        let mut rt = runtime();
+        rt.data[0x28..0x2C].copy_from_slice(&0x60u32.to_le_bytes());
+        rt.data[0x60..0x62].copy_from_slice(&1i16.to_le_bytes());
+        rt.data[0x68..0x6C].copy_from_slice(&77u32.to_le_bytes());
+        rt.positions = vec![(77, [1000, 0, 0])];
+        let button = |with| {
+            let read = StepOp::Attr { target: Kind::Game, attr: 0x1B, inline: Vec::new() };
+            [StepOp::PushGame, read, StepOp::PushConst(with), StepOp::Compare("=="), StepOp::Apply].map(|op| Step { word: 0, op })
+        };
+        let mut steps = near(Some((0x17, vec![500])));
+        steps.extend(button(0x20));
+        let told = |steps: &[Step], word, player| rt.weigh(steps, 0, word, player).and_then(|weighed| weighed.to_use());
+        assert_eq!(told(&steps, 0, [1300, 0, 0]), Some([1000, 0, 0]));
+        assert_eq!(told(&steps, 0x20, [1300, 0, 0]), None, "it is held");
+        assert_eq!(told(&steps, 0, [2300, 0, 0]), None, "too far away");
+        assert_eq!(told(&button(0x20), 0, [1300, 0, 0]), None, "nowhere in particular");
+        let mut other = near(None);
+        other.extend(button(1));
+        assert_eq!(told(&other, 0, [1000, 0, 0]), None, "another button");
     }
 
     #[test]

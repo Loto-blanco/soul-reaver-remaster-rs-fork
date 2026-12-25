@@ -151,6 +151,13 @@ fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
+/// Where a point is in the window, from -1 to 1 to the right and up. `None`
+/// behind the camera.
+pub fn in_window(point: [i32; 3], mvp: &[[f32; 4]; 4], transform: &SceneTransform) -> Option<[f32; 2]> {
+    let [x, y, w] = on_screen(&[point; 3], mvp, transform)[0];
+    (w > 0.0).then(|| [x / w, y / w])
+}
+
 /// x, y and w of each corner of a face on the screen.
 fn on_screen(face: &[[i32; 3]; 3], mvp: &[[f32; 4]; 4], transform: &SceneTransform) -> [[f32; 3]; 3] {
     face.map(|point| {

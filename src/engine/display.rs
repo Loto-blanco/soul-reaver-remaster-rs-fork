@@ -3,13 +3,13 @@
 //! §5c, `docs/notes/compass.md`, `docs/notes/advice.md`).
 
 use egui::epaint::Mesh;
-use egui::{Color32, Pos2, Rect, Shape, pos2};
+use egui::{Color32, Pos2, Rect, Shape, pos2, vec2};
 
 use crate::engine::backend_wgpu::WgpuBackend;
 use crate::engine::compass::Compass;
 use crate::engine::spiral::{self, Colour, Spiral};
 use crate::engine::subtitles::Layer;
-use crate::engine::title_view::{LINES, MIDDLE, Place, TitleView, dark_strip, wrapped};
+use crate::engine::title_view::{FromOrigin, LINES, MIDDLE, Place, SHEET, TitleView, dark_strip, wrapped};
 
 /// The spiral's middle: this far from the right side and from the top.
 const SPIRAL: [f32; 2] = [40.0, 200.0];
@@ -25,6 +25,14 @@ const ARROW: f32 = 16.0;
 const COMPASS_ALPHA: f32 = 252.0 / 255.0;
 /// The eight points around its light.
 const LIGHT: [[f32; 2]; 8] = [[19.2, 0.0], [14.4, 9.0], [0.0, 12.0], [-14.4, 9.0], [-19.2, 0.0], [-14.4, -9.0], [0.0, -12.0], [14.4, -9.0]];
+
+/// Raziel's sign over what he could use: its picture in the sheet of the
+/// letters, from where it is taken and its size there, and its corner from the
+/// middle of the thing.
+const MARK_PICTURE: &str = "TEX/FONT3.DDS";
+const MARK_FROM: [f32; 2] = [240.0, 240.0];
+const MARK_SIZE: f32 = 16.0;
+const MARK_TO: [f32; 2] = [-8.0, -18.0];
 
 /// The letters of an advice and of the voices.
 const SIZE: f32 = 0.5;
@@ -52,11 +60,13 @@ pub struct Shown<'a> {
     pub spoken: &'a str,
     /// An advice and how far in it is, 0 to 1.
     pub advice: Option<(String, f32)>,
+    /// Where what he could use is in the window, from -1 to 1.
+    pub mark: Option<[f32; 2]>,
 }
 
 impl Shown<'_> {
     pub fn is_empty(&self) -> bool {
-        self.health.is_none() && self.compass.is_none() && self.spoken.is_empty() && self.advice.is_none()
+        self.health.is_none() && self.compass.is_none() && self.spoken.is_empty() && self.advice.is_none() && self.mark.is_none()
     }
 }
 
@@ -107,6 +117,13 @@ pub fn health(spiral: &Spiral, place: Place, black: f32) -> Vec<Shape> {
     }
     shapes.push(Shape::mesh(mesh));
     shapes
+}
+
+/// Where the sign goes for a thing at `at` in the window.
+fn mark_place(place: Place, [x, y]: [f32; 2]) -> Rect {
+    let half = place.area.size() / 2.0;
+    let at = place.area.center() + vec2(x * half.x, -y * half.y);
+    Rect::from_min_size(at + vec2(MARK_TO[0], MARK_TO[1]) * place.line, vec2(MARK_SIZE, MARK_SIZE) * place.line)
 }
 
 /// The strip with pointed ends behind an advice `wide` points wide.
@@ -169,7 +186,12 @@ impl TitleView {
     /// Lay out what is over a game for a window.
     pub fn over_game<'a>(&'a mut self, backend: &WgpuBackend, shown: &Shown, size: [u32; 2]) -> Layer<'a> {
         self.lay(backend, size, |view, painter, place| {
-            let mut shapes = shown.health.map_or_else(Vec::new, |spiral| health(spiral, place, shown.black));
+            let mut shapes = Vec::new();
+            if let (Some(at), Some(picture)) = (shown.mark, view.picture(MARK_PICTURE)) {
+                let from = Rect::from_min_size(Pos2::from(MARK_FROM), vec2(MARK_SIZE, MARK_SIZE)).scale_from_origin(1.0 / SHEET);
+                shapes.push(Shape::image(picture.id(), mark_place(place, at), from, Color32::from_gray(((1.0 - shown.black) * 255.0) as u8)));
+            }
+            shapes.extend(shown.health.into_iter().flat_map(|spiral| health(spiral, place, shown.black)));
             if let Some((compass, turn)) = shown.compass {
                 view.draw_compass(&mut shapes, place, compass, turn, shown.black);
             }
@@ -195,6 +217,12 @@ pub fn whole(size: [f32; 2]) -> Place {
 mod tests {
     use super::*;
     use crate::engine::spiral::Bar;
+
+    #[test]
+    fn the_sign_stands_over_the_thing() {
+        let place = mark_place(whole([1280.0, 960.0]), [0.5, -0.5]);
+        assert_eq!((place.center().x, place.bottom(), place.size()), (960.0, 712.0, vec2(64.0, 64.0)));
+    }
 
     #[test]
     fn the_spiral_keeps_its_corner_in_any_window() {
