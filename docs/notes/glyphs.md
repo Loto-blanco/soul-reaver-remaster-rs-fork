@@ -106,7 +106,20 @@ has what shows, `src/engine/display.rs` draws it.
 The original also lays a sheet over the picture whose colour goes from 6 of 255 to 0
 as the ring grows. How it is mixed was not read; ours has none.
 
-## 6. In the engine
+## 6. Where three of them are won
+
+The scripts read from the levels (`tools/py/event_attributes.py`):
+
+| Glyph | Level | What opens it |
+|---|---|---|
+| fire | `fire4` | He uses the brazier `babar` with a torch that burns, or with the Soul Reaver on fire. `fire2` has two torches |
+| sound | `soundg5` | He uses `msounda` with a torch that is **out**. Nothing else will do ([Soul Reaver](soul-reaver.md) §3). No level of the `soundg` group has a torch |
+| stone | `stone11` | Six blocks `stnblk` stand on six places, each also turned the right way. Five start there; the sixth (id 2054) starts in `stone10` and comes through the doorway |
+
+Then a scene leaves the glyph where he can reach it. Taking it gives the power, and a
+second scene plays.
+
+## 7. In the engine
 
 - `Ring`, `Rite` (what he does) and `Wave`. The light of the wave is a ring of
   [particles](particles.md) §6 with its own numbers.
@@ -127,3 +140,5 @@ as the ring grows. How it is mixed was not read; ours has none.
 - The remaster also has a shortcut for each power while the button of the glyphs is
   held. The names of those buttons are not known yet.
 - A wave does not go into the next unit.
+- `stone11` cannot be solved yet: a block does not go through a doorway, and a script
+  does not find one that came from another unit.

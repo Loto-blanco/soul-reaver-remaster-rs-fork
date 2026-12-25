@@ -304,7 +304,10 @@ units under their floor. With a 4-unit tolerance he fell forever in 34 of the
 **In the engine:** `GroundProbe` in `engine::collision`. The top uses the rest
 pose. Surfaces above the feet must face up, so a ceiling never counts.
 Slopes over 45 degrees slide him down; the speed (90 units per frame) is ours,
-the original's is UNKNOWN. Faces over 60 degrees are walls. `tower11` has a two-sided
+the original's is UNKNOWN. Faces over 60 degrees are walls. When he comes down on
+one, his feet slide along it to the floor at its foot (`CollisionMesh::slid_off`), at
+the speed he falls with; that is ours, how the original does it was not read. Without
+it he went through the raised middle of `stone11`. `tower11` has a two-sided
 sheet 161 units over its start and Raziel is lifted onto it; whether the
 original skips such faces is UNKNOWN.
 

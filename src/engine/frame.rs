@@ -5210,6 +5210,7 @@ impl FrameState {
             None => planned,
         };
         let mut horizontal_delta = None;
+        let stood = self.player_position().unwrap_or_default();
         if let Some([step_a, step_b]) = planned {
             let mut delta = [0i32; 3];
             delta[HORIZONTAL_A] = step_a;
@@ -5292,6 +5293,16 @@ impl FrameState {
                 (step, self.player_rides) = (on, Some(id));
             } else if !on.grounded && !step.grounded && on.vertical < step.vertical {
                 step = on;
+            }
+        }
+        // What is too steep to stand on carries him down beside it.
+        let through = [position[0], position[1], step.vertical];
+        let falls = !step.grounded && step.vertical < stood[UP] && !self.world.is_shaft();
+        if let Some((at, stands)) = falls.then(|| self.world.collision.slid_off(stood, through)).flatten() {
+            (step.vertical, step.grounded) = (at[UP], stands);
+            step.velocity = if stands { 0 } else { step.velocity };
+            if let Ok(object) = self.live.get_mut(player) {
+                object.position = at;
             }
         }
         self.player_vertical_velocity = step.velocity;
