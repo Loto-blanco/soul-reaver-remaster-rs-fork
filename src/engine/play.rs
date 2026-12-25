@@ -4221,7 +4221,7 @@ impl PlayApp {
         };
         look.actors.follow_monsters(unit.monsters());
         look.actors.follow_switches(unit.switches());
-        look.actors.follow_fixtures(unit.fixtures());
+        look.actors.follow_fixtures(unit.fixtures(), unit.used_fixtures());
         let (assets, bigfile) = (&mut self.assets, &self.bigfile);
         look.actors.follow_cast(unit.cast(), |host, body| lent_clips(assets, bigfile, host, body));
         let ticks = self.frame.ticks();
@@ -4468,7 +4468,7 @@ impl PlayApp {
         }
         self.actors.follow_monsters(self.frame.monsters());
         self.actors.follow_switches(self.frame.switches());
-        self.actors.follow_fixtures(self.frame.fixtures());
+        self.actors.follow_fixtures(self.frame.fixtures(), self.frame.used_fixtures());
         let (assets, bigfile) = (&mut self.assets, &self.bigfile);
         self.actors.follow_cast(self.frame.cast(), |host, body| lent_clips(assets, bigfile, host, body));
         let borrowed = self.borrowed_animation();
@@ -5257,6 +5257,9 @@ impl ApplicationHandler for PlayApp {
                 scene.sprites.extend(self.flames.sprites(here, tick, [0; 3], None));
                 scene.beams.extend(self.flames.beams(here, tick, [0; 3], None));
                 scene.beams.extend(force_light(&mut self.assets, &self.frame, &poses, [0; 3], None));
+                let (squares, light) = self.flames.reaver(&mut self.assets, &self.frame, &poses, [0; 3], None);
+                scene.sprites.extend(squares);
+                scene.beams.extend(light);
                 let mut flash = self.flames.flash(here);
                 for unit in &beside {
                     if let Some(frame) = self.region.unit(unit.name) {

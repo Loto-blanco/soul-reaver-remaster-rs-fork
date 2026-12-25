@@ -24,8 +24,8 @@ From `tools/py/ability_grants.py`:
 | `skinnr9` | 0 | `0x1` | tested by the idle state at a ledge in spectral (not decoded) |
 | `cathy55` | 1 | `0x2` | **climbing walls** (`wall-climbing.md`) |
 | `boss2` | 2 | `0x4` | **the force bolt** (`force.md`) |
-| `pillars1` | 3 | `0x8` | the Soul Reaver opens the doors `srdoor` (not done) |
-| `aluka47` | 3, 11, 15 | `0x8`, `0x800`, `0x8000` | not decoded |
+| `pillars1` | 3 | `0x8` | **the Soul Reaver**, which opens the doors `srdoor` (`soul-reaver.md`) |
+| `aluka47` | 3, 11, 15 | `0x8`, `0x800`, `0x8000` | the Soul Reaver and its kinds; 15 is **fire** (`soul-reaver.md`) |
 | `aluka6` | 4 | `0x10` | **swimming** (`swimming.md`) |
 | `nighta4` | 5 | `0x20` | **running in circles** to turn dials and stun (`constrict.md`) |
 

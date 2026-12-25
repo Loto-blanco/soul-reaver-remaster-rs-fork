@@ -1363,7 +1363,12 @@ impl EventRuntime {
                         if let Some(value) = self.switches.get(&key).and_then(|state| switch_reads(*state, attr)) {
                             return Some(Val::Num(value));
                         }
-                        self.instance_values.get(&(key, attr, inline.clone())).map(|value| Val::Num(*value))
+                        if let Some(value) = self.instance_values.get(&(key, attr, inline.clone())) {
+                            return Some(Val::Num(*value));
+                        }
+                        // He used it with what he held, in its first or second way.
+                        let id = self.object_id(signal_index, id).filter(|_| crate::switch_data::MARKS.contains(&attr))?;
+                        Some(Val::Num(i32::from(self.struck.borrow_mut().remove(&(Kind::Instance, id, attr)))))
                     }
                     (Kind::Event, 3, Id::Desc(desc)) => {
                         let index = usize::try_from(*inline.first()?).ok()?;

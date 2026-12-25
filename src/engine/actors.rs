@@ -1725,12 +1725,15 @@ impl ActorAnimations {
         }
     }
 
-    /// Show what is stuck in a wall in its own clip, held at its end. After
+    /// Show what is stuck in a wall in its own clip, held at its end, and what
+    /// he used, so many ticks ago, in the one that it plays then. After
     /// [`Self::follow_switches`].
-    pub fn follow_fixtures(&mut self, fixtures: &BTreeMap<LiveId, Arc<Fixture>>) {
+    pub fn follow_fixtures(&mut self, fixtures: &BTreeMap<LiveId, Arc<Fixture>>, used: &BTreeMap<LiveId, u32>) {
         for actor in &mut self.resolved {
-            if let Some(rest) = fixtures.get(&actor.id).and_then(|fixture| fixture.rest) {
-                actor.held = Some((usize::from(rest), u64::from(u32::MAX)));
+            let Some(fixture) = fixtures.get(&actor.id) else { continue };
+            let plays = used.get(&actor.id).and_then(|ticks| Some((fixture.used.filter(|_| !fixture.repeats)?, u64::from(*ticks) * 50)));
+            if let Some((clip, time)) = plays.or(fixture.rest.map(|rest| (rest, u64::from(u32::MAX)))) {
+                actor.held = Some((usize::from(clip), time));
             }
         }
     }

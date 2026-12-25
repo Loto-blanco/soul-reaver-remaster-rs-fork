@@ -142,6 +142,8 @@ pub struct Health {
     dying: bool,
     /// Time to the next beat of his heart.
     beat: i64,
+    /// The Soul Reaver keeps a full bar of the material realm full.
+    pub kept: bool,
 }
 
 impl Health {
@@ -150,7 +152,7 @@ impl Health {
     pub fn for_unit(unit: &str, plane: Plane) -> Self {
         let enabled = !crate::engine::realm::Realm::is_underworld_unit(unit);
         let mut health =
-            Self { value: 0, upgrades: START_UPGRADES, pieces: 0, pause: 0, enabled, perished: false, dying: false, beat: 0 };
+            Self { value: 0, upgrades: START_UPGRADES, pieces: 0, pause: 0, enabled, perished: false, dying: false, beat: 0, kept: false };
         health.value = if !enabled {
             UNDER_HEALTH
         } else {
@@ -248,7 +250,9 @@ impl Health {
                 }
             }
             Plane::Material => {
-                self.value += per_tick(MATERIAL_RATE_PER_FRAME);
+                if !(self.kept && self.is_full(plane)) {
+                    self.value += per_tick(MATERIAL_RATE_PER_FRAME);
+                }
                 if self.value < BAR {
                     self.pause = FORCED_SHIFT_PAUSE;
                     HealthEvent::ForcedShift

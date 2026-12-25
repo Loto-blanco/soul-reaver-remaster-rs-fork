@@ -32,7 +32,7 @@ impl Place {
         Self { at, turn: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] }
     }
 
-    fn point(&self, point: [f32; 3]) -> [f32; 3] {
+    pub fn point(&self, point: [f32; 3]) -> [f32; 3] {
         [0, 1, 2].map(|row| self.at[row] as f32 + (0..3).map(|axis| self.turn[row][axis] * point[axis]).sum::<f32>())
     }
 }
@@ -197,6 +197,12 @@ pub fn bolt(common: &[u8], [kind, entry, from, to]: [u8; 4]) -> Option<Bolt> {
 }
 
 impl Bolt {
+    /// One that winds along a bone from where it is, with these lights.
+    pub fn winding(bone: usize, length: f32, steps: usize, phase: i32, lights: [(f32, [u8; 3]); 2]) -> Self {
+        let ends = [(bone, [0.0; 3]), (bone, [0.0, 0.0, length])];
+        Self { ends, winds: Some(bone), steps, phase, turns: 0, sway: crate::engine::reaver::SWAY, jitter: 0, lights, lasts: None }
+    }
+
     /// Its light after `age` frames, `way` from what `chance` made of it in the
     /// last frame to what it makes of it in this one.
     pub fn shapes(&self, bones: &[Place], age: i32, way: f32, chance: [u32; 2]) -> Vec<Shape> {
