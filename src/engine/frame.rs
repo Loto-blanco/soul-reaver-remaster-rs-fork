@@ -760,6 +760,9 @@ pub struct FrameState {
     let_go_of_wall: bool,
     /// His ability bits; the Lost Levels and the demo give him a fixed set.
     player_abilities: u32,
+    /// His run in circles, and what he has just gone around twice.
+    circling: crate::engine::constrict::Circling,
+    circled: Vec<(LiveId, i32)>,
     /// The unit's event scripts.
     event_runtime: Option<EventRuntime>,
     spawn_queue: Vec<DeferredSpawn>,
@@ -908,6 +911,8 @@ impl FrameState {
             climb_plays: 0,
             let_go_of_wall: false,
             player_abilities: 0,
+            circling: Default::default(),
+            circled: Vec::new(),
             player_use: None,
             player_uses: 0,
             event_runtime: None,
@@ -2190,6 +2195,42 @@ impl FrameState {
     /// Whether that monster is dead, and whether it is dying.
     pub fn monster_fate(&self, id: LiveId) -> Option<(bool, bool)> {
         self.monsters.get(&id).map(MonsterBrain::fate)
+    }
+
+    /// With the ability, two laps at a run around something turn it, or stun it.
+    fn tick_circling(&mut self) {
+        use crate::engine::constrict::{self, Circling};
+        self.circled.clear();
+        let runs = self.player_abilities & constrict::CONSTRICT != 0
+            && self.player_moving
+            && matches!(self.stride, Stride::Walk | Stride::Pace(_))
+            && self.player_grounded
+            && self.puppet.is_none();
+        let Some(at) = self.player_position().filter(|_| runs) else {
+            self.circling = Circling::default();
+            return;
+        };
+        if !self.ticks.is_multiple_of(2) {
+            return;
+        }
+        let things: Vec<_> = self.cast.circled().filter_map(|id| Some((id, self.live.get(id).ok()?.position))).collect();
+        self.circled = self.circling.step(at, things.iter().copied());
+        for (id, _) in self.circled.clone() {
+            if let Some((_, place)) = things.iter().find(|(thing, _)| *thing == id) {
+                let blow = Blow { from: at, damage: constrict::BLOW, push_distance: 0, push_frames: 0 };
+                self.struck(id, *place, blow);
+            }
+        }
+    }
+
+    pub fn give_abilities(&mut self, bits: u32) {
+        self.player_abilities |= bits;
+    }
+
+    /// Which way he has just gone around that object twice: 1 against the clock,
+    /// −1 with it, 0 when he did not.
+    pub fn gone_around(&self, id: LiveId) -> i32 {
+        self.circled.iter().find(|(thing, _)| *thing == id).map_or(0, |(_, way)| *way)
     }
 
     /// What the scripts of any unit can ask about Raziel.
@@ -3648,6 +3689,7 @@ impl FrameState {
                 Stage::PostFrameChanges => self.stage_post_frame_changes()?,
             }
         }
+        self.tick_circling();
         self.tick_camera();
         self.ticks = self.ticks.saturating_add(1);
         self.stats.ticks = self.ticks;
@@ -6797,6 +6839,31 @@ pub(crate) mod tests {
         frame.queue_input(InputEvent::release(InputButton::Action));
         run(&mut frame, 123, 2);
         assert!(frame.player_hold().is_none(), "letting go of the button lets go of the block");
+    }
+
+    #[test]
+    fn he_runs_around_a_dial_with_the_ability() {
+        use crate::engine::cast::Manner;
+        let around = |abilities: u32| {
+            let mut frame = with_block_on(0, &[(0, -5000, 5000, -5000, 5000)]).0;
+            let dial = frame.live.spawn(frame.live.get(frame.player.expect("player")).expect("live").clone());
+            frame.cast.enter(5, dial, 0, Manner { circled: true, ..Manner::default() });
+            assert!(frame.place_player([400, 0, 0]));
+            frame.player_abilities = abilities;
+            let mut ways = Vec::new();
+            for tick in 0..260u64 {
+                let turn = tick as f64 * std::f64::consts::TAU / 64.0;
+                let at = [(400.0 * turn.cos()) as i32, (400.0 * turn.sin()) as i32, 0];
+                assert!(frame.place_player(at));
+                (frame.player_moving, frame.stride, frame.player_grounded) = (true, super::Stride::Walk, true);
+                frame.ticks = tick;
+                frame.tick_circling();
+                ways.push(frame.gone_around(dial));
+            }
+            ways.into_iter().filter(|way| *way != 0).collect::<Vec<_>>()
+        };
+        assert_eq!(around(crate::engine::constrict::CONSTRICT), [1, 1], "each time for one tick");
+        assert_eq!(around(0), [0; 0]);
     }
 
     #[test]

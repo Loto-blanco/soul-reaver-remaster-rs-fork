@@ -410,6 +410,8 @@ pub struct PlayOptions {
     /// Explicit player position that overrides the authored record
     /// (`--player-pos`, a test aid).
     pub player_pos: Option<[i32; 3]>,
+    /// The abilities he begins with, besides his own (`--abilities`).
+    pub abilities: u32,
     /// A scene of the level to start with (`--scene`).
     pub scene: Option<i16>,
     /// Synthetic non-player locomotion switch (`--no-npc-motion`).
@@ -642,6 +644,7 @@ impl PlayOptions {
             clip_assign: Vec::new(),
             input_script: None,
             player_pos: None,
+            abilities: 0,
             npc_motion: true,
             scene: None,
             cull_report: false,
@@ -761,6 +764,11 @@ impl PlayOptions {
                         InputScript::parse(raw)
                             .ok_or_else(|| PlayError::InvalidInputScript(raw.to_string()))?,
                     );
+                }
+                "--abilities" => {
+                    let raw = value(args, index, "--abilities")?;
+                    options.abilities = u32::from_str_radix(raw.trim_start_matches("0x"), 16)
+                        .map_err(|_| PlayError::InvalidAbilities(raw.to_string()))?;
                 }
                 "--player-pos" => {
                     let raw = value(args, index, "--player-pos")?;
@@ -1067,6 +1075,7 @@ pub enum PlayError {
     ClipAssignRequiresSraDir,
     ClipAssignWithInspect,
     InvalidPlayerPos(String),
+    InvalidAbilities(String),
     InvalidCamDistance(String),
     InvalidCamHeight(String),
     InvalidWarpAt(String),
@@ -1153,6 +1162,7 @@ impl fmt::Display for PlayError {
                 f,
                 "--clip-assign cannot be combined with --clip-inspect: one records non-interactively, the other is interactive"
             ),
+            Self::InvalidAbilities(value) => write!(f, "invalid value '{value}' for --abilities: expected bits in hexadecimal"),
             Self::InvalidPlayerPos(value) => write!(
                 f,
                 "invalid value '{value}' for --player-pos: expected X,Y,Z integers"
@@ -1393,6 +1403,7 @@ pub fn run(options: &PlayOptions) -> Result<(), RunError> {
     let (mut assets, bank) =
         SceneAssets::load(&options.bigfile, &world.level, textures).map_err(RunError::scene)?;
     let mut frame = new_frame(world, options, &mut assets);
+    frame.give_abilities(options.abilities);
     if let Some(position) = options.player_pos {
         // Test aid: override the authored record before the first tick. The
         // result is still a pure function of the same argv.
@@ -6518,6 +6529,7 @@ mod tests {
         let options = parse(&["--bigfile", "B", "--player-pos", "-10,20,30"])
             .expect("player position must parse");
         assert_eq!(options.player_pos, Some([-10, 20, 30]));
+        assert_eq!(options.abilities, 0);
         assert_eq!(
             parse(&["--bigfile", "B", "--player-pos", "1,2"]),
             Err(PlayError::InvalidPlayerPos("1,2".to_string()))
