@@ -592,6 +592,38 @@ impl CollisionMesh {
             .min_by(|one, other| one.0.total_cmp(&other.0))
     }
 
+    /// Where feet that go through the air from `from` to `to` end when a face
+    /// too steep to stand on is in between: they slide along it, or stand (`true`)
+    /// on the floor at its foot or in the corner that holds them. `None` when no
+    /// such face is there.
+    pub fn slid_off(&self, from: [i32; 3], to: [i32; 3]) -> Option<([i32; 3], bool)> {
+        let mut start = from;
+        start[UP] = start[UP].saturating_add(MAX_STEP_UP_UNITS);
+        let mut end = to;
+        for turn in 0..MAX_SLIDE_ITERATIONS {
+            let Some((part, normal)) = self.line_face(start, end) else {
+                return (turn > 0).then_some((end, false));
+            };
+            let met = [0, 1, 2].map(|axis| f64::from(start[axis]) + part * f64::from(end[axis] - start[axis]));
+            let normal = normal.map(|part| part as f64);
+            let normal = if normal[UP] < 0.0 { normal.map(|part| -part) } else { normal };
+            let level = normal[HORIZONTAL_A].hypot(normal[HORIZONTAL_B]);
+            if normal[UP] >= level / 3f64.sqrt() {
+                // A floor: his own step finds the first one it comes to.
+                return (turn > 0).then_some((met.map(|part| part.round() as i32), true));
+            }
+            let behind = (0..3).map(|axis| normal[axis] * (met[axis] - f64::from(end[axis]))).sum::<f64>() / level;
+            if behind <= 0.0 {
+                return None;
+            }
+            for axis in [HORIZONTAL_A, HORIZONTAL_B] {
+                let out = normal[axis] / level;
+                end[axis] += (out * (behind + 1.0)).round() as i32;
+            }
+        }
+        Some((from, true))
+    }
+
     /// The flags of the terrain groups of the faces that the line crosses.
     pub fn line_flags(&self, from: [i32; 3], to: [i32; 3]) -> impl Iterator<Item = u16> + '_ {
         let crossed = self.sight.iter().zip(&self.sight_flags).filter(move |(triangle, _)| crosses(from, to, triangle));
@@ -1774,6 +1806,22 @@ mod tests {
         let mesh = CollisionMesh::from_room_triangles(&vertices, &faces);
         assert!(mesh.wall_count() > 0, "a plane spanning Z is a wall");
         assert_eq!(mesh.floor_count(), 0);
+    }
+
+    #[test]
+    fn feet_slide_down_a_face_too_steep_to_stand_on() {
+        // 72 degrees up to x = 100, over a floor that ends where it starts.
+        let vertices = [[0, -500, 0], [100, -500, 300], [100, 500, 300], [0, 500, 0], [-500, -500, 0], [-500, 500, 0]];
+        let mesh = CollisionMesh::from_room_triangles(&vertices, &[[0, 1, 2], [0, 2, 3], [4, 0, 3], [4, 3, 5]]);
+        assert_eq!((mesh.wall_count(), mesh.floor_count()), (2, 2));
+        assert_eq!(mesh.slid_off([50, 0, 400], [50, 0, 200]), None, "still over it");
+        let (at, stands) = mesh.slid_off([50, 10, 160], [50, 10, 90]).expect("it is in the way");
+        assert!((28..=30).contains(&at[0]) && at[1..] == [10, 90] && !stands, "{at:?}");
+        let (at, stands) = mesh.slid_off(at, [at[0], 10, -60]).expect("the floor is at its foot");
+        assert!((-20..=0).contains(&at[0]) && at[2] == 0 && stands, "{at:?}");
+        // Pushed into it from beside, he does not go through either.
+        let (at, _) = mesh.slid_off([28, 0, 90], [60, 0, 60]).expect("it is in the way");
+        assert!((18..=20).contains(&at[0]), "{at:?}");
     }
 
     #[test]
