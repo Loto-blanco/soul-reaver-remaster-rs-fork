@@ -1,0 +1,268 @@
+//! Raziel uses the powers of the glyphs, and what their waves do
+//! (`docs/notes/glyphs.md`).
+
+use std::sync::Arc;
+
+use super::{FrameState, Paced, PlayerClip};
+use crate::engine::axis::UP;
+use crate::engine::glows::Shape;
+use crate::engine::glyphs::{self, Ring, Rite, Wave};
+use crate::engine::input::InputButton;
+use crate::engine::monster_hurt::Spell;
+use crate::engine::perception;
+use crate::engine::realm::Plane;
+use crate::engine::scenes::PlayerOrder;
+use crate::engine::shatter::Splinters;
+use crate::engine::soundscape::Cue;
+
+/// The wave of force lifts a monster this much and throws it: across, and up.
+const LIFTED: i32 = 0x78;
+const THROWN: [i64; 2] = [100, 0x46];
+/// The clip after the last one comes in over this many frames.
+const LEAVES: u8 = 3;
+
+impl FrameState {
+    /// The ring he chooses a power from, while it is open.
+    pub fn ring(&self) -> Option<&Ring> {
+        self.ring.as_ref()
+    }
+
+    /// Whether he has a power. Everybody can shift.
+    pub fn has_power(&self, slot: usize) -> bool {
+        slot == glyphs::SHIFT || self.player_abilities & glyphs::ability(slot) != 0
+    }
+
+    /// Whether he can use a power now.
+    pub fn can_use(&self, slot: usize) -> bool {
+        let here = slot == glyphs::SHIFT || self.realm.player_plane() == Plane::Material && self.player_swim.is_none();
+        here && self.has_power(slot) && self.energy.now >= glyphs::cost(slot) && self.wave.is_none()
+    }
+
+    /// The ring: while it is open the world stands still. Returns whether it does.
+    pub(super) fn tick_ring(&mut self) -> bool {
+        let Some(at) = self.player_position().filter(|_| self.guest_view.is_none()) else { return false };
+        let asked = self.current_input.is_pressed(InputButton::Glyphs);
+        let Some(mut ring) = self.ring.take() else {
+            let still = self.player_toss.is_none() && self.free() || self.player_swim.is_some();
+            let ready = still && self.player_rite.is_none() && self.gate.is_none() && self.puppet.is_none() && !self.frozen;
+            if asked && ready && !self.player_health.dying() {
+                self.ring = Some(Ring::open());
+                self.cue([Cue::ring_opens(at)]);
+            }
+            return self.ring.is_some();
+        };
+        if asked || self.puppet.is_some() {
+            self.cue([Cue::ring_closes(at)]);
+            return false;
+        }
+        ring.tick();
+        if self.current_input.is_pressed(InputButton::Action) {
+            if self.can_use(ring.slot) {
+                self.use_power(ring.slot);
+                return false;
+            }
+            self.cue([Cue::ring_refuses(at)]);
+        }
+        let way = i64::from(self.current_input.stick()[0].signum());
+        if way != 0 && ring.go(way, |slot| self.has_power(slot)) {
+            self.cue([Cue::ring_turns(at)]);
+        }
+        self.ring = Some(ring);
+        true
+    }
+
+    fn use_power(&mut self, slot: usize) {
+        if slot == glyphs::SHIFT {
+            self.shift_realm();
+        }
+        // Swimming, he has no clip for it.
+        if self.player_swim.is_some() {
+            return;
+        }
+        let moves = Arc::clone(&self.player_moves);
+        let steps = moves.rites.get(slot - 1).map_or(&[][..], Vec::as_slice);
+        self.climb_plays += steps.len() as u64;
+        self.player_rite = Rite::start(slot, steps, self.climb_plays);
+        (self.player_crouching, self.player_moving) = (false, false);
+        self.hide_weapon(self.player_rite.is_some());
+    }
+
+    /// What he holds is not seen while he uses a power.
+    fn hide_weapon(&mut self, hidden: bool) {
+        if let Some(object) = self.player_held.and_then(|held| self.live.get_mut(held).ok()) {
+            object.visible = !hidden;
+        }
+    }
+
+    /// He uses a power. Returns whether he is doing it.
+    pub(super) fn tick_rite(&mut self) -> bool {
+        let Some(mut rite) = self.player_rite.take() else { return false };
+        let moves = Arc::clone(&self.player_moves);
+        let steps = moves.rites.get(rite.slot - 1).map_or(&[][..], Vec::as_slice);
+        let (goes, over) = rite.tick(steps);
+        if goes && let Some(at) = self.player_position() {
+            self.wave = Wave::of(rite.slot, at);
+            self.energy.pay(glyphs::cost(rite.slot));
+            if rite.slot == glyphs::STONE {
+                let (frames, percent) = glyphs::STONE_SHAKE;
+                self.obey_scene(PlayerOrder::Shake(frames, percent));
+            }
+        }
+        if over || self.player_health.dying() {
+            self.hide_weapon(false);
+        } else {
+            self.player_rite = Some(rite);
+        }
+        true
+    }
+
+    pub(super) fn rite_clip(&self) -> Option<PlayerClip> {
+        let rite = self.player_rite.as_ref()?;
+        let gait = rite.gait(self.player_moves.rites.get(rite.slot - 1)?)?;
+        let clip = if gait.looping { PlayerClip::looped(gait.clips[0], gait.blend) } else { PlayerClip::once(gait.clips[0], gait.blend) };
+        let paced = Some(Paced { first: 0, clock: rite.clock(gait) });
+        Some(PlayerClip { serial: rite.serial(), paced, sections: Some(gait.clips), leave_frames: LEAVES, ..clip })
+    }
+
+    /// The light of the wave.
+    pub fn wave_light(&self) -> Option<Shape> {
+        self.wave.as_ref()?.shape()
+    }
+
+    /// The wave goes on, and does its work on what it comes to.
+    pub(super) fn tick_wave(&mut self) {
+        let Some(mut wave) = self.wave.take_if(|_| !self.frozen) else { return };
+        let goes_on = wave.tick();
+        let there = self.monsters.iter().filter(|(id, brain)| self.awake(brain) && !self.cast.away(**id));
+        let there: Vec<_> = there.filter_map(|(&id, _)| Some((id, self.live.get(id).ok()?.position))).collect();
+        let reached: Vec<_> = there.into_iter().filter(|&(id, at)| wave.reaches(id, at)).collect();
+        for (id, at) in reached {
+            let Some(brain) = self.monsters.get_mut(&id) else { continue };
+            match brain.enchant(wave.slot, at, wave.at) {
+                Spell::Nothing => {}
+                Spell::Burns => {
+                    let wound = brain.own_wound(id, super::WORLD_DROPS);
+                    self.wound(wound);
+                }
+                Spell::Thrown => {
+                    if let Ok(object) = self.live.get_mut(id) {
+                        object.position[UP] += LIFTED;
+                    }
+                    self.throw_monster(id, perception::facing_toward(wave.at, at) - 0x400, THROWN);
+                }
+            }
+        }
+        if wave.slot == glyphs::FIRE {
+            let burn = self.touches.iter().filter(|(id, touch)| touch.burns && !self.cast.away(**id));
+            let burn: Vec<_> = burn.filter_map(|(&id, _)| Some((id, self.live.get(id).ok().filter(|object| object.visible)?.position))).collect();
+            for (id, _) in burn.into_iter().filter(|&(id, at)| wave.reaches(id, at)).collect::<Vec<_>>() {
+                self.break_up(id, Splinters::PLAIN);
+            }
+        }
+        self.wave = goes_on.then_some(wave);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::frame::PlayerMoves;
+    use crate::engine::frame::tests::{clip_of, run, tick, world_with_floor};
+    use crate::engine::glyphs::{ability, FIRE, FORCE, SHIFT, SOUND, STONE, SUNLIGHT, WATER};
+    use crate::engine::input::InputEvent;
+    use crate::engine::live::LiveId;
+    use crate::engine::monster_hurt::{Blow, DYING, PETRIFIED, STUNNED, THROWN as FLYING};
+    use crate::engine::pickups::Energy;
+
+    /// He has the powers of `slots`, with a monster 2000 ahead whose model has `flags`.
+    fn with_powers(slots: &[usize], flags: u32) -> (FrameState, LiveId) {
+        let mut frame = FrameState::new(world_with_floor(0, 0));
+        frame.set_player_moves(PlayerMoves { rites: vec![glyphs::tests::rite(); 7], ..Default::default() });
+        frame.player_abilities = slots.iter().map(|&slot| ability(slot)).sum();
+        frame.energy = Energy { now: 20, most: 20 };
+        tick(&mut frame, 0);
+        let mut object = frame.live.get(frame.player.expect("player")).expect("live").clone();
+        (object.name, object.position, object.class) = ("skinner".to_string(), [0, 2000, 0], crate::engine::class::RenderClass::Monster);
+        let id = frame.live.spawn(object);
+        let mut brain = crate::engine::monster_hurt::tests::wounded(flags);
+        let moves = Arc::make_mut(brain.setup.moves.as_mut().expect("moves"));
+        moves.variants[0].vulns = crate::monster_moves::Vulns { fire: 2, water: 3, sound: 1, ..Default::default() };
+        frame.monsters.insert(id, brain);
+        (frame, id)
+    }
+
+    fn press(frame: &mut FrameState, button: InputButton, at: u64) {
+        frame.queue_input(InputEvent::press(button));
+        tick(frame, at);
+        frame.queue_input(InputEvent::release(button));
+        tick(frame, at + 1);
+    }
+
+    /// The monster's state once the wave of `slot` has come to it.
+    fn after(slot: usize, flags: u32) -> (FrameState, LiveId, i32) {
+        let (mut frame, id) = with_powers(&[slot], flags);
+        press(&mut frame, InputButton::Glyphs, 1);
+        press(&mut frame, InputButton::Right, 3);
+        assert_eq!(frame.ring().map(|ring| ring.slot), Some(slot));
+        press(&mut frame, InputButton::Action, 5);
+        assert_eq!((frame.ring(), clip_of(&frame)), (None, Some(112)));
+        let mut at = 7;
+        while frame.wave.is_none() {
+            assert!(at < 60, "the wave goes out");
+            tick(&mut frame, at);
+            at += 1;
+        }
+        assert_eq!((frame.energy.now, clip_of(&frame)), (20 - glyphs::cost(slot), Some(195)));
+        while frame.wave.is_some() && ![FLYING, PETRIFIED, STUNNED, DYING].contains(&frame.monsters[&id].state()) {
+            tick(&mut frame, at);
+            at += 1;
+        }
+        let state = frame.monsters[&id].state();
+        (frame, id, state)
+    }
+
+    #[test]
+    fn each_wave_does_its_own_to_a_vampire_and_a_human() {
+        let states = [FORCE, STONE, SOUND, WATER, FIRE, SUNLIGHT].map(|slot| after(slot, 0x42).2);
+        assert_eq!(states, [FLYING, PETRIFIED, STUNNED, STUNNED, DYING, DYING]);
+        assert_eq!(after(FIRE, 8).2, DYING);
+        assert!(![DYING, STUNNED].contains(&after(SUNLIGHT, 8).2), "the sun does nothing to a human");
+        assert!(![DYING, STUNNED].contains(&after(WATER, 8).2));
+    }
+
+    #[test]
+    fn a_weapon_breaks_what_is_stone_and_a_hand_does_not() {
+        let (mut frame, id, _) = after(STONE, 0x42);
+        let at = frame.live.get(id).expect("it stands").position;
+        let blow = Blow { from: [0; 3], damage: 0x9000, push_distance: 0, push_frames: 1, fire: false };
+        assert!(!frame.struck(id, at, blow));
+        assert_eq!(frame.monsters[&id].state(), PETRIFIED);
+        assert!(frame.monsters.get_mut(&id).expect("it").smash());
+        assert_eq!(frame.monsters[&id].state(), DYING);
+    }
+
+    #[test]
+    fn the_world_stands_still_while_he_chooses() {
+        let (mut frame, _) = with_powers(&[], 0x42);
+        press(&mut frame, InputButton::Glyphs, 1);
+        let before = frame.player_position();
+        frame.queue_input(InputEvent::press(InputButton::Forward));
+        run(&mut frame, 3, 30);
+        assert_eq!((frame.player_position(), frame.ring().map(|ring| ring.slot)), (before, Some(SHIFT)));
+        press(&mut frame, InputButton::Glyphs, 40);
+        assert!(frame.ring().is_none());
+        run(&mut frame, 42, 30);
+        assert_ne!(frame.player_position(), before);
+    }
+
+    #[test]
+    fn without_energy_he_uses_none() {
+        let (mut frame, _) = with_powers(&[SUNLIGHT], 0x42);
+        frame.energy.now = 9;
+        press(&mut frame, InputButton::Glyphs, 1);
+        press(&mut frame, InputButton::Left, 3);
+        press(&mut frame, InputButton::Action, 5);
+        assert_eq!(frame.ring().map(|ring| ring.slot), Some(SUNLIGHT), "it stays open");
+        assert!(frame.player_rite.is_none());
+    }
+}

@@ -44,6 +44,7 @@ pub mod climb;
 pub mod constrict;
 pub mod touch;
 pub mod force;
+pub mod glyphs;
 pub mod reaver;
 pub mod reaver_bolt;
 pub mod grip;

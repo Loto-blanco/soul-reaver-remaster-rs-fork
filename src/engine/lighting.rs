@@ -144,10 +144,20 @@ pub struct Shine {
     pub floor: bool,
     /// The world killed it: its skin is nearly black.
     pub charred: bool,
+    /// How much of it is stone, up to `0x1000`.
+    pub stone: u16,
 }
 
 /// What is left of each colour of a charred body, of 255.
 const CHARRED: u16 = 0x10;
+
+/// The grey of stone. At its most, half of a colour goes over to it.
+const STONE: i32 = 0x70;
+
+/// A colour of a body that is `stone`.
+pub fn petrified(colour: [u8; 3], stone: u16) -> [u8; 3] {
+    colour.map(|part| (i32::from(part) + (STONE - i32::from(part)) * i32::from(stone) / 0x2000) as u8)
+}
 
 /// A colour of a charred body.
 pub fn char(colour: [u8; 3]) -> [u8; 3] {
@@ -156,7 +166,7 @@ pub fn char(colour: [u8; 3]) -> [u8; 3] {
 
 impl Default for Shine {
     fn default() -> Self {
-        Self { groups: [0; 2], floor: true, charred: false }
+        Self { groups: [0; 2], floor: true, charred: false, stone: 0 }
     }
 }
 

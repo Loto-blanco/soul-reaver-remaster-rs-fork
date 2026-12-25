@@ -2,6 +2,7 @@
 //! states 8, 9, 16 and 23 of [`MonsterBrain`].
 
 use crate::engine::blood::{Bleeding, Blood, Wound};
+use crate::engine::glyphs;
 use crate::engine::live::LiveId;
 use crate::engine::memory::Wounds;
 use crate::engine::monster::MonsterBrain;
@@ -70,6 +71,13 @@ const VAMPIRE: u32 = 2;
 /// Its clips on a marker: a level one (a spike out of a wall), or a steep one.
 const ON_LEVEL_SPIKE: usize = 0x20;
 const ON_STEEP_SPIKE: usize = 0x1F;
+/// Stone, by the glyph of that name.
+pub const PETRIFIED: i32 = 30;
+/// How long: 7000 ms, and it turns back in the last 1000.
+const STONE_TICKS: u64 = 420;
+const STONE_FADES: u64 = 60;
+/// Its clip when the glyph of sound takes its health.
+const DEAFENED: usize = 0x2B;
 /// The state of a monster the world only hurts (empty in the original).
 pub const HARMED: i32 = 17;
 
@@ -95,6 +103,16 @@ impl Exposure {
 /// steams (12000 ms).
 const BURNING: u64 = 600;
 const STEAMING: u64 = 720;
+
+/// What a glyph's wave does to a monster, besides its state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Spell {
+    Nothing,
+    /// It bleeds light: it dies burning.
+    Burns,
+    /// It flies off.
+    Thrown,
+}
 
 /// One hit on a monster.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,6 +148,10 @@ pub struct Hurt {
     /// What of the world is killing it, and when it falls over.
     cause: Option<Exposure>,
     falls_at: u64,
+    /// It is stone until its clock passes this.
+    stone_until: u64,
+    /// Its clip while it is stunned by a glyph, and whether that goes on.
+    dazed: Option<(usize, bool)>,
     /// It is in flames until its clock passes this.
     burns_until: u64,
     steams_until: u64,
@@ -210,6 +232,9 @@ impl MonsterBrain {
 
     /// `0x1000023`: he begins to finish it, and it stands stunned.
     pub fn quail(&mut self) {
+        if self.petrified() {
+            return;
+        }
         (self.hurt.blow, self.hurt.push) = (None, (0, 0, 0));
         self.switch(STUNNED);
     }
@@ -327,26 +352,99 @@ impl MonsterBrain {
         // A body just thrown is not reached yet. In the air the water has to
         // wait until it lands, because here nothing sinks.
         let leaving = self.state() == THROWN && (!burns || self.entry_pending());
-        if self.defeated() || self.state() == HARMED || self.hurt.cause.is_some() || leaving {
+        if self.defeated() || self.petrified() || self.state() == HARMED || self.hurt.cause.is_some() || leaving {
             return false;
         }
         match self.fears(exposure) {
             1 => self.switch(HARMED),
             2 | 3 => {
-                self.hurt.lost = self.combat().map_or(0, |combat| combat.health) << 12;
-                self.hurt.cause = Some(exposure);
-                if burns {
-                    self.hurt.burns_until = self.clock() + BURNING;
-                }
-                // In flames it flies on, and dies after it lands.
-                if !burns || !self.falls() && !matches!(self.state(), THROWN | IMPACT | LANDING) {
-                    self.switch(DYING);
-                }
+                self.killed_by(exposure);
                 return true;
             }
             _ => {}
         }
         false
+    }
+
+    fn killed_by(&mut self, exposure: Exposure) {
+        let burns = exposure != Exposure::Water;
+        self.hurt.lost = self.combat().map_or(0, |combat| combat.health) << 12;
+        self.hurt.cause = Some(exposure);
+        if burns {
+            self.hurt.burns_until = self.clock() + BURNING;
+        }
+        // In flames it flies on, and dies after it lands.
+        if !burns || !self.falls() && !matches!(self.state(), THROWN | IMPACT | LANDING) {
+            self.switch(DYING);
+        }
+    }
+
+    /// The wave of the glyph `slot`, from `from`, comes to it at `position`
+    /// (`docs/notes/glyphs.md`). Bosses feel none.
+    pub fn enchant(&mut self, slot: usize, position: [i32; 3], from: [i32; 3]) -> Spell {
+        if self.setup.boss || self.defeated() || self.petrified() || self.hurt.cause.is_some() || self.held() {
+            return Spell::Nothing;
+        }
+        let sound = self.setup.moves.as_ref().and_then(|moves| moves.variants.get(self.setup.variant_index)).map_or(0, |variant| variant.vulns.sound);
+        match slot {
+            glyphs::FORCE if !self.flying() => return Spell::Thrown,
+            glyphs::STONE => self.switch(PETRIFIED),
+            glyphs::SOUND if sound != 0 => {
+                self.hurt.lost = self.combat().map_or(0, |combat| combat.health) << 12;
+                self.daze(DEAFENED, false);
+            }
+            // It only writhes, as a vampire in water, and gets up again.
+            glyphs::WATER if self.fears(Exposure::Water) != 0 && !self.mortal() => self.daze(AGONY, true),
+            glyphs::FIRE if self.fears(Exposure::Fire) != 0 => {
+                self.killed_by(Exposure::Fire);
+                return Spell::Burns;
+            }
+            // Also those that can walk in the sun of the world.
+            glyphs::SUNLIGHT if !self.mortal() => {
+                self.killed_by(Exposure::Sun);
+                return Spell::Burns;
+            }
+            // A human is not hurt, but notices him.
+            glyphs::SUNLIGHT => self.notice(position, from),
+            _ => {}
+        }
+        Spell::Nothing
+    }
+
+    fn daze(&mut self, clip: usize, looping: bool) {
+        (self.hurt.blow, self.hurt.push) = (None, (0, 0, 0));
+        self.hurt.dazed = Some((clip, looping));
+        self.switch(STUNNED);
+    }
+
+    pub fn petrified(&self) -> bool {
+        self.state() == PETRIFIED
+    }
+
+    /// How much of it is stone, up to `0x1000`.
+    pub fn stone(&self) -> u16 {
+        let left = if self.entry_pending() { STONE_TICKS } else { self.hurt.stone_until.saturating_sub(self.clock()) };
+        if self.petrified() { (left.min(STONE_FADES) * 0x1000 / STONE_FADES) as u16 } else { 0 }
+    }
+
+    /// One tick as stone: it does not move.
+    pub(super) fn stay_stone(&mut self) {
+        if self.take_entry() {
+            self.hurt.stone_until = self.clock() + STONE_TICKS;
+        } else if self.clock() > self.hurt.stone_until {
+            self.switch(2);
+        }
+    }
+
+    /// A weapon strikes it while it is stone: it dies. Returns whether it was.
+    pub fn smash(&mut self) -> bool {
+        if !self.petrified() {
+            return false;
+        }
+        self.hurt.lost = self.combat().map_or(0, |combat| combat.health) << 12;
+        (self.hurt.blow, self.fight.play) = (None, None);
+        self.switch(DYING);
+        true
     }
 
     /// Its byte for what the world does: 0 is nothing.
@@ -508,7 +606,7 @@ impl MonsterBrain {
     /// Take a hit: lose health and reel, be stunned without any left, or die.
     /// Returns whether it counted: a monster without health data takes none.
     pub fn take_blow(&mut self, position: [i32; 3], blow: Blow) -> bool {
-        if self.defeated() || self.hurt.cause.is_some() || self.combat().is_none_or(|combat| combat.health == 0) {
+        if self.defeated() || self.petrified() || self.hurt.cause.is_some() || self.combat().is_none_or(|combat| combat.health == 0) {
             return false;
         }
         self.hurt.lost += blow.damage << 12;
@@ -525,12 +623,16 @@ impl MonsterBrain {
         }
         self.hurt.blow = Some(blow);
         // A hit also tells it where the attacker is.
-        let (distance, local) = perception::relative(position, self.facing(), blow.from);
-        let expires = self.memory_until();
-        self.remember(Sensed { distance, local, senses: 0, fresh: false, expires });
+        self.notice(position, blow.from);
         self.fight.was_hit();
         self.switch(state);
         true
+    }
+
+    fn notice(&mut self, position: [i32; 3], from: [i32; 3]) {
+        let (distance, local) = perception::relative(position, self.facing(), from);
+        let expires = self.memory_until();
+        self.remember(Sensed { distance, local, senses: 0, fresh: false, expires });
     }
 
     /// Health comes back a little every frame, but not soon after a stun.
@@ -583,7 +685,15 @@ impl MonsterBrain {
             STUNNED => {
                 let (stun, weak) = self.combat().map_or((0, 0), |combat| (ticks(combat.stun_ms), ticks(combat.weak_ms)));
                 (self.hurt.stunned_until, self.hurt.weak_until) = (self.clock() + stun, self.clock() + weak);
-                self.react(position, true);
+                match self.hurt.dazed {
+                    Some((clip, looping)) => {
+                        self.fight.play = None;
+                        if !self.play_action(clip, looping) {
+                            self.stand();
+                        }
+                    }
+                    None => self.react(position, true),
+                }
             }
             DYING if self.hurt.cause.is_some() => self.enter_agony(),
             DYING if self.hurt.torn => {
@@ -656,6 +766,7 @@ impl MonsterBrain {
                 }
             }
             STUNNED => {
+                self.hurt.dazed = None;
                 let recovering = shown.is_some() && shown == self.action(RECOVER);
                 if recovering && !playing || !recovering && !self.play_action(RECOVER, false) {
                     self.switch(13);
@@ -851,7 +962,7 @@ pub(crate) mod tests {
         let mut brain = unhealing();
         brain.setup.model_flags = model_flags;
         let moves = std::sync::Arc::make_mut(brain.setup.moves.as_mut().expect("moves"));
-        moves.variants[0].vulns = crate::monster_moves::Vulns { sun: 1, fire: 2, water: 3, impale: 0 };
+        moves.variants[0].vulns = crate::monster_moves::Vulns { sun: 1, fire: 2, water: 3, ..Default::default() };
         brain
     }
 

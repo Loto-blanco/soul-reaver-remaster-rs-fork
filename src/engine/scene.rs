@@ -580,7 +580,7 @@ impl SceneAssets {
         mesh.colors = lighting::vertex_normals(&mesh.positions, &mesh.indices)
             .into_iter()
             .map(|normal| group.shade(normal, back))
-            .map(|colour| if shine.charred { lighting::char(colour) } else { colour })
+            .map(|colour| if shine.charred { lighting::char(colour) } else { lighting::petrified(colour, shine.stone) })
             .collect();
         mesh.lit = true;
     }

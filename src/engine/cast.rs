@@ -266,11 +266,11 @@ mod tests {
     #[test]
     fn an_object_starts_with_the_light_of_its_record_and_scripts_change_it() {
         let mut lit = cast(0, Manner { light: [2, 1], ..Manner::default() });
-        assert_eq!(lit.part(ACTOR).map(|part| part.shine), Some(Shine { groups: [2, 1], floor: true, charred: false }));
+        assert_eq!(lit.part(ACTOR).map(|part| part.shine), Some(Shine { groups: [2, 1], floor: true, ..Default::default() }));
         lit.obey(ACTOR, CastOrder::Light(4));
         lit.obey(ACTOR, CastOrder::SpectralLight(0));
         lit.obey(ACTOR, CastOrder::Floor(false));
-        assert_eq!(lit.part(ACTOR).map(|part| part.shine), Some(Shine { groups: [4, 0], floor: false, charred: false }));
+        assert_eq!(lit.part(ACTOR).map(|part| part.shine), Some(Shine { groups: [4, 0], floor: false, ..Default::default() }));
     }
 
     #[test]

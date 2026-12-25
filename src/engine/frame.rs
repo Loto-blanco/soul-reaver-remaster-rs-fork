@@ -125,6 +125,7 @@ const WAITS: u32 = 8;
 
 pub mod gate;
 mod near;
+mod powers;
 pub mod beyond;
 mod remember;
 mod scripts;
@@ -253,6 +254,7 @@ use crate::engine::event_runtime::{EventRuntime, UNIT_ENTERED, controller_word};
 use crate::engine::event_runtime::abroad::Abroad;
 use crate::engine::shatter::Splinters;
 use crate::engine::force::{self, Bolt};
+use crate::engine::glyphs;
 use crate::engine::reaver::{self, Reaver};
 use crate::engine::weapons::Means;
 use crate::engine::touch::{Struck, Touch};
@@ -781,6 +783,10 @@ pub struct FrameState {
     missiles: BTreeMap<LiveId, crate::engine::weapons::Missile>,
     /// The force bolt he is about to throw, by its age, and those in the air.
     player_force: Option<u32>,
+    /// The ring of the glyphs, the power he uses and its wave.
+    ring: Option<glyphs::Ring>,
+    player_rite: Option<glyphs::Rite>,
+    wave: Option<glyphs::Wave>,
     /// That bolt is one of the Soul Reaver.
     player_shot: bool,
     /// The bolts that he has thrown.
@@ -957,6 +963,9 @@ impl FrameState {
             player_toss: None,
             missiles: BTreeMap::new(),
             player_force: None,
+            ring: None,
+            player_rite: None,
+            wave: None,
             player_shot: false,
             bolts_thrown: 0,
             reaver: None,
@@ -1213,6 +1222,7 @@ impl FrameState {
         self.player_grip = None;
         (self.player_held, self.player_lift, self.player_stab) = (None, None, None);
         (self.player_toss, self.player_force) = (None, None);
+        (self.ring, self.player_rite, self.wave) = (None, None, None);
         // The abilities are the game's; a loose unit plays with the fixed set.
         if self.world.level.source.file.is_some() {
             self.player_abilities |= climb::LOOSE_ABILITIES;
@@ -1239,6 +1249,7 @@ impl FrameState {
         // What he was doing to somebody here ends here.
         (self.player_stab, self.player_toss, self.player_grip, self.player_devour) = (None, None, None, None);
         self.player_force = None;
+        (self.ring, self.player_rite, self.wave) = (None, None, None);
         std::mem::swap(&mut self.world, &mut next.world);
         self.through_gate(next);
         std::mem::swap(&mut self.gate_awake, &mut next.gate_awake);
@@ -1348,7 +1359,7 @@ impl FrameState {
         let view = main.player_view();
         let (at, word) = if next { (view.at.map(moved), view.word) } else { (None, 0) };
         (self.guest_view, self.hint) = (Some(PlayerView { at, word, ..view }), main.hint);
-        self.frozen = main.frozen;
+        self.frozen = main.frozen || main.ring.is_some();
         self.load_scripts(main, next);
         let stage = (!next).then(|| std::mem::take(&mut main.abroad.stage));
         self.view = CullView { eye: moved(main.view.eye), radius: main.view.radius };
@@ -1698,6 +1709,19 @@ impl FrameState {
         })
     }
 
+    /// He goes over to the other realm, if he can.
+    fn shift_realm(&mut self) {
+        let (Some(player), plane) = (self.player, self.realm.player_plane()) else { return };
+        if self.player_health.can_shift_from(plane, self.player_at_planar_portal(player)) {
+            if plane == crate::engine::realm::Plane::Spectral {
+                self.player_deeds |= near::PORTAL;
+            }
+            self.realm.request_shift();
+            self.player_health.shifted_from(plane);
+            self.cue(self.player_position().map(Cue::shift));
+        }
+    }
+
     /// What the health display shows, unless a script hides it.
     pub fn health_bar(&self) -> Option<crate::engine::spiral::Bar> {
         (!self.fade.hides_display()).then(|| self.player_health.bar(self.realm.player_plane()))
@@ -1738,7 +1762,7 @@ impl FrameState {
             // The dying state: clip 214 with 3 interpolation frames, once.
             return Some(PlayerClip::once(214, 3));
         }
-        if let Some(clip) = self.climb_clip().or_else(|| self.swim_clip()).or_else(|| self.devour_clip()).or_else(|| self.stab_clip()).or_else(|| self.toss_clip()).or_else(|| self.grip_clip()).or_else(|| self.gate_clip()) {
+        if let Some(clip) = self.climb_clip().or_else(|| self.swim_clip()).or_else(|| self.rite_clip()).or_else(|| self.devour_clip()).or_else(|| self.stab_clip()).or_else(|| self.toss_clip()).or_else(|| self.grip_clip()).or_else(|| self.gate_clip()) {
             return Some(clip);
         }
         if let (Some(ledges), Some(hang)) = (self.player_moves.ledges.as_ref(), self.player_ledge.as_ref()) {
@@ -2002,8 +2026,10 @@ impl FrameState {
         if Some(id) == self.player {
             return self.player_shine;
         }
-        let charred = self.monsters.get(&id).is_some_and(MonsterBrain::charred);
-        Shine { charred, ..self.cast.part(id).map(|part| part.shine).unwrap_or_default() }
+        let monster = self.monsters.get(&id);
+        let charred = monster.is_some_and(MonsterBrain::charred);
+        let stone = monster.map_or(0, MonsterBrain::stone);
+        Shine { charred, stone, ..self.cast.part(id).map(|part| part.shine).unwrap_or_default() }
     }
 
     /// Take the player out of a script's hands.
@@ -2389,8 +2415,12 @@ impl FrameState {
         }
     }
 
+    /// Abilities to try things with. Powers of glyphs come with energy.
     pub fn give_abilities(&mut self, bits: u32) {
         self.player_abilities |= bits;
+        if (glyphs::FORCE..glyphs::SHIFT).any(|slot| bits & glyphs::ability(slot) != 0) {
+            self.energy.widen(glyphs::ENERGY_OF_ALL);
+        }
     }
 
     /// Which way he has just gone around that object twice: 1 against the clock,
@@ -2677,7 +2707,9 @@ impl FrameState {
             if let Some(damage) = act.damage {
                 let bone = brain.striking_bone();
                 wounds.extend(bone.map(|bone| Wound { by: *id, bone, still: false, drops: PLAYER_DROPS, blood: Blood::Blue }));
-                if self.player.is_some() {
+                if self.player_rite.is_some() {
+                    // Nothing hurts him while he uses a power of a glyph.
+                } else if self.player.is_some() {
                     // A blow that lands makes him drop what he holds.
                     if self.player_health.hit(damage) {
                         if self.realm.player_plane() == crate::engine::realm::Plane::Material {
@@ -2722,8 +2754,9 @@ impl FrameState {
         }
         let facing = self.player_facing.unwrap_or(1024);
         for id in drops {
-            self.throw_monster(id, facing, crate::engine::grip::DROP_POWER);
+            self.throw_monster(id, facing, [crate::engine::grip::DROP_POWER, crate::engine::grip::THROW_LIFT]);
         }
+        self.tick_wave();
         self.tick_flights();
         self.tick_missiles();
         self.douse_torches();
@@ -2732,7 +2765,7 @@ impl FrameState {
     }
 
     /// `0x1000003`: the monster leaves his hand along `angle`.
-    fn throw_monster(&mut self, id: LiveId, angle: i64, power: i64) {
+    fn throw_monster(&mut self, id: LiveId, angle: i64, [across, up]: [i64; 2]) {
         let markers = self.impalers();
         let Some(brain) = self.monsters.get_mut(&id) else { return };
         brain.throw();
@@ -2755,7 +2788,7 @@ impl FrameState {
                 return;
             }
         }
-        self.flights.insert(id, Flight::thrown(angle, power));
+        self.flights.insert(id, Flight::along(angle, across, up));
     }
 
     /// The unit's impaling markers that hold no body: `marker` records with
@@ -2895,7 +2928,7 @@ impl FrameState {
             let facing = self.player_facing.unwrap_or(facing);
             grip.tick(grips);
             if grip.stage == Stage::Hold && pressed {
-                self.throw_monster(grip.monster, facing, THROW_POWER);
+                self.throw_monster(grip.monster, facing, [THROW_POWER, crate::engine::grip::THROW_LIFT]);
                 return true;
             }
             // It hangs from his hand by its bone 3.
@@ -3720,6 +3753,15 @@ impl FrameState {
         let spectral = self.monsters.get(&id).is_some_and(|brain| brain.setup.spectral);
         let blade = self.blade();
         if let Some(mut blow) = self.land() {
+            // Only a weapon breaks one that is stone.
+            let armed = blade.is_some() || self.player_held.is_some();
+            if let Some(brain) = self.monsters.get_mut(&id).filter(|brain| brain.petrified()) {
+                if armed && brain.smash() {
+                    self.player_hits += 1;
+                    self.cue([Cue::hit(at)]);
+                }
+                return;
+            }
             if let Some(kind) = blade {
                 (blow.damage, blow.fire) = (reaver::damage(kind, spectral), kind == reaver::FIRE);
             }
@@ -4047,6 +4089,10 @@ impl FrameState {
         self.stage_trace.clear();
         for stage in STAGE_ORDER {
             self.stage_trace.push(stage);
+            // Nothing goes on while he chooses a power of a glyph.
+            if stage == Stage::ScratchReset && self.tick_ring() {
+                break;
+            }
             match stage {
                 Stage::Clock => self.stage_clock(tick),
                 Stage::ScratchReset => self.stage_scratch_reset(),
@@ -4971,16 +5017,8 @@ impl FrameState {
         // starts advances from the next tick's stage 3.
         // Shifting from spectral needs full spectral health; material health
         // running out forces the shift (`player-health.md`).
-        let plane = self.realm.player_plane();
-        if self.current_input.is_pressed(InputButton::Shift)
-            && self.player_health.can_shift_from(plane, self.player_at_planar_portal(player))
-        {
-            if plane == crate::engine::realm::Plane::Spectral {
-                self.player_deeds |= near::PORTAL;
-            }
-            self.realm.request_shift();
-            self.player_health.shifted_from(plane);
-            self.cue(self.player_position().map(Cue::shift));
+        if self.current_input.is_pressed(InputButton::Shift) {
+            self.shift_realm();
         }
         let plane = self.realm.player_plane();
         if self.in_deep_water(plane) {
@@ -5015,7 +5053,7 @@ impl FrameState {
         if self.tick_swim(player, plane) {
             return;
         }
-        if self.tick_stab() || self.tick_toss() || self.tick_devour() || self.tick_grip() {
+        if self.tick_rite() || self.tick_stab() || self.tick_toss() || self.tick_devour() || self.tick_grip() {
             self.player_moving = false;
             return;
         }
@@ -6138,7 +6176,7 @@ pub(crate) mod tests {
         world
     }
 
-    fn tick(frame: &mut FrameState, index: u64) {
+    pub(crate) fn tick(frame: &mut FrameState, index: u64) {
         frame
             .run_tick(ObjectTick::step(index))
             .expect("the synthetic frame must tick");
@@ -6170,7 +6208,7 @@ pub(crate) mod tests {
         assert_eq!(frame.shine(player), Shine::default());
         frame.obey_scene(PlayerOrder::Light(3));
         frame.obey_scene(PlayerOrder::Floor(false));
-        assert_eq!(frame.shine(player), Shine { groups: [3, 0], floor: false, charred: false });
+        assert_eq!(frame.shine(player), Shine { groups: [3, 0], floor: false, ..Default::default() });
     }
 
     #[test]
@@ -7227,7 +7265,7 @@ pub(crate) mod tests {
         (frame, id)
     }
 
-    fn run(frame: &mut FrameState, from: u64, ticks: u64) {
+    pub(crate) fn run(frame: &mut FrameState, from: u64, ticks: u64) {
         for index in from..from + ticks {
             tick(frame, index);
         }
@@ -8443,7 +8481,7 @@ pub(crate) mod tests {
         let vampire = frame.live.spawn(object);
         let mut brain = crate::engine::monster_hurt::tests::wounded(0x42);
         let moves = std::sync::Arc::make_mut(brain.setup.moves.as_mut().expect("moves"));
-        moves.variants[0].vulns = crate::monster_moves::Vulns { sun: 2, fire: 2, water: 3, impale: 2 };
+        moves.variants[0].vulns = crate::monster_moves::Vulns { sun: 2, fire: 2, water: 3, impale: 2, sound: 0 };
         moves.variants[0].spikes = crate::engine::grip::tests::spikes();
         frame.monsters.insert(vampire, brain);
         (frame, vampire)
@@ -8498,7 +8536,7 @@ pub(crate) mod tests {
         set(&mut frame);
         frame.monsters.get_mut(&vampire).expect("vampire").switch(GRABBED);
         tick(&mut frame, 1);
-        frame.throw_monster(vampire, 0x400 + aside, crate::engine::grip::THROW_POWER);
+        frame.throw_monster(vampire, 0x400 + aside, [crate::engine::grip::THROW_POWER, crate::engine::grip::THROW_LIFT]);
         let mut index = 2;
         while index < 300 && (index < 5 || frame.monsters[&vampire].flying()) {
             tick(&mut frame, index);
@@ -8838,7 +8876,7 @@ pub(crate) mod tests {
         assert_eq!(clip_of(&frame), Some(26), "the running jump");
     }
 
-    fn clip_of(frame: &FrameState) -> Option<usize> {
+    pub(crate) fn clip_of(frame: &FrameState) -> Option<usize> {
         frame.player_clip().map(|clip| clip.clip)
     }
 

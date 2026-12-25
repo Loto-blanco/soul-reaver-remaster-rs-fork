@@ -40,9 +40,13 @@ pub struct Energy {
 
 impl Energy {
     /// More room, and all of it full.
-    fn widen(&mut self, room: i64) {
+    pub fn widen(&mut self, room: i64) {
         self.most = (self.most + room).min(MOST_ENERGY);
         self.now = self.most;
+    }
+
+    pub fn pay(&mut self, cost: i64) {
+        self.now = (self.now - cost).max(0);
     }
 }
 
