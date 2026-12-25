@@ -147,6 +147,7 @@ impl Region {
             unit.mark_fixture(target, way);
         }
         names.iter().try_for_each(|name| self.tick_unit(main, name))?;
+        self.units.iter_mut().filter(|(name, _)| !names.contains(*name)).for_each(|(_, unit)| unit.unload());
         // One doorway away is as far as his hands go.
         let next = self.places.iter().filter(|place| place.doors.len() == 1);
         let found = next.filter_map(|place| Some((place, self.units.get(&place.name)?.found_fixtures(place.shift))));
@@ -175,9 +176,10 @@ impl Region {
     }
 
     fn tick_unit(&mut self, main: &mut FrameState, name: &str) -> Result<(), FrameError> {
-        let shift = self.places.iter().find(|place| place.name == name).map_or([0; 3], |place| place.shift);
+        let place = self.places.iter().find(|place| place.name == name);
+        let (shift, next) = place.map_or(([0; 3], false), |place| (place.shift, place.doors.len() == 1));
         match self.units.get_mut(name) {
-            Some(unit) => unit.tick_beside(main, shift.map(|axis| -axis)),
+            Some(unit) => unit.tick_beside(main, shift.map(|axis| -axis), next),
             None => Ok(()),
         }
     }
@@ -368,6 +370,34 @@ mod tests {
         assert!(region.units["far"].shining().is_none(), "nobody goes near it");
         region.tick(&mut with_light()).expect("a tick");
         assert!(region.shining().is_none(), "he took another one");
+    }
+
+    #[test]
+    fn the_scripts_of_the_next_unit_hold_him_and_those_beyond_do_not() {
+        use crate::engine::event_runtime::{UNIT_LOADED, tests::asking};
+        use crate::engine::scenes::PlayerOrder;
+        let after = |doors: usize| {
+            let mut main = crate::engine::frame::tests::with_light();
+            let mut region = Region::default();
+            let level = LevelData { name: "b".into(), unit_id: Some(2), ..LevelData::default() };
+            let mut b = FrameState::without_player(World { level, ..World::default() });
+            b.set_event_runtime(Some(asking(vec![PlayerOrder::Take, PlayerOrder::Place([10, 20, 30])])));
+            region.units.insert("b".into(), b);
+            region.places = vec![Place { name: "b".into(), shift: [150, 0, 0], doors: vec![Doorway::default(); doors] }];
+            region.tick(&mut main).expect("a tick");
+            let held = (main.in_scene(), main.player_position() == Some([160, 20, 30]));
+            // When he comes back next to it, its scripts are told again.
+            region.places[0].doors.truncate(1);
+            let loaded = |main: &FrameState, region: &Region| main.scripts_of(&region.units["b"]).is_some_and(|events| events.was_told(UNIT_LOADED));
+            let told = [(); 2].map(|()| {
+                region.tick(&mut main).expect("a tick");
+                loaded(&main, &region)
+            });
+            assert_eq!(told, [doors == 2, false]);
+            held
+        };
+        assert_eq!(after(1), (true, true), "in the coordinates of his unit");
+        assert_eq!(after(2), (false, false), "the original has not loaded it");
     }
 
     #[test]

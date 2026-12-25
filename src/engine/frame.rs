@@ -142,6 +142,11 @@ pub struct PlayerView {
     pub near: u32,
     /// Whether his health is full.
     pub full: bool,
+    /// Where he is, in the coordinates of the unit that asks. A unit that is
+    /// not next to his does not see him.
+    pub at: Option<[i32; 3]>,
+    /// The buttons he holds, as scripts read them.
+    pub word: i32,
 }
 
 impl PlayerView {
@@ -235,7 +240,7 @@ const FIDGET_EVERY: u64 = 900 * 2;
 use crate::engine::determinism::{WorldEntry, WorldState, world_state_hash_with_interactions};
 use crate::engine::events::{EngineEvent, EventQueue};
 use crate::engine::input::{InputButton, InputEvent, InputFrame, InputQueue};
-use crate::engine::event_runtime::{EventRuntime, UNIT_ENTERED};
+use crate::engine::event_runtime::{EventRuntime, UNIT_ENTERED, controller_word};
 use crate::engine::event_runtime::abroad::Abroad;
 use crate::engine::shatter::Splinters;
 use crate::engine::force::{self, Bolt};
@@ -815,6 +820,11 @@ pub struct FrameState {
     /// (`engine::region`), and the damage they did to him.
     guest: Option<Prey>,
     guest_view: Option<PlayerView>,
+    /// What the scripts of a unit beside the player's ask of him.
+    asked: Vec<PlayerOrder>,
+    /// Whether the original would have this unit loaded: the player's, and those
+    /// next to it.
+    loaded: bool,
     /// The advice on the screen. Raziel takes it along from unit to unit.
     hint: Option<Hint>,
     /// Where a script waits for his action button.
@@ -969,6 +979,8 @@ impl FrameState {
             player_health,
             guest: None,
             guest_view: None,
+            asked: Vec::new(),
+            loaded: false,
             hint: None,
             script_place: None,
             player_deeds: 0,
@@ -1104,7 +1116,7 @@ impl FrameState {
     fn tick_camera(&mut self) {
         let Some(who) = self.meet_camera() else { return };
         let Some(mut camera) = self.camera.take() else { return };
-        match self.event_runtime.as_ref().and_then(EventRuntime::scene_camera) {
+        match self.scene_camera() {
             Some(view) => camera.lend(view, who),
             None => camera.tick(who, self.world.camera_walls()),
         }
@@ -1251,6 +1263,7 @@ impl FrameState {
         let carried = self.shining.take_if(|torch| Some(*torch) == was_held).is_some();
         std::mem::swap(&mut self.shining, &mut next.shining);
         std::mem::swap(&mut self.event_runtime, &mut next.event_runtime);
+        (self.loaded, next.loaded) = (true, true);
         std::mem::swap(&mut self.sound_orders, &mut next.sound_orders);
         std::mem::swap(&mut self.effect_orders, &mut next.effect_orders);
         std::mem::swap(&mut self.wounds, &mut next.wounds);
@@ -1258,8 +1271,13 @@ impl FrameState {
         std::mem::swap(&mut self.sound_cues, &mut next.sound_cues);
         std::mem::swap(&mut self.happenings, &mut next.happenings);
         std::mem::swap(&mut self.wrecks, &mut next.wrecks);
-        // The scripts of the unit he left cannot give him back.
-        self.let_go();
+        // The scripts of the unit he left still hold him.
+        if let Some(puppet) = &mut self.puppet {
+            puppet.shift(shift);
+        }
+        if let Gaze::At(place) = &mut self.gaze {
+            *place = std::array::from_fn(|axis| place[axis] + shift[axis]);
+        }
         if let Some(events) = &mut self.event_runtime {
             events.signal(UNIT_ENTERED);
         }
@@ -1299,8 +1317,10 @@ impl FrameState {
     }
 
     /// Give a unit next to the player's one tick: `main` is the player's unit
-    /// and `shift` what to add to its coordinates to get this one's.
-    pub fn tick_beside(&mut self, main: &mut Self, shift: [i32; 3]) -> Result<(), FrameError> {
+    /// and `shift` what to add to its coordinates to get this one's. The scripts
+    /// of the `next` units, one doorway away, see him and hold him and the
+    /// camera like those of his own.
+    pub fn tick_beside(&mut self, main: &mut Self, shift: [i32; 3], next: bool) -> Result<(), FrameError> {
         let moved = |point: [i32; 3]| std::array::from_fn(|axis| point[axis] + shift[axis]);
         if !Realm::is_underworld_unit(&self.world.level.name) {
             let was = std::mem::replace(&mut self.realm, main.realm);
@@ -1313,14 +1333,31 @@ impl FrameState {
             sight_point: moved(prey.sight_point),
             ..prey
         });
-        (self.guest_view, self.hint) = (Some(main.player_view()), main.hint);
+        let view = main.player_view();
+        let (at, word) = if next { (view.at.map(moved), view.word) } else { (None, 0) };
+        (self.guest_view, self.hint) = (Some(PlayerView { at, word, ..view }), main.hint);
+        self.frozen = main.frozen;
+        self.load_scripts(main, next);
+        let stage = (!next).then(|| std::mem::take(&mut main.abroad.stage));
         self.view = CullView { eye: moved(main.view.eye), radius: main.view.radius };
         self.day = main.day;
         main.lend_scripts(self, shift.map(|axis| -axis));
         let ran = self.run_tick(ObjectTick::step(main.tick_index));
         main.take_scripts(self);
+        if let Some(stage) = stage {
+            main.abroad.stage = stage;
+        }
         ran?;
         main.hint = self.hint;
+        let asked = std::mem::take(&mut self.asked);
+        if next {
+            let back = shift.map(|axis| -axis);
+            for order in asked {
+                main.obey_scene(order.moved(back));
+            }
+            let used = self.script_place.map(|at| std::array::from_fn(|axis| at[axis] + back[axis]));
+            main.script_place = main.script_place.or(used);
+        }
         let damage = std::mem::take(&mut self.guest_damage);
         if damage > 0 {
             main.hit_player(damage);
@@ -2079,7 +2116,7 @@ impl FrameState {
     /// While a script holds the camera, that is the eye, and what the camera
     /// looks at is as near as the rest.
     pub fn cull_to_player(&mut self) {
-        if let Some(shot) = self.event_runtime.as_ref().and_then(EventRuntime::scene_camera) {
+        if let Some(shot) = self.scene_camera() {
             let away = (0..3).map(|axis| (shot.target[axis] - shot.eye[axis]).powi(2)).sum::<f32>().sqrt();
             let eye = shot.eye.map(|axis| axis as i32);
             self.view = CullView { eye, radius: DEFAULT_CULL_RADIUS + away as i32 };
@@ -2382,7 +2419,7 @@ impl FrameState {
             done |= PlayerView::PERISHED;
         }
         let full = self.player_health.is_full(self.realm.player_plane());
-        self.guest_view.unwrap_or(PlayerView { unit: self.world.level.unit_id, doing, done, near: self.near(), full })
+        self.guest_view.unwrap_or(PlayerView { unit: self.world.level.unit_id, doing, done, near: self.near(), full, at: self.player_position(), word: controller_word(self) })
     }
 
     /// The terrain group of the floor he stands on. In the air there is none.
@@ -4055,6 +4092,32 @@ impl FrameState {
         self.scratch = FrameScratch::default();
     }
 
+    /// Whether this is a unit beside the player's, during its tick.
+    pub fn is_beside(&self) -> bool {
+        self.guest_view.is_some()
+    }
+
+    /// The camera that a script holds, while it holds one.
+    pub fn scene_camera(&self) -> Option<SceneView> {
+        self.abroad.stage.view()
+    }
+
+    /// The name of the unit that the camera of a scene stands in, when it is not
+    /// the player's.
+    pub fn scene_room(&self) -> Option<&str> {
+        self.abroad.stage.eye_in().filter(|name| !name.eq_ignore_ascii_case(&self.world.level.name))
+    }
+
+    /// The kind of camera that scripts asked for last.
+    pub fn camera_mode(&self) -> i32 {
+        self.abroad.stage.mode
+    }
+
+    /// Whether a scene goes on.
+    pub fn in_scene(&self) -> bool {
+        self.puppet.is_some() || self.event_runtime.as_ref().is_some_and(|events| events.scenes_running() > 0)
+    }
+
     /// Stage 3 - script/event unit execution.
     ///
     /// The original coordinator runs the realm morph step at the head of this
@@ -4074,6 +4137,12 @@ impl FrameState {
             self.note_deeds();
             let view = self.player_view();
             self.advise(&view);
+            self.script_place = None;
+            if self.event_runtime.is_none() {
+                let watched = self.abroad.watched(None, self.player_position().unwrap_or_default());
+                let behind = self.follow_view();
+                self.abroad.stage.tick(behind, watched);
+            }
         }
         // The scripts begin when everything they name is there.
         if self.spawn_queue.is_empty()
@@ -4113,8 +4182,11 @@ impl FrameState {
             self.music_orders.truncate(MAX_SOUND_ORDERS);
             self.fade.tick();
             self.shake.tick();
-            for order in events.take_player_orders() {
-                self.obey_scene(order);
+            let orders = events.take_player_orders();
+            if self.guest_view.is_some() {
+                self.asked.extend(orders);
+            } else {
+                orders.into_iter().for_each(|order| self.obey_scene(order));
             }
             self.event_runtime = Some(events);
         }
