@@ -29,6 +29,9 @@ From `tools/py/ability_grants.py`:
 | `aluka6` | 4 | `0x10` | **swimming** (`swimming.md`) |
 | `nighta4` | 5 | `0x20` | **running in circles** to turn dials and stun (`constrict.md`) |
 
+Bits 18 to 23 are the glyphs of force, stone, sound, water, fire and sunlight. No
+script gives them: he takes them from the object (`player-health.md` §5b).
+
 ## 3. In the engine
 
 - `PlayerOrder::Ability(n)` is the runtime's order for `player.6F = n`.

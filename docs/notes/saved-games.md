@@ -61,4 +61,3 @@ Differences from the original:
 - A soul that is loose comes out of its body again.
 - What the scripts did to an object that only has its path is done again by the
   scripts, or not at all, as in the original.
-- The hour and the energy of the glyphs are not in the engine yet.

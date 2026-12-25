@@ -208,8 +208,29 @@ by walking up to it: its kind is at `+8`, its amount at `+0xA` and its reach at
 | 6 | `healthr` (`pillars1`, `aluka47`), `mealthr` (`chrono1`) | full health; it stays |
 | 7 | `eaggotr` | full energy; it stays |
 
-`tools/py/pickup_census.py` lists them. `pickups.rs` does kinds 1 and 6, from his feet and bone 1. There are no glyphs
-yet, so the others do nothing.
+`tools/py/pickup_census.py` lists them. `pickups.rs` does them all, from his feet and bone 1.
+
+- **A glyph** (kind 3) carries both halves in its amount: the low byte shifted left by
+  17 are its ability bits, and the high byte is how much more energy he has room for.
+  He is full of energy then. One that he already has gives nothing, but goes away.
+- The most energy is 52. Before his first glyph he has room for none, and leaves the
+  `saggot` where it is, as he does when he is full.
+- Kinds 1 to 5 go away when he takes them; 6 and 7 stay.
+- He takes nothing while the world morphs, nor below 100100 of health in the material
+  realm or 100 in the spectral one. During a scene he does.
+
+| Glyph | Level | Ability bit | Room |
+|---|---|---:|---:|
+| `gforce` | `out15` | 18 | 2 |
+| `gstone` | `stone11` | 19 | 2 |
+| `gsound` | `soundg5` | 20 | 4 |
+| `gwater` | `tower8` | 21 | 6 |
+| `gfire` | `fire4` | 22 | 8 |
+| `gsnlght` | `sunrm1` | 23 | 10 |
+
+The level's script makes the glyph appear when its puzzle is solved, asks for the bit
+(`player.89`) and then plays the scene in which it goes into him. The flash in the
+colour of the glyph, and what the glyphs do, are not in the engine yet.
 
 **`train2`**: its way out opens when he is full. The first soul leaves him at
 40100, and 10 a frame then need 200 s. The `saggot` there does not help.

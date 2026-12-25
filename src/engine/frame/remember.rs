@@ -10,12 +10,12 @@ use crate::engine::weapons::PLACED_DEAD;
 
 impl FrameState {
     pub fn hero(&self) -> Hero {
-        Hero { abilities: self.player_abilities, deeds: self.player_deeds, ..self.player_health.note() }
+        Hero { abilities: self.player_abilities, deeds: self.player_deeds, energy: self.energy, ..self.player_health.note() }
     }
 
     /// Raziel as he was, with all the health of the realm he is in.
     pub fn recall_hero(&mut self, hero: &Hero) {
-        (self.player_abilities, self.player_deeds) = (hero.abilities, hero.deeds);
+        (self.player_abilities, self.player_deeds, self.energy) = (hero.abilities, hero.deeds, hero.energy);
         self.player_health.recall(hero, self.realm.player_plane());
     }
 
@@ -106,6 +106,7 @@ mod tests {
     use crate::engine::cast::Manner;
     use crate::engine::clock::ObjectTick;
     use crate::engine::monster::MonsterSetup;
+    use crate::engine::pickups::Energy;
     use crate::engine::movers::tests::mover;
     use crate::engine::world::World;
     use crate::monster_data::{MonsterAttributes, tests::synthetic_monster};
@@ -167,7 +168,7 @@ mod tests {
     #[test]
     fn raziel_keeps_what_he_can_do_and_wakes_up_full() {
         let mut frame = FrameState::without_player(World::default());
-        let hero = Hero { abilities: 0x48, deeds: 3, bars: 2, pieces: 6, fed: true, perished: true };
+        let hero = Hero { abilities: 0x48, deeds: 3, bars: 2, pieces: 6, fed: true, perished: true, energy: Energy { now: 4, most: 9 } };
         frame.recall_hero(&hero);
         assert_eq!(frame.hero(), hero);
         assert!(frame.player_health.is_full(frame.realm.player_plane()));
