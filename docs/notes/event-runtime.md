@@ -32,7 +32,7 @@ engine, and the level header points at the block of each:
 |---|---|---|---|
 | `-2` | `0xB4` | the world settles in the material realm | 25 |
 | `-3` | `0xB8` | the world settles in the spectral realm | 23 |
-| `-4` | `0xBC` | the unit was loaded | 286 |
+| `-4` | `0xBC` | the unit was loaded: his own, or one next to it | 286 |
 | `-5` | `0xC0` | Raziel entered the unit | 312 |
 
 A signal is true for one evaluation, and so is the one of a trigger face. `-4` is
@@ -90,6 +90,29 @@ In this engine the scripts of the units around rest in the `Abroad` of Raziel's
 (`src/engine/event_runtime/abroad.rs`), and each takes its own out for its tick. A
 unit without scripts is there too. One that is kept but more than two doorways away
 counts as not loaded, except for its variables.
+
+### The units next to his (CONFIRMED)
+
+The original has only the units behind the doorways of Raziel's loaded, and runs the
+scripts of all of them each frame, by the same rules as those of his own:
+
+- They know where he is, what he does and which buttons are held, so a scene can begin
+  before he walks into its unit. `cityout5` takes him, speaks and shows itself while he
+  stands before its doorways in `cityout3`.
+- There is one Raziel, one camera and one voice for all of them. The mode of the camera,
+  the modes it goes back to, its shot, slowness, tilt, roll and distance are the same
+  whichever unit asks or sets them (`src/engine/event_runtime/stage.rs`).
+- When he walks into another unit, a scene that holds him goes on, in the coordinates
+  of the new one.
+- A unit that he leaves behind is dropped, and hears `-4` again when it is next to his
+  again. `tools/py/scripts_by_unit.py` lists the nine conditions that ask in which other
+  unit he is; six of them do it at that moment. `oracle4` puts its wall on the side he
+  comes from: 155 from `oracle11`. Its other condition names `oracle2`, which is two
+  doorways away; when the original finds it true is UNKNOWN.
+
+This engine keeps more units than the original. Those beyond the next ones still run,
+but they do not see him, their `-4` comes when they are next to his, and what they ask
+of him or of the camera is dropped.
 
 - `pillars1` shuts the door of `pillars2` and opens it when he uses it
   ([Soul Reaver](soul-reaver.md)).
@@ -177,7 +200,7 @@ In 326 levels walked at random for 20 seconds (`roam_levels.py`), the scripts of
 185 acted.
 
 ## Limits
-- A script of a unit that he is not in does not move the camera or Raziel.
+- A trigger face of a unit that he is not in does not notice him.
 - `nighta4` names objects of `nightb3`, and `skinnr5` some of `skinnr1`, which are not
   loaded from there: those actions wait. Whether the original has them loaded then is
   not known.

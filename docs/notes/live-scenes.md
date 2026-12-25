@@ -111,6 +111,8 @@ that those letters cannot write (Japanese, Chinese) uses a font of the system.
 - A shot can name a camera of the next level: 104 of them do, always one doorway
   away (`tools/py/foreign_objects.py`). The camera stands there, and that level is
   drawn whole. Five more, in `cathy69`, name cameras that no level has.
+- A scene can belong to the level next to his ([event-runtime](event-runtime.md)). Its
+  places and its orders to him are changed into the coordinates of his.
 - `game.42.43 = n` is how slowly the camera goes to the next shot. With 0 it cuts.
   Otherwise the eye and the look go a quarter of the way each frame, at most
   4096 / n units, and the paths of the shot start when both are within 8 on each

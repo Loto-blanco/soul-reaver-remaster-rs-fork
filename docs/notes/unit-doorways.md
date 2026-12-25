@@ -82,6 +82,8 @@ doorway away.
   original keeps less: it reloads a unit that is far away and remembers only
   some objects. A saved game
   keeps it on disk ([saved-games](saved-games.md)).
+- The scripts of the units one doorway away see him and can command him and the
+  camera ([event-runtime](event-runtime.md)).
 - The window loads one unit per frame, the nearest first.
 - `region units=4 near=city3,city5,city7` is the headless line.
 

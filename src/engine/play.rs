@@ -4021,7 +4021,7 @@ impl PlayApp {
     /// Whether the event runtime recorded an original follow camera mode.
     fn runtime_follow_camera(&self) -> bool {
         matches!(
-            self.frame.events().map_or(0, |runtime| runtime.camera_mode()),
+            self.frame.camera_mode(),
             2 | 4 | 5 | 12 | 13 | 16
         )
     }
@@ -4047,7 +4047,7 @@ impl PlayApp {
     /// Show and play what the scenes of the simulation ask for.
     fn show_scenes(&mut self) {
         let tick = self.frame.ticks();
-        if self.frame.events().is_some_and(|events| events.scene_camera().is_some()) {
+        if self.frame.scene_camera().is_some() {
             // The player's camera takes over from a scene.
             self.mode = CameraMode::Player;
         }
@@ -4098,7 +4098,7 @@ impl PlayApp {
     /// while a scene has one.
     fn sound_around(&mut self) {
         let Some(sounds) = &mut self.sounds else { return };
-        let scene = self.frame.events().and_then(EventRuntime::scene_camera);
+        let scene = self.frame.scene_camera();
         let view = scene.or_else(|| self.frame.follow_view()).unwrap_or_default();
         let [x, y] = [0, 1].map(|axis| view.target[axis] - view.eye[axis]);
         let eye = view.eye.map(|value| value.round() as i32);
@@ -4656,9 +4656,10 @@ impl PlayApp {
                 };
             }
         }
-        if let Some(view) = self.frame.events().and_then(EventRuntime::scene_camera) {
+        if let Some(view) = self.frame.scene_camera() {
             let transform = self.assets.transform();
-            self.sight = self.frame.events().and_then(EventRuntime::scene_doorway).map_or(Sight::Free, Sight::Behind);
+            let near = |name: &str| self.region.places().iter().find(|place| place.doors.len() == 1 && place.name.eq_ignore_ascii_case(name));
+            self.sight = self.frame.scene_room().and_then(near).map_or(Sight::Free, |place| Sight::Behind(place.doors[0].number));
             return CameraView {
                 mvp: third_person_mvp_roll(transform.apply(self.shaken(view.eye)), transform.apply(view.target), aspect, view.roll, transform.scale),
             };
@@ -4813,7 +4814,7 @@ impl PlayApp {
     fn pause(&mut self) {
         self.set_mode(self.mode);
         self.let_go();
-        let can_save = self.frame.events().is_none_or(|events| events.scenes_running() == 0);
+        let can_save = !self.frame.in_scene();
         self.title_menu = Some(Title::pause(&self.bigfile, self.settings.clone(), shelf(&self.options), can_save));
         self.apply_settings();
         if let Some(sounds) = &mut self.sounds {

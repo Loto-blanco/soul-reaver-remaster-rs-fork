@@ -52,6 +52,21 @@ pub enum PlayerOrder {
     Camera(CameraOrder, bool),
 }
 
+impl PlayerOrder {
+    /// The same order in the coordinates of another unit.
+    pub fn moved(self, shift: [i32; 3]) -> Self {
+        let moved = |place: [i32; 3]| std::array::from_fn(|axis| place[axis].saturating_add(shift[axis]));
+        match self {
+            Self::Place(place) => Self::Place(moved(place)),
+            Self::TurnTo(place) => Self::TurnTo(moved(place)),
+            Self::Walk(place) => Self::Walk(moved(place)),
+            Self::Go(place) => Self::Go(moved(place)),
+            Self::Look(place) => Self::Look(moved(place)),
+            order => order,
+        }
+    }
+}
+
 /// What a script changes of the camera that follows Raziel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CameraOrder {
@@ -138,6 +153,15 @@ impl Puppet {
         None
     }
 
+    /// He is in the next unit now, whose coordinates are `shift` away.
+    pub fn shift(&mut self, shift: [i32; 3]) {
+        let moved = |place: [i32; 3]| std::array::from_fn(|axis| place[axis] + shift[axis]);
+        self.goal = self.goal.map(moved);
+        if let Some(Turning::Toward(place)) = &mut self.turning {
+            *place = moved(*place);
+        }
+    }
+
     fn play(&mut self, clip: SceneClip) -> SceneClip {
         let pace = PACES.iter().find(|(own, _)| clip.host.is_none() && *own == clip.clip);
         self.pace = pace.map_or(0, |(_, pace)| *pace);
@@ -174,16 +198,16 @@ impl Puppet {
 pub struct Track {
     pub path: Option<Campath>,
     pub home: [i32; 3],
-    /// The number of the doorway it lies behind, and what to add to the path to
-    /// get this level's coordinates.
-    pub behind: Option<(i32, [i32; 3])>,
+    /// The next level, when it lies there, and what to add to the path to get
+    /// this level's coordinates.
+    pub behind: Option<(String, [i32; 3])>,
 }
 
 impl Track {
     fn at(&self, ticks: u64) -> [f32; 3] {
         let frame = u32::try_from(ticks / 2).unwrap_or(u32::MAX);
         let on_path = self.path.as_ref().and_then(|path| path.position_at(frame));
-        let shift = self.behind.map_or([0; 3], |(_, shift)| shift);
+        let shift = self.behind.as_ref().map_or([0; 3], |(_, shift)| *shift);
         on_path.map_or(self.home.map(|value| value as f32), |at| [0, 1, 2].map(|axis| at[axis] + shift[axis] as f32))
     }
 
@@ -303,9 +327,9 @@ impl Shot {
         self.travel.is_none() && self.eye.over(self.ticks) && self.look.as_ref().is_none_or(|look| look.over(self.ticks))
     }
 
-    /// The doorway that its eye is behind, once it is there.
-    pub fn doorway(&self) -> Option<i32> {
-        self.eye.behind.filter(|_| self.travel.is_none()).map(|(door, _)| door)
+    /// The next level, when its eye is in there already.
+    pub fn eye_in(&self) -> Option<&str> {
+        self.eye.behind.as_ref().filter(|_| self.travel.is_none()).map(|(name, _)| name.as_str())
     }
 
     pub fn view(&self, roll: f32) -> SceneView {
@@ -393,6 +417,7 @@ mod tests {
         };
         assert_eq!((clip, facing, at, ticks), (Some(STAND_CLIP), 0, [72, 0, 0], 9), "8 a tick until within 32");
         assert_eq!(puppet.tick(at, facing), ([0; 2], 0, None));
+        assert_eq!(PlayerOrder::Go([1, 2, 3]).moved([10, 0, -1]), PlayerOrder::Go([11, 2, 2]));
         puppet.obey(&PlayerOrder::Go([1000, 0, 0]));
         assert_eq!(puppet.tick(at, facing).0, [0; 2], "his legs do not go");
         puppet.obey(&PlayerOrder::Clip(SceneClip { clip: 2, ..SceneClip::default() }));

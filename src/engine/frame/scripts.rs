@@ -2,7 +2,7 @@
 //! ([`crate::engine::event_runtime::abroad`]).
 
 use super::FrameState;
-use crate::engine::event_runtime::EventRuntime;
+use crate::engine::event_runtime::{EventRuntime, UNIT_LOADED};
 use crate::engine::event_runtime::abroad::{Abroad, Far};
 
 impl FrameState {
@@ -26,6 +26,23 @@ impl FrameState {
     /// Only the scripts of `near` can be asked to do something.
     pub fn wake_scripts<'a>(&mut self, near: impl Iterator<Item = &'a Self>) {
         self.abroad.wake(&near.filter_map(|unit| unit.world.level.unit_id).collect());
+    }
+
+    /// The original loads a unit each time he comes next to it, and tells its
+    /// scripts. Here it was kept.
+    pub(super) fn load_scripts(&mut self, main: &mut Self, next: bool) {
+        if next && !self.loaded {
+            main.return_scripts(self);
+            if let Some(events) = &mut self.event_runtime {
+                events.signal(UNIT_LOADED);
+            }
+        }
+        self.loaded = next;
+    }
+
+    /// He is far from this unit.
+    pub fn unload(&mut self) {
+        self.loaded = false;
     }
 
     /// Give `unit` its own back.

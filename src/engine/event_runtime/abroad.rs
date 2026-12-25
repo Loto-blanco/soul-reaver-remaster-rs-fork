@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::stage::Stage;
 use super::{EventRuntime, Id, Kind, Val, read_i16, read_u32};
 
 /// The variables of events, by the number of their unit and their own.
@@ -19,6 +20,7 @@ pub struct Abroad {
     asleep: BTreeSet<i16>,
     /// The variables of units that are not loaded.
     far: Far,
+    pub stage: Stage,
 }
 
 impl Abroad {
@@ -58,6 +60,7 @@ impl Abroad {
 
     /// The player's unit is another one: its zero is `shift` away.
     pub fn shift(&mut self, shift: [i32; 3]) {
+        self.stage.shift(shift);
         for events in self.units.values_mut() {
             events.origin = std::array::from_fn(|axis| events.origin[axis] + shift[axis]);
         }
@@ -74,7 +77,7 @@ impl Abroad {
     }
 }
 
-fn between(point: [i32; 3], from: [i32; 3], to: [i32; 3]) -> [i32; 3] {
+pub(super) fn between(point: [i32; 3], from: [i32; 3], to: [i32; 3]) -> [i32; 3] {
     std::array::from_fn(|axis| point[axis].saturating_add(from[axis] - to[axis]))
 }
 
@@ -241,6 +244,40 @@ mod tests {
         assert_eq!([(); 2].map(|()| events.resolve(&used, 0, 0, [0; 3])), [1, 0].map(|used| Some(Val::Num(used))));
         events.abroad.wake(&BTreeSet::new());
         assert!(events.waits_for(&place, 0), "it is too far away");
+    }
+
+    #[test]
+    fn all_units_have_one_camera() {
+        use crate::engine::scenes::{CameraOrder, PlayerOrder, Track};
+        let mut next = there();
+        next.name = "next".into();
+        let camera = |attr| Val::Attr { target: Box::new(Val::Obj(Kind::Camera, Id::Game)), attr, inline: Vec::new() };
+        next.abroad.stage.focus[0] = Some(Track { path: None, home: [10, 0, 0], behind: None });
+        next.abroad.stage.watched = Some((Some(2), [0, 0, 8], 5));
+        next.assign_target(&camera(0x10), Val::Num(5), 0, 0, [0; 3]);
+        let mut events = here(1, 5);
+        events.origin = [0; 3];
+        events.abroad = std::mem::take(&mut next.abroad);
+        let view = events.abroad.stage.view().expect("the shot of the next unit");
+        assert_eq!((view.eye, view.target), ([10.0, 50.0, 0.0], [0.0, 50.0, 520.0]), "in the coordinates of his");
+        assert_eq!(events.abroad.stage.eye_in(), Some("next"));
+        assert_eq!(events.resolve(&camera(0x10), 0, 0, [0; 3]), Some(Val::Num(5)));
+        // He walks in there: the shot stays where it is.
+        events.abroad.shift([0, -50, 0]);
+        assert_eq!(events.abroad.stage.view().map(|view| view.eye), Some([10.0, 0.0, 0.0]));
+        // Any script gives the camera back.
+        events.abroad.stage.restore();
+        assert_eq!((events.abroad.stage.mode, events.abroad.stage.view()), (0, None));
+        events.assign_target(&camera(0x47), Val::Num(900), 0, 0, [0; 3]);
+        assert_eq!(events.take_player_orders(), [PlayerOrder::Camera(CameraOrder::Distance(900), true)]);
+    }
+
+    #[test]
+    fn a_unit_that_does_not_see_him_has_no_place_for_him() {
+        let events = there();
+        let place = Val::Attr { target: Box::new(Val::Obj(Kind::Instance, Id::Player)), attr: 5, inline: Vec::new() };
+        assert_eq!(events.resolve(&place, 0, 0, [1, 2, 3]), Some(Val::Vec3([1, 2, 3])));
+        assert_eq!(events.resolve(&place, 0, 0, super::super::NOWHERE), None);
     }
 
     #[test]
