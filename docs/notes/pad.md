@@ -25,7 +25,8 @@ long to say no. Without the focus of the window the pad does nothing (both ours)
 | cross, left stick | walk |
 | `A`, `X`, `B`, `Y` | jump, action, devour, aim |
 | `LT`, view | crouch, glyphs (here: shift realm at once) |
-| `LB`, `RB`, `RT` | map, sneak, look around: the engine does not have them yet |
+| `RB` | sneak |
+| `LB`, `RT` | map, look around: the engine does not have them yet |
 | menu | pause |
 
 In the menus `A` accepts and `B` goes back. That the menu button accepts there

@@ -212,6 +212,7 @@ fn parse_script_button(raw: &str) -> Option<InputButton> {
         "crouch" => Some(InputButton::Crouch),
         "devour" => Some(InputButton::Devour),
         "throw" => Some(InputButton::Throw),
+        "sneak" => Some(InputButton::Sneak),
         _ => None,
     }
 }

@@ -166,7 +166,7 @@ impl FrameState {
     }
 
     fn enter_gate(&mut self, player: LiveId) -> Option<[i32; 2]> {
-        if !self.current_input.is_pressed(InputButton::Action) || self.near() & near::GATE == 0 || self.player_crouching || self.player_swing.is_some() {
+        if !self.current_input.is_pressed(InputButton::Action) || self.near() & near::GATE == 0 || self.is_low() || self.player_swing.is_some() {
             return None;
         }
         let here = self.warp_room()?;

@@ -132,6 +132,34 @@ In the engine (`player_moves::Gaits`, `frame::Stride`):
 - the start and stop clips move him by their root motion, as attacks do;
 - `blocked_ticks` of `--input-script` counts the ticks of a turn on the spot.
 
+## 3d. Sneaking and walking crouched (CONFIRMED)
+
+Every frame with the stick held, the move state looks at two buttons before
+the magnitude of the stick:
+
+| Held | Clips | Blend | Goes forward |
+|---|---|---|---|
+| sneak | the `+0x08` record: `1 1 0`, loop | 3 | 36 a key of 177 time units, about 19 a frame |
+| crouch, without sneak | `74` on all three, loop | 3 | 57 a key of 322, about 17 a frame |
+| neither | the gait of the stick (§3) | 0, or 3 with the stick not at its end | §3 |
+
+- The root motion of the clip carries him, at one speed however far the stick
+  is pushed. He turns at the move state's rate.
+- **Standing**, with the sneak button the stick goes to the move state at once:
+  no turn on the spot and no start. Pressing it cuts the start short too.
+- **From the crouch**, the stick goes to the move state with 3 blend frames, so
+  he walks crouched and does not stand up first.
+- **Letting go of the stick**: from sneaking to idle (3 frames), from walking
+  crouched to the crouch state. Neither has a clip to stop.
+- **Attacks**: only the full gait strikes with the running combo. The slow
+  gaits and sneaking use the standing one. Walking crouched with empty hands
+  he does not strike.
+- **Monsters** do not hear him in either ([monster-perception](monster-perception.md)).
+- With something in hand each has a row by its class, `+0x1A0` for sneaking and
+  `+0x1C0` for walking crouched. Not used yet: he keeps the bare clips.
+
+The same button faces an enemy when he senses one. That is not done yet.
+
 ## 4. Engine
 
 - `SectionPlan::raziel` binds the three sections and the per-state table in

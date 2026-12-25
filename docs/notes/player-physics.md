@@ -105,8 +105,9 @@ Diagonals keep the same speed (`181/256` per axis, 21 units).
 
 Two other move-state records use **keyframed** root motion instead: clip `1`
 (the button run, 36 units per 177-unit key) and clip `74` (57 per 322-unit
-key). The running-jump crouch `26` also moves (176 then 65). These need root
-translation from the animation, which the engine does not apply yet.
+key). They are sneaking and walking crouched, and the clip's motion carries him
+(`raziel-animation.md` §3d). The running-jump crouch `26` also moves (176 then
+65), which the engine does not apply yet.
 
 Effect on the engine:
 - `frame::PLAYER_SPEED_UNITS_PER_TICK` is 30 (was a synthetic 4).
@@ -217,7 +218,8 @@ sends `0x80000008` / `0x20000008`.
 - **From the move state.** A jump press while the crouch button is held is
   the high jump: clip `26` with 1 interpolation frame. Without crouch it is the
   running jump (mode 8).
-  - The move state ignores the crouch press itself, so Raziel keeps walking.
+  - The move state ignores the crouch press itself, but while the button is held
+    he walks crouched (`raziel-animation.md` §3d).
 
 **Take-off** comes on the crouch clip's done message, with:
 
@@ -253,7 +255,7 @@ The crouch, take-off, fall and glide clips are listed in
 `raziel-animation.md` §4a. They follow these states (presentation only; the
 digests do not change).
 
-## 5f. The crouch state (CONFIRMED, stick hand-over INFERRED)
+## 5f. The crouch state (CONFIRMED)
 
 **Entry.** A crouch press (`0x80000008`) in the idle state enters the crouch
 state through the shared handler. The move state ignores the press (§5d). On
@@ -269,9 +271,8 @@ own release message.
 **Exits:**
 - **Release** (`0x20000008`): back to the previous state (idle). The engine's
   motion map plays the idle switch (`0`, 3).
-- **Stick** (`0x10000000`): the same pop to the previous state. Walking then
-  starts from the idle state's next stick message: in the engine, from the
-  next tick (INFERRED: one tick).
+- **Stick** (`0x10000000`): the move state with 3 blend frames, where the
+  button still held makes him walk crouched (`raziel-animation.md` §3d).
 - **Jump press:** the high jump (§5d).
 - Leaving the ground ends it in the engine (the fall state takes over).
 

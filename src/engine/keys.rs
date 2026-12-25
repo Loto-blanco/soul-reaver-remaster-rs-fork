@@ -190,7 +190,8 @@ impl Action {
             Self::Aim => InputButton::Throw,
             Self::Crouch => InputButton::Crouch,
             Self::Glyphs => InputButton::Shift,
-            Self::Map | Self::Look | Self::Sneak => return None,
+            Self::Sneak => InputButton::Sneak,
+            Self::Map | Self::Look => return None,
         })
     }
 }
@@ -296,7 +297,7 @@ mod tests {
         let mut keys = Keys::default();
         let named = |name: &str| KeyId::named(name).expect("a key");
         assert_eq!(keys.button(named("Mouse L")), Some(InputButton::Action));
-        assert_eq!(keys.button(named("Shift")), None, "he cannot sneak yet");
+        assert_eq!((keys.button(named("Shift")), keys.button(named("C"))), (Some(InputButton::Sneak), None), "there is no map yet");
         assert!(keys.assign(Action::Jump, named("E")));
         assert_eq!((keys.of(Action::Jump).name(), keys.of(Action::Devour).name()), ("E", "Space"));
         assert!(!keys.assign(Action::Jump, KeyId::ESCAPE) && !keys.assign(Action::Jump, named("F5")));

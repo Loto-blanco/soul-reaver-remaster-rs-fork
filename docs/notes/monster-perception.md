@@ -59,9 +59,10 @@ Models look along `-y`. The distance is the approximate horizontal one,
   direction.
 
 **Stealth.** Raziel's state word decides whether he is silent. These bits
-silence him: `0x1` (standing still), `0x40` (crouching), and `0x2`, `0x100`,
-`0x10000`, `0x20000`, `0x80000` and `0x1000000`, whose states are not all
-identified. Bit `0x200000` cancels the silence. Moving (`0x4`) is not silent.
+silence him: `0x1` (standing still), `0x2` (sneaking), `0x40` (crouching),
+`0x1000000` (walking crouched), and `0x100`, `0x10000`, `0x20000` and
+`0x80000`, whose states are not all identified. Bit `0x200000` (attacking)
+cancels the silence. Moving (`0x4`) is not silent.
 
 **Memory.** A sense that fires creates or renews the record of the target, with
 an expiry of the memory time. While the record exists, every refresh updates
@@ -138,7 +139,8 @@ same outcome for turning and timers.
 - The look-from bone uses the model's rest pose, and the monster's frame uses
   only its facing. The original reads the animated bones.
 - The line of sight tests room faces only, not doors or objects.
-- The silent states known to the engine are standing still and crouching.
+- The silent states known to the engine are standing still, sneaking, crouching
+  and walking crouched.
 - States other than 1, 2, 6, 13, 24 and 25 do nothing yet (`monster-combat.md`).
 - Monster state is still not part of the determinism hash.
 
@@ -154,5 +156,6 @@ same outcome for turning and timers.
 ## 8. UNKNOWN
 
 - Senses `+0x0E` and the fourth type mask.
-- The player states behind the silent bits other than `0x1` and `0x40`.
+- The player states behind the silent bits `0x100`, `0x10000`, `0x20000` and
+  `0x80000`.
 - How line-of-sight treats transparent or special surfaces.
