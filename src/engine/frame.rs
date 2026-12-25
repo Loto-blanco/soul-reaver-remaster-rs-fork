@@ -4727,15 +4727,29 @@ impl FrameState {
         self.catch_fall(player);
     }
 
+    /// He jumps, falls or glides, and did not let go of a wall or ledge since he
+    /// last stood.
+    fn may_take_hold(&self) -> bool {
+        let airborne = !self.player_grounded && matches!(self.player_jump, None | Some(PlayerJump::Air { .. } | PlayerJump::Glide { .. }));
+        airborne && !self.let_go_of_wall && self.player_climb.is_none() && self.player_ledge.is_none()
+    }
+
+    /// The same with the units around: the floor behind a doorway above him is
+    /// of the next one. Each comes with what to add to its coordinates to get his.
+    pub fn grab_ledge_beyond(&mut self, around: &[(&CollisionMesh, [i32; 3])]) {
+        if self.may_take_hold() && self.player_swim.is_none() {
+            self.grab_ledge(around);
+        }
+    }
+
     /// The jump, fall and glide states take hold of a climbable wall ahead:
     /// with the ability, in material, and not after letting go of one before
     /// standing again (ours: the original pushes him off instead).
     fn grab_wall(&mut self) {
-        let airborne = !self.player_grounded && matches!(self.player_jump, None | Some(PlayerJump::Air { .. } | PlayerJump::Glide { .. }));
-        if !airborne || self.let_go_of_wall {
+        if !self.may_take_hold() {
             return;
         }
-        self.grab_ledge();
+        self.grab_ledge(&[]);
         if self.player_ledge.is_some()
             || self.player_abilities & climb::WALL_CRAWL == 0
             || self.realm.player_plane() != crate::engine::realm::Plane::Material
@@ -4761,11 +4775,19 @@ impl FrameState {
 
     /// A ledge ahead in the jump, fall and glide states: he stops, faces the
     /// wall and hangs `HANG_DOWN` under its top (`docs/notes/ledges.md`).
-    fn grab_ledge(&mut self) {
+    fn grab_ledge(&mut self, around: &[(&CollisionMesh, [i32; 3])]) {
         let (Some(ledges), Some(at), Some(player)) = (self.player_moves.ledges.as_ref(), self.player_position(), self.player) else {
             return;
         };
-        let Some(ledge) = climb::ledge(&self.world.collision, at, self.player_facing.unwrap_or(1024)) else {
+        // A block that stands still has edges too, the level or not.
+        let blocks = self.blocks.iter().filter(|(_, block)| {
+            let base = block.base();
+            !block.moving() && (0..2).all(|axis| (base[axis] - at[axis]).abs() < 2 * blocks::SQUARE)
+        });
+        let blocks = blocks.filter_map(|(id, _)| self.solids.get(id));
+        let here = std::iter::once(&self.world.collision).chain(blocks).map(|mesh| (mesh, [0; 3]));
+        let meshes: Vec<_> = here.chain(around.iter().copied()).collect();
+        let Some(ledge) = climb::ledge(&meshes, at, self.player_facing.unwrap_or(1024)) else {
             return;
         };
         self.climb_plays += 1;
@@ -6775,6 +6797,38 @@ pub(crate) mod tests {
         frame.queue_input(InputEvent::release(InputButton::Action));
         run(&mut frame, 123, 2);
         assert!(frame.player_hold().is_none(), "letting go of the button lets go of the block");
+    }
+
+    #[test]
+    fn he_hangs_from_the_edge_of_a_block() {
+        let (mut frame, id) = with_block(600, 5000);
+        let ledges = under_a_ledge().player_moves.ledges.clone();
+        frame.set_player_moves(super::PlayerMoves { ledges, ..Default::default() });
+        let top = crate::engine::blocks::SQUARE;
+        assert!(frame.place_player([0, 150, top - 500]));
+        (frame.player_facing, frame.player_grounded) = (Some(1024), false);
+        frame.grab_ledge(&[]);
+        assert!(frame.player_ledge.is_some());
+        assert_eq!(frame.player_position(), Some([0, 280 - crate::engine::climb::HANG_OUT, top - crate::engine::climb::HANG_DOWN]));
+        frame.player_ledge = None;
+        frame.solids.remove(&id);
+        frame.grab_ledge(&[]);
+        assert!(frame.player_ledge.is_none());
+    }
+
+    #[test]
+    fn he_hangs_from_a_floor_of_the_next_unit() {
+        let mut frame = under_a_ledge();
+        let there = std::mem::replace(&mut frame.world.collision, floor_mesh(&[(-5000, -9000, 9000, -9000, 9000)]));
+        let shift = [40, 0, 0];
+        frame.grab_ledge_beyond(&[]);
+        assert!(frame.player_ledge.is_none(), "nothing here");
+        frame.grab_ledge_beyond(&[(&there, shift)]);
+        assert!(frame.player_ledge.is_some());
+        frame.player_ledge = None;
+        frame.let_go_of_wall = true;
+        frame.grab_ledge_beyond(&[(&there, shift)]);
+        assert!(frame.player_ledge.is_none(), "not before he stands again");
     }
 
     #[test]

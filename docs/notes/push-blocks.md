@@ -80,8 +80,10 @@ who):
    - The push message clears the flip mode (bit `0x8` of its state); only a
     flip sets it.
   - Blocks stacked on it must be free to go too.
-   - A probe of 640 by 640, 160 down, looks 704 ahead (`0x2C0` a square of
-     the axis) for a floor.
+   - A line goes from its middle, 160 above its base, to 704 ahead (`0x2C0` a
+     square of the axis). A face or object there is a wall. Otherwise a second line
+     goes 640 down from that end, for a floor. The wall of a room may so stand up to
+     256 short of the far side of the square: in `train9` it is 11 short.
    - The probe sorts the result. Normals are compared ± 6:
      - A face ahead that is neither floor (`0xFFD`) nor slope (`0xE4C`) is
        a wall. A block in the flip mode may then tip over it (path 7). The
@@ -170,7 +172,7 @@ blow, not by a hold:
   move starts when:
   - the level, or the top of another block, has a floor 704 ahead of the
     block's base, at most 160 below;
-  - three lines at half height through the next square meet no wall and no
+  - the original's line, 160 above its base to 704 ahead, meets no wall and no
     other block;
   - no block is moving;
   - unless he pushes, the same holds for his own square along the move.
@@ -196,8 +198,9 @@ blow, not by a hold:
 - **Edges:** with no floor at all within 2560 the original lets the block
   go; ours refuses. The slope of the floor below is not checked. Raziel lets
   go when the block lands, not when clip 23 ends.
-- **The wall check is ours:** three lines instead of the original's probes,
-  and the line 320 ahead of Raziel before he takes hold is not checked.
+- **Not checked:** the line 320 ahead of Raziel before he takes hold, and the
+  second look, 1344 ahead, when some objects stand in the next square. A floor
+  between 160 and 480 down is an edge here, and a plain move in the original.
 - **Rolls are ours to draw:** the block turns evenly about its bottom
   edge on the side it goes to, as path 1's quarter turn on bone 1 ends.
   Raziel's clip 85 and the tip against a wall (path 7) are not done.

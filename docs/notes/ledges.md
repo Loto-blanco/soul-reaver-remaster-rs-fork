@@ -31,6 +31,10 @@ check's data is `400, -256, 144, 0, -196, 498`.
 
 So the top must be between 400 and 544 over his root, within 256 ahead.
 
+The lines meet the level he is in, then any other level that is loaded, and the
+objects (CONFIRMED). So he can hang from the sill of a doorway above him, whose
+floor is of the next level, and from the edge of a block.
+
 ## 3. Hanging
 
 He stops, faces into the wall (along its normal), and is placed with the
@@ -58,7 +62,8 @@ The hang state then plays:
 
 ## 4. In the engine
 
-- `climb::ledge` runs the four lines and returns where he hangs and his
+- `climb::ledge` runs the four lines, over the level, the blocks that stand
+  still, and the levels around (`FrameState::grab_ledge_beyond`), and returns where he hangs and his
   facing. `climb::Hang` is the state.
 - `PlayerMoves.ledges` holds clips 7, 6 and 8.
 - `FrameState::grab_ledge` runs after the vertical step of the jump, fall
@@ -76,8 +81,8 @@ The hang state then plays:
   - a texture flag `0x80`;
   - a terrain group flag `0x8000`;
   - an object's query bit `0x20`.
-- Ledges on moving objects and blocks are not looked for. Only the level
-  geometry is checked.
+- Ledges on objects other than blocks are not looked for, nor on the objects of
+  the levels around.
 - Clip 7's blend comes from the message and is not read; 3 is used. Its
   alternative start frame is not used.
 - A hit while hanging does not knock him off.

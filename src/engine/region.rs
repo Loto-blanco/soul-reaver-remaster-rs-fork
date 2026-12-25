@@ -139,6 +139,8 @@ impl Region {
     pub fn tick(&mut self, main: &mut FrameState) -> Result<(), FrameError> {
         let names: BTreeSet<String> = self.places.iter().map(|place| place.name.clone()).collect();
         names.iter().try_for_each(|name| self.tick_unit(main, name))?;
+        let around: Vec<_> = self.places.iter().filter_map(|place| Some((&self.units.get(&place.name)?.world().collision, place.shift))).collect();
+        main.grab_ledge_beyond(&around);
         if let Some(room) = main.gate_target() {
             main.look_through_gate(match self.units.get(room) {
                 None => Beyond::Unknown,
