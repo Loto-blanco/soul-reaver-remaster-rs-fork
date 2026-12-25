@@ -123,7 +123,7 @@ fn error_tag(error: &PlayError) -> u8 {
         PlayError::UnknownOption(_) => 0,
         PlayError::MissingValue(_) => 1,
         PlayError::MissingArchive => 2,
-        PlayError::InvalidTicks(_) => 3,
+        PlayError::InvalidTime(_) | PlayError::InvalidTicks(_) => 3,
         PlayError::ZeroTicksHeadless => 4,
         PlayError::InvalidCamera(_) => 5,
         PlayError::InvalidAnimFps(_) => 6,

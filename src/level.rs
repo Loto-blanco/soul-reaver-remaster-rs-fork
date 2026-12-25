@@ -645,7 +645,8 @@ impl TerrainGroup {
     pub const HIDDEN: u16 = 1;
     /// Nothing collides with it.
     pub const OPEN: u16 = 2;
-    /// The light of a torch does not reach it.
+    /// The sun comes in there: it fades at night, and the light of a torch does
+    /// not reach it.
     pub const UNLIT: u16 = 0x40;
     /// What it does to a monster that stands on it or hits it: shade keeps the
     /// sun of its unit away, and the others burn or drown
@@ -886,6 +887,42 @@ const LEVEL_SPECTRAL_BACK_COLOR: usize = 0x40;
 const LEVEL_FOG: usize = 0x44;
 const LEVEL_SPECTRAL_FOG: usize = 0x48;
 
+/// The unit's flags, and the one of the units with light of their own for each
+/// hour of the day (`docs/notes/daytime.md`).
+const LEVEL_FLAGS: usize = 0xCC;
+const LEVEL_HAS_HOURS: u32 = 2;
+/// The clock stands still while the player is in the unit.
+const LEVEL_HOLDS_TIME: u32 = 0x2000;
+/// Of night, dawn, day and dusk: the light, `r, g, b` with 4096 for all, the
+/// back colour, `r, g, b`, and the fog, `u16` near and far.
+const LEVEL_HOURS_LIGHT: usize = 0x13C;
+const LEVEL_HOURS_BACK: usize = 0x154;
+const LEVEL_HOURS_FOG: usize = 0x160;
+
+/// How a unit looks at night, at dawn, by day and at dusk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hours {
+    pub light: [[u16; 3]; 4],
+    pub back: [[u8; 3]; 4],
+    /// `[far, near]`.
+    pub fog: [[u16; 2]; 4],
+}
+
+impl Hours {
+    fn read(data: &[u8]) -> Option<Self> {
+        read_u32(data, LEVEL_FLAGS).filter(|flags| flags & LEVEL_HAS_HOURS != 0)?;
+        let table = data.get(LEVEL_HOURS_LIGHT..LEVEL_HOURS_FOG + 16)?;
+        let word = |at: usize| u16::from_le_bytes([table[at], table[at + 1]]);
+        let (back, fog) = (LEVEL_HOURS_BACK - LEVEL_HOURS_LIGHT, LEVEL_HOURS_FOG - LEVEL_HOURS_LIGHT);
+        let hours = [0, 1, 2, 3];
+        Some(Self {
+            light: hours.map(|hour| [0, 2, 4].map(|at| word(6 * hour + at))),
+            back: hours.map(|hour| [0, 1, 2].map(|at| table[back + 3 * hour + at])),
+            fog: hours.map(|hour| [2, 0].map(|at| word(fog + 4 * hour + at))),
+        })
+    }
+}
+
 /// One authored spectral morph record: room vertex `vertex` sits at `home` in
 /// the material realm and at `home + delta` in the spectral realm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -909,6 +946,9 @@ pub struct RoomMorph {
     /// `[far, near]`.
     pub fog: [u16; 2],
     pub spectral_fog: [u16; 2],
+    /// The material side for each hour, when the unit has it.
+    pub hours: Option<Hours>,
+    pub holds_time: bool,
 }
 
 /// Read the morph list, the per-vertex colours and the level's realm colours.
@@ -922,6 +962,8 @@ fn room_morph(data: &[u8]) -> Result<RoomMorph, LevelError> {
         spectral_back_color: rgb(LEVEL_SPECTRAL_BACK_COLOR),
         fog: fog(LEVEL_FOG),
         spectral_fog: fog(LEVEL_SPECTRAL_FOG),
+        hours: Hours::read(data),
+        holds_time: read_u32(data, LEVEL_FLAGS).is_some_and(|flags| flags & LEVEL_HOLDS_TIME != 0),
         ..RoomMorph::default()
     };
     let room = read_u32(data, 4 * SLOT_ROOM_RECORD).unwrap_or(0) as usize;
@@ -2827,6 +2869,29 @@ mod tests {
         }
         bytes.extend_from_slice(&[0, 0, 0, 0]);
         bytes
+    }
+
+    #[test]
+    fn a_unit_can_have_its_light_for_each_hour() {
+        let mut data = vec![0; 0x170];
+        assert!(room_morph(&data).is_ok_and(|morph| morph.hours.is_none() && !morph.holds_time));
+        data[0xCC..0xD0].copy_from_slice(&0x2002_u32.to_le_bytes());
+        for at in 0..12 {
+            data[0x13C + 2 * at] = at as u8;
+            data[0x154 + at] = 20 + at as u8;
+        }
+        for at in 0..8 {
+            data[0x160 + 2 * at] = 40 + at as u8;
+        }
+        let morph = room_morph(&data).expect("a header alone");
+        assert!(morph.holds_time);
+        let hours = Hours {
+            light: [[0, 1, 2], [3, 4, 5], [6, 7, 8], [9, 10, 11]],
+            back: [[20, 21, 22], [23, 24, 25], [26, 27, 28], [29, 30, 31]],
+            fog: [[41, 40], [43, 42], [45, 44], [47, 46]],
+        };
+        assert_eq!(morph.hours, Some(hours));
+        assert_eq!(Hours::read(&data[..0x16F]), None);
     }
 
     #[test]

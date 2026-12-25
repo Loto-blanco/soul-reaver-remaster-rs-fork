@@ -84,6 +84,9 @@ light[c]  = Σ_j colour[j][c] · facing[j] / 4096
 shown[c]  = clamp(back[c] + 128 · light[c] / 4096, 0, 255)
 ```
 
+In the units with light for each hour, the colours of the three lights are first
+dimmed by it (`daytime.md` §2).
+
 A shown value of 128 draws the texture as it is, so light can make a texture up
 to twice as bright.
 
@@ -98,8 +101,7 @@ mesh, joining the faces at each place.
 
 - The models' own normals (a number per vertex into a table of the program) are
   not used.
-- The light scale of time of day, and an object flag that halves the light, are
-  not applied.
+- An object flag that halves the light is not applied.
 - A realm shift mixes the light directions in a straight line. The original turns
   them when they are far apart.
 - The back colour moves each drawn frame, not each game frame.

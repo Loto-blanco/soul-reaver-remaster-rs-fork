@@ -115,6 +115,10 @@ Header fields are dwords, often called "slots" (slot `k` is byte `4k`).
 | `0x98` | `0x26` | pointer to the unit's own NUL-terminated name | CONFIRMED |
 | `0x180` / `0x184` | `0x60` / `0x61` | pointers to Raziel's own light group in the material / spectral realm (367 / 366 units) | CONFIRMED |
 | `0xF8` | `0x3E` | the unit's own **id**, different in all 375 units (compared as `i16`). Monsters' allowed-zone lists name it (`notes/monster-perception.md` §5) | CONFIRMED |
+| `0xCC` | | the unit's flags: `2` it has light for each hour and its sun burns vampires, `0x2000` the clock stands still in it (`notes/daytime.md`) | CONFIRMED |
+| `0x13C` | | with the flag `2`: light of night, dawn, day, dusk, 4 × 3 `u16` `r, g, b`, 4096 for all | CONFIRMED |
+| `0x154` | | the same: back colours, 4 × 3 bytes | CONFIRMED |
+| `0x160` | | the same: fogs, 4 × (`u16 near, u16 far`) | CONFIRMED |
 | `0xD0` / `0xD4` | `0x34` / `0x35` | start / end of the **link table** (§7) | CONFIRMED |
 | `0xE8` / `0xEC` | `0x3A` / `0x3B` | count / pointer of the places with sounds, 36 bytes each (114 units; `notes/sounds.md` §3) | CONFIRMED |
 
