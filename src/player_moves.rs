@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 
 use crate::bone_hierarchy::BoneHierarchy;
+use crate::engine::glyphs::RiteStep;
 use crate::engine::reaver::Blade;
 use crate::engine::weapons::Means;
 use crate::monster_moves::MonsterClip;
@@ -221,6 +222,9 @@ pub struct PlayerMoves {
     pub force: Option<TossMoves>,
     /// Throwing the bolt of the Soul Reaver.
     pub shot: Option<TossMoves>,
+    /// What he does for each power of the glyphs, from the first
+    /// (`docs/notes/glyphs.md`).
+    pub rites: Vec<Vec<RiteStep>>,
     /// His bone 49 at rest: the node a weapon in his hand hangs from.
     pub hand: [i32; 3],
     /// How high his bone 1 (the pelvis) is above his root at rest; the
@@ -389,6 +393,12 @@ pub const HAND: usize = 49;
 /// (`docs/notes/vampire-grab.md` §2).
 const THROWS: usize = 0x14;
 const MONSTER_THROW: usize = 6;
+/// The table of the powers of the glyphs, a record that lasts for a time, and the
+/// effect of a clip that lets the wave go.
+const RITES: usize = 0x20;
+const FOR_A_TIME: u16 = 2;
+const EFFECT_EVENT: u8 = 1;
+const WAVE: u8 = 8;
 /// The grab state's hold, from the code.
 const GRIP_HOLD: usize = 55;
 const GRIP_HOLD_BLEND: u8 = 3;
@@ -431,6 +441,27 @@ fn toss(data: &[u8], block: usize, (class, bone): (usize, usize), model: &Object
         speed: i64::from(i16::from_le_bytes([record[0x18], record[0x19]])),
         hand: rows(world.get(bone)?),
     })
+}
+
+/// The clips of the powers. The table has them in another order: the shift, force,
+/// stone, fire, sound, water and sunlight.
+fn rites(data: &[u8], block: usize, animation: &SraAnimation) -> Vec<Vec<RiteStep>> {
+    let entry = |entry: usize| {
+        let mut at = u32_at(data, block + RITES).filter(|&table| table != 0).and_then(|table| u32_at(data, table + 4 * entry));
+        let mut steps = Vec::new();
+        while let Some(record) = at.filter(|&record| record != 0 && steps.len() < MAX_STEPS).and_then(|record| data.get(record..record + 0x10)) {
+            let clips = u32_at(record, 0).and_then(|at| data.get(at..at + 8));
+            let Some(mut gait) = clips.and_then(|clips| Gait::parse(clips, animation)) else { break };
+            let half = |at: usize| u16::from_le_bytes([record[at], record[at + 1]]);
+            gait.motion.speed = i64::from(half(12));
+            let events = animation.events_of(gait.clips[0]).iter();
+            let wave = events.filter(|event| event.kind == EFFECT_EVENT && event.data.first() == Some(&WAVE)).map(|event| event.time as i64).next();
+            steps.push(RiteStep { gait, lasts: (half(8) == FOR_A_TIME).then(|| u64::from(half(10)) * 2), wave });
+            at = u32_at(record, 4);
+        }
+        steps
+    };
+    [1, 2, 4, 5, 3, 6, 0].map(entry).into()
 }
 
 /// A bone's matrix in whole numbers: its rotation (`0x1000` = 1) and place.
@@ -693,8 +724,9 @@ impl PlayerMoves {
         let tosses = (1..=3).map(|class| toss(data, block, (class, HAND), model, animation)).collect();
         let force = toss(data, block, (crate::engine::force::CLASS, HAND), model, animation);
         let shot = toss(data, block, (crate::engine::force::REAVER_CLASS, crate::engine::reaver::BONE), model, animation);
+        let rites = rites(data, block, animation);
         let hand = crate::object::bone_rest_position(model, HAND).unwrap_or_default();
-        Some(Self { combos, fire_trail, clips, hand_radius, fidget_ticks, grab_ticks, flip_ticks, gaits, climbs, ledges, swims, devours, grips, lifts, drops, stab, torch, reave, blade: None, tosses, force, shot, hand, pelvis })
+        Some(Self { combos, fire_trail, clips, hand_radius, fidget_ticks, grab_ticks, flip_ticks, gaits, climbs, ledges, swims, devours, grips, lifts, drops, stab, torch, reave, blade: None, tosses, force, shot, rites, hand, pelvis })
     }
 
     /// Read the player's `.SRA` from the `OBJECT` folder beside the archive.

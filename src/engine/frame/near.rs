@@ -36,7 +36,7 @@ const SHIFT_ADVICE: i32 = 12;
 
 impl FrameState {
     /// Nothing holds him: he stands, walks or crouches.
-    fn free(&self) -> bool {
+    pub(super) fn free(&self) -> bool {
         self.player_grounded
             && self.player_jump.is_none()
             && self.player_swing.is_none()

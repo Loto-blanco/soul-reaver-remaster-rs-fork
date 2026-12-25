@@ -28,7 +28,7 @@ pub struct Place {
 }
 
 impl Place {
-    const fn level(at: [i32; 3]) -> Self {
+    pub const fn level(at: [i32; 3]) -> Self {
         Self { at, turn: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] }
     }
 
@@ -66,6 +66,8 @@ pub struct Ring {
     fades: f32,
     speed: f32,
     gain: f32,
+    /// How much taller it gets in a frame, up and down.
+    swells: f32,
     colours: [[u8; 3]; 2],
     flickers: bool,
     pub lasts: Option<i32>,
@@ -97,6 +99,7 @@ pub fn ring(common: &[u8], [kind, entry, bone, follows]: [u8; 4], asked: bool) -
         fades: real(0x16),
         speed: fixed(0x18),
         gain: fixed(0x1C) / 4096.0,
+        swells: 0.0,
         colours: [colour(record, 0x28), colour(record, 0x2C)],
         flickers: record[0x26] != 0,
         lasts: None,
@@ -105,7 +108,7 @@ pub fn ring(common: &[u8], [kind, entry, bone, follows]: [u8; 4], asked: bool) -
     let last = if life > 0 { life } else { LONG };
     ring.lasts = match life {
         STAYS => None,
-        _ => (1..last).find(|frame| ring.done(*frame)).or((life > 0).then_some(life)),
+        _ => (1..last).find(|frame| ring.done(*frame as f32)).or((life > 0).then_some(life)),
     };
     Some(ring)
 }
@@ -125,19 +128,27 @@ impl Ring {
             fades,
             speed: -16.0,
             gain: 0.0,
+            swells: 0.0,
             colours: [colour, [0; 3]],
             flickers: false,
             lasts: Some((radius / 16.0) as i32),
         }
     }
 
+    /// One that stays where it begins and grows, slower and slower. `sizes` are
+    /// those it begins with, fades from and ends at.
+    pub fn growing(sizes: [f32; 3], widths: [f32; 2], heights: [f32; 3], (speed, swells): (f32, f32), colour: [u8; 3], flickers: bool) -> Self {
+        let [radius, fades, end] = sizes;
+        Self { follows: None, bone: 0, offset: [0; 3], started: None, radius, widths, heights, end, fades, speed, gain: -0.5, swells, colours: [colour, [0; 3]], flickers, lasts: None }
+    }
+
     /// Its size after this many frames, and how fast it changes then.
-    fn size(&self, frames: f32) -> (f32, f32) {
+    pub fn size(&self, frames: f32) -> (f32, f32) {
         (self.radius + self.speed * frames + self.gain * frames * (frames - 1.0) / 2.0, self.speed + self.gain * frames)
     }
 
-    fn done(&self, frame: i32) -> bool {
-        let (size, speed) = self.size(frame as f32);
+    pub fn done(&self, frames: f32) -> bool {
+        let (size, speed) = self.size(frames);
         speed > 0.0 && size > self.end || speed < 0.0 && size < self.end
     }
 
@@ -167,6 +178,8 @@ impl Ring {
         }
         let [mut middle, outer] = self.widths;
         let mut heights = self.heights;
+        heights[0] -= self.swells * frames;
+        heights[2] += self.swells * frames;
         if self.flickers {
             (middle, heights[1]) = (outer, heights[2]);
             let sway = |turn: u64| {

@@ -92,6 +92,24 @@ impl Cue {
         Self::new(0x1d9, 0, 127, 32767, at)
     }
 
+    /// The ring of the glyphs opens, closes, turns, and refuses. All of them
+    /// are heard everywhere.
+    pub const fn ring_opens(at: [i32; 3]) -> Self {
+        Self::new(0x11, 0, 0x7F, 32767, at)
+    }
+
+    pub const fn ring_closes(at: [i32; 3]) -> Self {
+        Self::new(0x0F, 0, 0x7F, 32767, at)
+    }
+
+    pub const fn ring_turns(at: [i32; 3]) -> Self {
+        Self::new(0x12, 0, 100, 32767, at)
+    }
+
+    pub const fn ring_refuses(at: [i32; 3]) -> Self {
+        Self::new(0x10, 0, 100, 32767, at)
+    }
+
     /// He looks through a warp gate, turns to another room, and lets go.
     pub const fn gate_entered(at: [i32; 3]) -> Self {
         Self::new(0x16f, -200, 0x70, 32767, at)

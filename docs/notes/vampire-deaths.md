@@ -8,7 +8,7 @@ sun and the fire that bring it. Read from the PC binary; the names are those of 
 
 ## 1. What each monster fears (CONFIRMED)
 
-Each variant has four bytes:
+Each variant has these bytes:
 
 | Offset | Byte |
 |---|---|
@@ -16,6 +16,7 @@ Each variant has four bytes:
 | `+0x39` | fire |
 | `+0x3A` | water |
 | `+0x3B` | impaling |
+| `+0x3C` | the glyph of sound ([glyphs](glyphs.md)) |
 
 The census prints them (`vulns=sun/fire/water/impale`).
 

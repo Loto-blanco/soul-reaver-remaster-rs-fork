@@ -20,7 +20,7 @@ pub const HELD_AHEAD: i64 = 200;
 /// that makes him let go drops it at power 10.
 pub const THROW_POWER: i64 = 100;
 pub const DROP_POWER: i64 = 10;
-const THROW_LIFT: i64 = 50;
+pub const THROW_LIFT: i64 = 50;
 const GRAVITY: i64 = -8;
 /// An impaling marker takes a thrown body within three radii of its widest
 /// body sphere.

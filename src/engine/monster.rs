@@ -346,6 +346,10 @@ impl MonsterBrain {
         self.entry_pending
     }
 
+    pub(super) fn take_entry(&mut self) -> bool {
+        std::mem::take(&mut self.entry_pending)
+    }
+
     /// The deferred switch: the previous state is remembered only when no
     /// entry is already pending; the new state's entry runs after the current
     /// process returns.
@@ -461,6 +465,10 @@ impl MonsterBrain {
             return MonsterAct::default();
         }
         let target = prey.position;
+        if self.petrified() {
+            self.stay_stone();
+            return MonsterAct::default();
+        }
         let mut act = MonsterAct { step: self.advance_clip(prey), damage: None };
         if let Some(step) = self.drawn(position) {
             act.step = step;

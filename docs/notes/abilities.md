@@ -31,6 +31,7 @@ From `tools/py/ability_grants.py`:
 
 Bits 18 to 23 are the glyphs of force, stone, sound, water, fire and sunlight. No
 script gives them: he takes them from the object (`player-health.md` §5b).
+[glyphs](glyphs.md) says what they do.
 
 ## 3. In the engine
 
@@ -46,4 +47,5 @@ script gives them: he takes them from the object (`player-health.md` §5b).
 
 - A [saved game](saved-games.md) keeps the abilities. Starting in a later
   level (`--unit`) begins with none; `--abilities <HEX>` gives him some, to try things.
+  With a glyph's bit he also gets energy, as much as the six glyphs give (32).
 - Only bits `0x2`, `0x10` and `0x20` change what Raziel can do here.

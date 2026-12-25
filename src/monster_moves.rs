@@ -89,6 +89,8 @@ pub struct Vulns {
     pub fire: u8,
     pub water: u8,
     pub impale: u8,
+    /// `+0x3C`: the glyph of sound takes its health.
+    pub sound: u8,
 }
 
 /// How a throw is aimed at an impaling marker, from `+0x42`: the nearest and
@@ -288,8 +290,8 @@ impl MonsterMoves {
                     flee_turn: i16_at(data, at + 0x22)?,
                     enums: data.get(map..end)?.iter().map(|&byte| byte as i8).collect(),
                     combat,
-                    vulns: match data.get(at + VULNS..at + VULNS + 4)? {
-                        &[sun, fire, water, impale] => Vulns { sun, fire, water, impale },
+                    vulns: match data.get(at + VULNS..at + VULNS + 5)? {
+                        &[sun, fire, water, impale, sound] => Vulns { sun, fire, water, impale, sound },
                         _ => return None,
                     },
                     spikes: Spikes {

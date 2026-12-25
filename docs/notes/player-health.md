@@ -230,7 +230,8 @@ by walking up to it: its kind is at `+8`, its amount at `+0xA` and its reach at
 
 The level's script makes the glyph appear when its puzzle is solved, asks for the bit
 (`player.89`) and then plays the scene in which it goes into him. The flash in the
-colour of the glyph, and what the glyphs do, are not in the engine yet.
+colour of the glyph is for the light of a pad. What the glyphs do is in
+[glyphs](glyphs.md).
 
 **`train2`**: its way out opens when he is full. The first soul leaves him at
 40100, and 10 a frame then need 200 s. The `saggot` there does not help.

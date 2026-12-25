@@ -242,6 +242,7 @@ fn parse_script_button(raw: &str) -> Option<InputButton> {
         "devour" => Some(InputButton::Devour),
         "throw" => Some(InputButton::Throw),
         "sneak" => Some(InputButton::Sneak),
+        "glyphs" => Some(InputButton::Glyphs),
         _ => None,
     }
 }
@@ -1859,7 +1860,8 @@ struct CutsceneApp {
 
 /// The light of the torch of `frame` that shines, in the player's unit's
 /// coordinates: `shift` is where another unit lies.
-/// The light of a unit's force bolts: those in the air and the one in his hand.
+/// The light of a unit's force bolts, those in the air and the one in his hand, and
+/// of the wave of a glyph.
 fn force_light(assets: &mut SceneAssets, frame: &FrameState, poses: &[ActorPose], shift: [i32; 3], part: Option<next_rooms::ScreenPart>) -> Vec<Beam> {
     let hand = frame.force_in_hand().zip(frame.player()).and_then(|(age, player)| {
         let pose = poses.iter().find(|pose| pose.actor == player);
@@ -1867,7 +1869,8 @@ fn force_light(assets: &mut SceneAssets, frame: &FrameState, poses: &[ActorPose]
         Some((bones.get(crate::player_moves::HAND)?.at, age))
     });
     let all = frame.bolts().iter().filter(|bolt| bolt.kind.is_none() && bolt.over.is_none()).map(|bolt| (bolt.at, bolt.age)).chain(hand);
-    all.map(|(at, age)| Beam { shape: crate::engine::force::halo(at.map(|side| side as f32), age).moved(shift), part }).collect()
+    let all = all.map(|(at, age)| crate::engine::force::halo(at.map(|side| side as f32), age)).chain(frame.wave_light());
+    all.map(|shape| Beam { shape: shape.moved(shift), part }).collect()
 }
 
 fn torch_glow(assets: &mut SceneAssets, frame: &FrameState, poses: &[ActorPose], shift: Option<[i32; 3]>, tick: u64) -> Option<Glow> {

@@ -16,6 +16,8 @@ pub struct Touch {
     pub splinters: Option<Splinters>,
     /// It goes to pieces even when a script only takes it away.
     pub fragile: bool,
+    /// The glyph of fire burns it: an egg.
+    pub burns: bool,
 }
 
 /// What was struck.
@@ -31,6 +33,8 @@ const FRAGILE: u32 = 0x8000;
 /// Its tuning, and the mark of a physical one, whose tuning says other things.
 const TUNING: usize = 0x1C;
 const PHYSICAL: u16 = 0xB00B;
+/// The flag at `+6` of a physical one that is behind [`Touch::burns`].
+const BURNS: u16 = 0x4000;
 /// A record that lasts longer than this many frames is not one.
 const LONGEST: u64 = 600;
 
@@ -43,7 +47,7 @@ impl Touch {
             Some(([0, 1, 2].map(|axis| bone[axis] + sphere.centre[axis]), sphere.radius))
         });
         let splinters = object::object_view(bytes).and_then(|(data, _)| splinters(data));
-        Self { spheres: spheres.collect(), shape: object::solid_triangles(bytes).into(), splinters, fragile: object::header_flags(bytes) & FRAGILE != 0 }
+        Self { spheres: spheres.collect(), shape: object::solid_triangles(bytes).into(), splinters, fragile: object::header_flags(bytes) & FRAGILE != 0, burns: object::object_view(bytes).is_some_and(|(data, _)| burns(data) == Some(true)) }
     }
 
     /// Whether one of `hands` touches it where it is.
@@ -57,6 +61,12 @@ impl Touch {
             })
         })
     }
+}
+
+fn burns(data: &[u8]) -> Option<bool> {
+    let tuning = u32::from_le_bytes(data.get(TUNING..TUNING + 4)?.try_into().ok()?) as usize;
+    let word = |at: usize| Some(u16::from_le_bytes(data.get(tuning + at..tuning + at + 2)?.try_into().ok()?));
+    Some(tuning != 0 && word(4)? == PHYSICAL && word(6)? & BURNS != 0)
 }
 
 /// The way an object breaks: the second word of its tuning.
