@@ -27,7 +27,28 @@ of the keys use the same list.
 | `A` `B` `C` | look around, sneak or face an enemy, glyphs |
 | `D` | the camera, which has no key |
 
+## The mark over what he can use
+
+Raziel's red sign, small, at the thing that the button would use now. The option
+"interaction hints" ([menus](menus.md) §6) turns it off; it is on in a new game (CONFIRMED).
+
+| Fact | Class |
+|---|---|
+| Its picture is 16 by 16 of 256 at (240, 240) in `TEX/FONT3.DDS`. It is 16 of 240 lines high and wide | CONFIRMED |
+| It stands over the origin of the thing, its lower side 2 lines above it, and nothing in the level hides it | CONFIRMED |
+| It is there while Raziel stands, walks or crouches, not in jumps, blows or while he uses something | CONFIRMED by the flags of his states |
+| A place of the scripts goes first. Without one: a block to push, a door or switch, a fire or a weapon in a wall, the Soul Reaver, the middle of a warp gate, a weapon on the floor | CONFIRMED |
+| Each counts from as near as he can use it ([push-blocks](push-blocks.md), [physical-objects](physical-objects.md), [weapons](weapons.md)). With a heavy weapon in his hands blocks and switches do not | CONFIRMED |
+
+The place of a script: the game goes through each condition of the unit and looks for one
+with a single clause that is false, the one that asks for the action button (`game.1B == 32`),
+and with a clause that compares Raziel's place with another. That other place gets the mark;
+of several, the nearest to him.
+
 ## Limits
+
+- The Soul Reaver on the floor gets no mark: he cannot take it yet.
+- A script that names many objects at once by a list gives no place.
 
 - An advice about an action that the engine does not have is not drawn. The scripts still see it.
 - `7` also grabs monsters in the original. Here the action button does, so that advice names the

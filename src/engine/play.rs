@@ -5203,7 +5203,9 @@ impl ApplicationHandler for PlayApp {
                     let health = bar.map(|_| &self.spiral);
                     let turn = self.frame.follow_view().map_or(0.0, |view| compass::turn(view.eye, view.target));
                     let compass = bar.filter(|_| self.settings.compass).map(|_| (self.compass, turn));
-                    let shown = Shown { health, compass, black: self.frame.fade().black(), spoken: text, advice };
+                    let mark = bar.filter(|_| self.settings.near_hints && self.cutscene.as_ref().is_none_or(|cutscene| tick >= cutscene.end_tick)).and_then(|_| self.frame.to_use());
+                    let mark = mark.and_then(|at| next_rooms::in_window(at, &scene.camera.mvp, &self.assets.transform()));
+                    let shown = Shown { health, compass, black: self.frame.fade().black(), spoken: text, advice, mark };
                     let drawn = if let (Some(title), 1.., 1..) = (&self.title_menu, size.width, size.height) {
                         let view = self.title_view.get_or_insert_with(|| TitleView::new(backend, &self.bigfile));
                         let mut layer = view.show(backend, title, health, [size.width, size.height]);
