@@ -6,7 +6,8 @@ Usage (inside tools/py, without -I, because it imports another script):
 Walks the scripts of every unit (docs/notes/event-script.md, event-decode.md).
 For each attribute it prints how often it is read in a condition, set to a value
 or applied, in how many units, and the objects it is used on most. With a unit
-it prints that unit's scripts as text instead. Read-only.
+it prints that unit's scripts as text instead; `or` ends a slot that has no
+action, which runs the next one there is. Read-only.
 """
 import collections
 import struct
@@ -110,6 +111,12 @@ class Scripts:
                 return
 
 
+def is_or(slots, slot):
+    """Whether the slot only asks, and an action of a later one answers."""
+    condition, action = slots[slot]
+    return bool(condition and not action and any(later for _, later in slots[slot + 1:]))
+
+
 def listing(scripts):
     for control, number, slots, table in scripts.signals():
         print('signal %d control %d' % (number, control))
@@ -119,6 +126,8 @@ def listing(scripts):
                     for _, _, _, _, text in scripts.run(record, table):
                         if text:
                             print('  %d %s %s' % (slot, label, text))
+            if is_or(slots, slot):
+                print('  %d or' % slot)
 
 
 def main(argv):
@@ -126,7 +135,8 @@ def main(argv):
         print(__doc__)
         return 1
     uses, where, objects = collections.Counter(), collections.defaultdict(set), collections.defaultdict(collections.Counter)
-    failed = total = 0
+    failed = total = ors = 0
+    with_ors = set()
     for name, region in units(argv[1]):
         if len(argv) == 3 and name.lower() != argv[2].lower():
             continue
@@ -136,7 +146,10 @@ def main(argv):
                 listing(scripts)
                 return 0
             for _, _, slots, table in scripts.signals():
-                for condition, action in slots:
+                for slot, (condition, action) in enumerate(slots):
+                    if is_or(slots, slot):
+                        ors += 1
+                        with_ors.add(name)
                     for is_condition, record in ((True, condition), (False, action)):
                         if not record:
                             continue
@@ -151,6 +164,7 @@ def main(argv):
         except (struct.error, IndexError):
             failed += 1
     print('%d records, %d units failed' % (total, failed))
+    print('%d slots without an action before one that has it, in %d units' % (ors, len(with_ors)))
     print('%-16s %5s %5s %5s %5s  used on' % ('attribute', 'read', 'set', 'do', 'units'))
     for key in sorted(where, key=lambda key: -len(where[key])):
         counts = [uses[key, what] for what in ('read', 'set', 'do')]

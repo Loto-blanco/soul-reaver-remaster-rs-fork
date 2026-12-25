@@ -283,6 +283,8 @@ pub struct EventRuntime {
     ground: Option<i16>,
     /// The placed objects that were there, and whether they still are.
     met: HashMap<u32, bool>,
+    /// The monsters that are here: whether each is dead, and whether it dies.
+    fates: HashMap<u32, (bool, bool)>,
     hint: Option<Hint>,
     /// Where the action button would set a script off, this tick.
     to_use: Option<[i32; 3]>,
@@ -532,7 +534,7 @@ impl EventRuntime {
         let room = read_u32(&data, 0).filter(|room| *room != 0).map(|room| room as usize).unwrap_or(0);
         let signal_table = if room == 0 { 0 } else { read_u32(&data, room + 0x50).unwrap_or(0) as usize };
         let trigger_faces = level::trigger_faces(&data).unwrap_or_default();
-        let mut runtime = Self { data, script, states, positions, placed, here: HashMap::new(), to_use: None, turned: HashMap::new(), pending, spent: HashSet::new(), once: false, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), movers: HashMap::new(), path_orders: Vec::new(), signal_values: HashMap::new(), signal_blocks, fired: Vec::new(), terrain: world.room.groups.clone(), switches: HashMap::new(), worked: HashMap::new(), orders: Vec::new(), actions: 0, plane: None, trigger_faces, signal_table, previous_player: None, view: PlayerView::default(), ground: None, met: HashMap::new(), hint: None, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, next_levels: NextLevels::around(world), behind: SceneView::default(), camera_tilt: 0, camera_roll: 0, camera_distance: 0, camera_focus: [None, None], shot: None, watched: None, roll: Roll::default(), bigfile: bigfile.to_path_buf(), voices: None, voice_end: 0, clips: HashMap::new(), cast_orders: Vec::new(), sound: 0, sound_orders: Vec::new(), music_orders: Vec::new(), player_orders: Vec::new() };
+        let mut runtime = Self { data, script, states, positions, placed, here: HashMap::new(), to_use: None, turned: HashMap::new(), pending, spent: HashSet::new(), once: false, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), movers: HashMap::new(), path_orders: Vec::new(), signal_values: HashMap::new(), signal_blocks, fired: Vec::new(), terrain: world.room.groups.clone(), switches: HashMap::new(), worked: HashMap::new(), orders: Vec::new(), actions: 0, plane: None, trigger_faces, signal_table, previous_player: None, view: PlayerView::default(), ground: None, met: HashMap::new(), fates: HashMap::new(), hint: None, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, next_levels: NextLevels::around(world), behind: SceneView::default(), camera_tilt: 0, camera_roll: 0, camera_distance: 0, camera_focus: [None, None], shot: None, watched: None, roll: Roll::default(), bigfile: bigfile.to_path_buf(), voices: None, voice_end: 0, clips: HashMap::new(), cast_orders: Vec::new(), sound: 0, sound_orders: Vec::new(), music_orders: Vec::new(), player_orders: Vec::new() };
         runtime.signal(UNIT_LOADED);
         Some(runtime)
     }
@@ -567,6 +569,11 @@ impl EventRuntime {
                 *here = false;
             }
         }
+        self.fates = self
+            .placed
+            .iter()
+            .filter_map(|(id, placed)| Some((*id, frame.monster_fate(frame.cast().who(placed.slot)?)?)))
+            .collect();
         self.roll.tick();
         self.behind = frame.follow_view().unwrap_or(self.behind);
         for (id, placed) in &self.placed {
@@ -608,6 +615,9 @@ impl EventRuntime {
             let scene = self.script.signals[signal_index].control < 0;
             let slots = self.script.signals[signal_index].slot_count();
             let turn = usize::from(self.states[signal_index].current_stream);
+            // A slot was true and has no action: the next action there is runs,
+            // and the conditions up to it are not asked. So scripts say "or".
+            let mut held = false;
             for slot in 0..slots {
                 if scene && turn == slot + 1 && self.pending[signal_index][slot].is_some() {
                     // It is still at it: to begin it again does nothing.
@@ -616,6 +626,7 @@ impl EventRuntime {
                 if let Some(pending) = self.pending[signal_index][slot].take() {
                     if pending.wake_tick > self.ticks {
                         self.pending[signal_index][slot] = Some(pending);
+                        held = false;
                         continue;
                     }
                     if let Some((delay, next_pc)) = self.exec_action(
@@ -629,13 +640,16 @@ impl EventRuntime {
                         self.schedule(signal_index, slot, pending.steps, next_pc, delay);
                     }
                     self.note_once(signal_index, slot);
+                    held = false;
                     continue;
                 }
-                if scene && turn != slot + 1 || self.spent.contains(&(signal_index, slot)) {
+                if scene && turn != slot + 1 && !held || self.spent.contains(&(signal_index, slot)) {
+                    held = false;
                     continue;
                 }
                 let condition = self.script.signals[signal_index].conditions.get(slot).and_then(|r| r.as_ref()).cloned();
                 let passes = match condition {
+                    _ if held => true,
                     None => true,
                     Some(record) => {
                         let signal = self.script.signals[signal_index].clone();
@@ -653,9 +667,10 @@ impl EventRuntime {
                 }
                 if scene {
                     // A scene goes through its slots once, each when it is true.
-                    self.states[signal_index].current_stream = if turn < slots { turn as u8 + 1 } else { 0 };
+                    self.states[signal_index].current_stream = if slot + 1 < slots { slot as u8 + 2 } else { 0 };
                 }
                 let action = self.script.signals[signal_index].actions.get(slot).and_then(|r| r.as_ref()).cloned();
+                held = action.is_none();
                 let Some(record) = action else { continue; };
                 let signal = self.script.signals[signal_index].clone();
                 if let Ok(steps) = event_decode::decode(&self.data, &signal, &record) {
@@ -1159,6 +1174,11 @@ impl EventRuntime {
                     (Kind::Instance, 0x92, Id::Desc(desc)) => {
                         let id = self.instance_id(signal_index, desc)?;
                         Some(Val::Num(i32::from(self.met.get(&id) == Some(&false))))
+                    }
+                    // A monster that lies dead, and one that is dying.
+                    (Kind::Instance, 0x8B | 0xA7, Id::Desc(desc)) => {
+                        let (dead, dying) = self.fates.get(&self.instance_id(signal_index, desc)?)?;
+                        Some(Val::Num(i32::from(if *attr == 0x8B { *dead } else { *dying })))
                     }
                     // Which world he is in, when it is settled.
                     (Kind::Instance, 0x14, Id::Player) => Some(Val::Num(i32::from(self.plane == Some(Plane::Spectral)))),
@@ -1710,6 +1730,7 @@ mod tests {
             view: PlayerView::default(),
             ground: None,
             met: HashMap::new(),
+            fates: HashMap::new(),
             hint: None,
             to_use: None,
             camera_mode: 0,
@@ -2022,6 +2043,35 @@ mod tests {
         }
         assert_eq!(rt.take_music_orders(), [(13, true), (13, false)]);
         assert!(rt.take_music_orders().is_empty());
+    }
+
+    #[test]
+    fn a_true_slot_without_an_action_runs_the_next_one() {
+        // `event.03(0) == 7` holds, `== 9` does not; the actions set `.03(n)` to 5.
+        let run = |control: i16, true_first: bool| {
+            let mut rt = runtime();
+            let mut record = |words: &[i16]| {
+                let at = rt.data.len() as u32;
+                rt.data.extend(words.iter().flat_map(|word| word.to_le_bytes()));
+                Some(crate::event_script::EventRecord { record_offset: at, length_words: words.len() as u16, flags: 0, bytecode_offset: at })
+            };
+            let ask = |number: i16| [6, 5, 1, 0, 2, 3, 0, 0xC, number, 4, 5, 7];
+            let set = |var: i16| [8, 5, 1, 0, 2, 3, var, 0xC, 5, 3, 5, 9];
+            let conditions = vec![record(&ask(if true_first { 7 } else { 9 })), record(&ask(9)), record(&ask(9))];
+            let actions = vec![None, record(&set(1)), record(&set(2))];
+            let signal = &mut rt.script.signals[0];
+            (signal.control, signal.conditions, signal.actions) = (control, conditions, actions);
+            rt.states[0].current_stream = 1;
+            rt.pending[0] = vec![None; 3];
+            // Its table names the second signal, whose first number is 7.
+            rt.data[0x42..0x44].copy_from_slice(&(-2i16).to_le_bytes());
+            rt.poll(&FrameState::without_player(crate::engine::frame::tests::world_with_floor(0, 0)));
+            (rt.states[1].vars, rt.states[0].current_stream)
+        };
+        assert_eq!(run(1, true).0, [7, 5, 0, 0, 0], "the second condition is not asked, the third is");
+        assert_eq!(run(1, false).0, [7, 0, 0, 0, 0]);
+        assert_eq!(run(-3, true), ([7, 5, 0, 0, 0], 3), "a scene goes on after the slot that ran");
+        assert_eq!(run(-3, false), ([7, 0, 0, 0, 0], 1), "or waits");
     }
 
     #[test]

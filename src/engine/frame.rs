@@ -144,6 +144,8 @@ pub struct PlayerView {
 
 impl PlayerView {
     pub const RUNNING_JUMP: u32 = 1 << 5;
+    pub const TAKES_HOLD: u32 = 1 << 9;
+    pub const HOLDS: u32 = 1 << 10;
     pub const SWIMS: u32 = 1 << 18;
     pub const STRIKES: u32 = 1 << 29;
     pub const WARPS: u32 = 1 << 31;
@@ -1081,6 +1083,11 @@ impl FrameState {
         let awake = self.monsters.iter().filter(|(id, brain)| self.awake(brain) && !self.cast.away(**id));
         let placed = awake.filter_map(|(id, brain)| Some((self.live.get(*id).ok()?.position, brain)));
         placed.min_by_key(|(at, _)| [0, 1].map(|axis| i64::from(at[axis] - him[axis]).pow(2)).iter().sum::<i64>())
+    }
+
+    /// How many monsters of the unit are awake and not beaten.
+    pub fn monsters_left(&self) -> usize {
+        self.monsters.iter().filter(|(id, brain)| self.awake(brain) && !brain.defeated() && !self.cast.away(**id)).count()
     }
 
     /// The stick that takes him toward a place of the level, all the way. None
@@ -2180,11 +2187,19 @@ impl FrameState {
         self.player_hold.as_ref()
     }
 
+    /// Whether that monster is dead, and whether it is dying.
+    pub fn monster_fate(&self, id: LiveId) -> Option<(bool, bool)> {
+        self.monsters.get(&id).map(MonsterBrain::fate)
+    }
+
     /// What the scripts of any unit can ask about Raziel.
     pub fn player_view(&self) -> PlayerView {
         let mut doing = 0;
         if matches!(self.player_jump, Some(PlayerJump::Prepare { kind: JumpKind::Running, .. })) {
             doing |= PlayerView::RUNNING_JUMP;
+        }
+        if let Some(hold) = self.player_hold.filter(|hold| !hold.struck) {
+            doing |= if hold.ticks == 0 { PlayerView::TAKES_HOLD } else { PlayerView::HOLDS };
         }
         if self.player_swim.is_some() {
             doing |= PlayerView::SWIMS;
@@ -5491,7 +5506,7 @@ pub(crate) mod tests {
 
     /// The raziel world plus one walkable floor at vertical `floor_up`, with the
     /// player spawned `player_up` units above it.
-    fn world_with_floor(floor_up: i32, player_up: i16) -> World {
+    pub(crate) fn world_with_floor(floor_up: i32, player_up: i16) -> World {
         let report = ObjectReport {
             room_offset: 0,
             count: 1,
@@ -6745,11 +6760,13 @@ pub(crate) mod tests {
         frame.queue_input(InputEvent::press(InputButton::Action));
         tick(&mut frame, 1);
         assert_eq!(frame.to_use(), None, "he has it");
+        assert_eq!(frame.player_view().doing, super::PlayerView::TAKES_HOLD);
         assert_eq!(frame.player_hold().map(|hold| hold.toward), Some([0, -1]));
         assert_eq!(frame.player_position(), Some([0, 500 - crate::engine::blocks::HOLD_AT, 0]), "he stands at his distance");
         assert_eq!(clip_of(&frame), Some(crate::engine::blocks::HOLD_CLIP), "no grab clip in the test moves");
         frame.queue_input(InputEvent::press(InputButton::Forward));
         tick(&mut frame, 2);
+        assert_eq!(frame.player_view().doing, super::PlayerView::HOLDS);
         assert_eq!(clip_of(&frame), Some(crate::engine::blocks::PUSH_CLIP));
         frame.queue_input(InputEvent::release(InputButton::Forward));
         run(&mut frame, 3, 120);

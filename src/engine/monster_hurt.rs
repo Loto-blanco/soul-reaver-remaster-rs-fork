@@ -256,6 +256,14 @@ impl MonsterBrain {
         self.state() == DEAD && !self.hurt.rising || self.state() == IMPALED && self.hurt.pinned
     }
 
+    /// What a script asks of it: whether it is dead, and whether it is dying,
+    /// with a weapon in it, on a marker or from the last blow.
+    pub fn fate(&self) -> (bool, bool) {
+        let settled = !self.entry_pending();
+        let dying = matches!(self.state(), SPEARED | SKEWERED | DYING | IMPALED);
+        (settled && self.state() == DEAD && !self.hurt.rising, settled && dying)
+    }
+
     /// `0x100001C`: a marker takes it. `level` when the marker's tilt is
     /// within `0x2AA` of level.
     pub fn impale(&mut self, level: bool) {
@@ -886,9 +894,12 @@ pub(crate) mod tests {
         brain.skewer(0x400);
         let at = position;
         assert!(brain.defeated() && !brain.open_to_a_stab());
+        assert_eq!(brain.fate(), (false, false), "from its next frame on");
         run(&mut brain, &mut position, 1);
+        assert_eq!(brain.fate(), (false, true), "dying");
         assert!(brain.pierce());
         assert_eq!(run(&mut brain, &mut position, 40).last(), Some(&DEAD));
+        assert_eq!(brain.fate(), (true, false), "dead");
         assert_eq!((position, brain.soul()), (at, Some(crate::engine::soul::HUMAN_JUICE)));
         run(&mut brain, &mut position, 300);
         assert!(!brain.gone(), "the body waits for its soul");
