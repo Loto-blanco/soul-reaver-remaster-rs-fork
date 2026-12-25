@@ -219,6 +219,8 @@ pub struct PlayerMoves {
     pub tosses: Vec<Option<TossMoves>>,
     /// Throwing the force bolt.
     pub force: Option<TossMoves>,
+    /// Throwing the bolt of the Soul Reaver.
+    pub shot: Option<TossMoves>,
     /// His bone 49 at rest: the node a weapon in his hand hangs from.
     pub hand: [i32; 3],
     /// How high his bone 1 (the pelvis) is above his root at rest; the
@@ -403,11 +405,11 @@ pub struct TossMoves {
     pub leave_blend: u8,
     /// Its speed, per 1/30 s frame.
     pub speed: i64,
-    /// Bone 49 at that time: its rotation (`0x1000` = 1) and its place.
+    /// Bone 49, or the one of the Soul Reaver, at that time: its rotation (`0x1000` = 1) and its place.
     pub hand: [[i32; 4]; 3],
 }
 
-fn toss(data: &[u8], block: usize, class: usize, model: &ObjectModel, animation: &SraAnimation) -> Option<TossMoves> {
+fn toss(data: &[u8], block: usize, (class, bone): (usize, usize), model: &ObjectModel, animation: &SraAnimation) -> Option<TossMoves> {
     let table = u32_at(data, block + THROWS).filter(|&table| table != 0)?;
     let record = u32_at(data, table + 4 * (class - 1)).filter(|&record| record != 0)?;
     let record = data.get(record..record + 0x1A)?;
@@ -427,7 +429,7 @@ fn toss(data: &[u8], block: usize, class: usize, model: &ObjectModel, animation:
         release,
         leave_blend: record[9],
         speed: i64::from(i16::from_le_bytes([record[0x18], record[0x19]])),
-        hand: rows(world.get(HAND)?),
+        hand: rows(world.get(bone)?),
     })
 }
 
@@ -688,10 +690,11 @@ impl PlayerMoves {
         let stab = Gait::of([STAB; 3], LIFT_BLEND, animation).map(|gait| Gait { clips: [STAB, STAB, 0], ..gait });
         let torch = Gait::of([TORCH; 3], 0, animation).map(|gait| Gait { clips: [TORCH, TORCH, 0], ..gait });
         let reave = u32_at(data, block + GAITS).filter(|&table| table != 0).and_then(|table| Gait::parse(data.get(table + REAVE_GAIT..table + REAVE_GAIT + 8)?, animation));
-        let tosses = (1..=3).map(|class| toss(data, block, class, model, animation)).collect();
-        let force = toss(data, block, crate::engine::force::CLASS, model, animation);
+        let tosses = (1..=3).map(|class| toss(data, block, (class, HAND), model, animation)).collect();
+        let force = toss(data, block, (crate::engine::force::CLASS, HAND), model, animation);
+        let shot = toss(data, block, (crate::engine::force::REAVER_CLASS, crate::engine::reaver::BONE), model, animation);
         let hand = crate::object::bone_rest_position(model, HAND).unwrap_or_default();
-        Some(Self { combos, fire_trail, clips, hand_radius, fidget_ticks, grab_ticks, flip_ticks, gaits, climbs, ledges, swims, devours, grips, lifts, drops, stab, torch, reave, blade: None, tosses, force, hand, pelvis })
+        Some(Self { combos, fire_trail, clips, hand_radius, fidget_ticks, grab_ticks, flip_ticks, gaits, climbs, ledges, swims, devours, grips, lifts, drops, stab, torch, reave, blade: None, tosses, force, shot, hand, pelvis })
     }
 
     /// Read the player's `.SRA` from the `OBJECT` folder beside the archive.

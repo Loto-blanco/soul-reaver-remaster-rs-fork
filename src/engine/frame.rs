@@ -767,6 +767,10 @@ pub struct FrameState {
     missiles: BTreeMap<LiveId, crate::engine::weapons::Missile>,
     /// The force bolt he is about to throw, by its age, and those in the air.
     player_force: Option<u32>,
+    /// That bolt is one of the Soul Reaver.
+    player_shot: bool,
+    /// The bolts that he has thrown.
+    bolts_thrown: u32,
     /// The Soul Reaver, once he has it.
     reaver: Option<Reaver>,
     /// The fixtures of this unit that he used, and for how many ticks.
@@ -932,6 +936,8 @@ impl FrameState {
             player_toss: None,
             missiles: BTreeMap::new(),
             player_force: None,
+            player_shot: false,
+            bolts_thrown: 0,
             reaver: None,
             used_fixtures: BTreeMap::new(),
             bolts: Vec::new(),
@@ -3160,10 +3166,10 @@ impl FrameState {
             return false;
         }
         let class = self.held_weapon().map_or(0, |weapon| usize::from(weapon.class));
-        let force = self.has_force();
-        let moves = if force { self.player_moves.force.clone() } else { class.checked_sub(1).and_then(|class| self.player_moves.tosses.get(class)?.clone()) };
+        let (shot, force) = (self.has_shot(), self.has_force());
+        let moves = if shot { self.player_moves.shot.clone() } else if force { self.player_moves.force.clone() } else { class.checked_sub(1).and_then(|class| self.player_moves.tosses.get(class)?.clone()) };
         let Some(moves) = moves else { return false };
-        self.player_force = force.then_some(0);
+        (self.player_force, self.player_shot) = ((shot || force).then_some(0), shot);
         self.player_crouching = false;
         self.climb_plays += 2;
         self.player_toss = Some(Toss::start(moves, self.climb_plays));
@@ -3173,6 +3179,11 @@ impl FrameState {
     /// He can throw a force bolt: his hands are empty and it is the material realm.
     fn has_force(&self) -> bool {
         self.player_abilities & force::FORCE != 0 && self.player_held.is_none() && self.realm.player_plane() == crate::engine::realm::Plane::Material
+    }
+
+    /// He throws the one of the Soul Reaver instead, in either realm.
+    fn has_shot(&self) -> bool {
+        self.player_abilities & force::FORCE != 0 && self.blade().is_some()
     }
 
     fn toss_clip(&self) -> Option<PlayerClip> {
@@ -3208,11 +3219,18 @@ impl FrameState {
         let Some(feet) = self.player_position() else { return };
         if let Some(age) = self.player_force.take() {
             let facing = self.player_facing.unwrap_or(1024);
-            let (at, _) = grasped(feet, ((facing + 0x400) & 0xfff) as f32, &hand_matrix(&moves.hand), [0; 3]);
+            let kind = self.blade().filter(|_| self.player_shot);
+            if self.player_shot && kind.is_none() {
+                return;
+            }
+            let from = [0, 0, if kind.is_some() { -reaver::LEAVES } else { 0 }];
+            let (at, _) = grasped(feet, ((facing + 0x400) & 0xfff) as f32, &hand_matrix(&moves.hand), from);
             // What his hand is already beyond is the first thing it meets.
             let blocked = self.world.collision.line_face([feet[0], feet[1], at[UP]], at).is_some();
             let start = if blocked { [feet[0], feet[1], at[UP]] } else { at };
-            self.bolts.push(Bolt { at: start, missile: Missile::thrown(start, facing, self.throw_target(), moves.speed), age });
+            let missile = Missile::thrown(start, facing, self.throw_target(), moves.speed);
+            self.bolts_thrown += 1;
+            self.bolts.push(Bolt { at: start, missile, age: if kind.is_some() { 0 } else { age }, kind, number: self.bolts_thrown, over: None });
             return;
         }
         let Some(held) = self.player_held.take() else { return };
@@ -3268,17 +3286,27 @@ impl FrameState {
         &self.bolts
     }
 
-    /// How old the one in his hand is.
+    /// How old the one in his bare hand is.
     pub fn force_in_hand(&self) -> Option<u32> {
-        self.player_force
+        self.player_force.filter(|_| !self.player_shot)
     }
 
     fn tick_bolts(&mut self) {
         for mut bolt in std::mem::take(&mut self.bolts) {
             bolt.age += 1;
-            if let Some(travel) = bolt.missile.step()
-                && self.fly_bolt(&mut bolt, travel)
-            {
+            let lasts = if bolt.over.is_some() {
+                bolt.end()
+            } else if let Some(travel) = bolt.missile.step() {
+                let flies = self.fly_bolt(&mut bolt, travel);
+                if !flies {
+                    bolt.over = Some(0);
+                    self.cue(Cue::burst(bolt.kind, bolt.at));
+                }
+                true
+            } else {
+                false
+            };
+            if lasts {
                 self.bolts.push(bolt);
             }
         }
@@ -3291,15 +3319,20 @@ impl FrameState {
         let start = bolt.at;
         for part in 1..=PARTS {
             let next = [0, 1, 2].map(|axis| start[axis] + travel[axis] * part / PARTS);
-            if let Some(struck) = self.bolt_meets(next, travel) {
+            if let Some(struck) = self.bolt_meets((next, bolt.radius()), travel) {
+                // The one of the Soul Reaver is also a blow of it.
+                if let (Some(_), Some(Struck::Object(_))) = (bolt.kind, struck) {
+                    self.struck.extend(struck.map(|struck| (struck, crate::engine::event_runtime::STRUCK)));
+                }
                 if self.realm.player_plane() == crate::engine::realm::Plane::Material {
                     self.force_on(struck, bolt.missile.way());
                 }
                 return false;
             }
             bolt.at = next;
-            if let Some((monster, at, _)) = self.touched(&[(next, force::RADIUS)]) {
-                self.player_hits += u64::from(self.struck(monster, at, force::blow(start)));
+            if let Some((monster, at, _)) = self.touched(&[(next, bolt.radius())]) {
+                let spectral = self.monsters.get(&monster).is_some_and(|brain| brain.setup.spectral);
+                self.player_hits += u64::from(self.struck(monster, at, bolt.blow(start, spectral)));
                 return false;
             }
         }
@@ -3308,8 +3341,7 @@ impl FrameState {
 
     /// The nearest thing that stops a bolt going along `way`: an object, or a
     /// part of the level with its terrain group.
-    fn bolt_meets(&self, at: [i32; 3], way: [i32; 3]) -> Option<Option<Struck>> {
-        let sphere = (at, force::RADIUS);
+    fn bolt_meets(&self, sphere: ([i32; 3], i32), way: [i32; 3]) -> Option<Option<Struck>> {
         let still = self.touches.iter().filter(|(id, touch)| !touch.shape.is_empty() && !self.solids.contains_key(id));
         let still = still.filter(|(id, _)| self.switches.get(id).is_none_or(|switch| !switch.passable()));
         let still = still.filter_map(|(id, touch)| {
@@ -4380,7 +4412,10 @@ impl FrameState {
         let whole = plane == crate::engine::realm::Plane::Spectral || self.player_health.is_full(plane);
         let out = whole && self.player_held.is_none();
         let wet = self.world.level.water.zip(self.player_position()).is_some_and(|(water, at)| at[UP] + self.player_moves.pelvis < water);
-        self.reaver.get_or_insert_with(|| Reaver::new(plane)).tick(out, plane, wet);
+        let aims = self.player_force.is_some() && self.player_shot;
+        let reaver = self.reaver.get_or_insert_with(|| Reaver::new(plane));
+        reaver.tick(out, plane, wet);
+        reaver.charge(aims && out);
     }
 
     /// What he holds, as a fixture asks for it: his bare hands are his kinds of
@@ -8492,6 +8527,7 @@ pub(crate) mod tests {
             frame.player_abilities = abilities;
             throw_force(&mut frame);
             run(&mut frame, 51, 200);
+            assert!(frame.bolts().is_empty());
             let forced = frame.marks().contains(&(super::Struck::Object(id), crate::engine::event_runtime::FORCED));
             (block_at(&frame, id)[1] - 1500, forced, frame.player_view().done & super::near::FORCE != 0)
         };
@@ -8499,6 +8535,63 @@ pub(crate) mod tests {
         assert_eq!(bolt(5000, crate::engine::force::FORCE), (square, true, true));
         assert_eq!(bolt(5000, 0), (0, false, false), "without the ability he throws nothing");
         assert_eq!(bolt(1900, crate::engine::force::FORCE), (0, true, true), "no floor to go to");
+    }
+
+    #[test]
+    fn a_bolt_of_the_soul_reaver_strikes_as_it_does() {
+        use crate::engine::monster_hurt::STUNNED;
+        for (kind, sound) in [(reaver::MATERIAL, 0x0D), (reaver::FIRE, 0x1A2)] {
+            let mut brain = crate::engine::monster_hurt::tests::wounded(0x42);
+            std::sync::Arc::make_mut(brain.setup.moves.as_mut().expect("moves")).pelvis = 300;
+            let (mut frame, vampire) = with_the_reaver(kind, brain);
+            let mut moves = crate::engine::player_attack::tests::moves();
+            // It leaves his hand as the clip begins.
+            moves.shot = Some(crate::player_moves::TossMoves { release: 0, ..toss_moves() });
+            frame.set_player_moves(moves);
+            frame.live.get_mut(vampire).expect("live").position = [0, 2500, 0];
+            frame.queue_input(InputEvent::press(InputButton::Throw));
+            tick(&mut frame, 6);
+            assert!(frame.player_toss.is_none(), "it takes the ability of the force");
+            frame.queue_input(InputEvent::release(InputButton::Throw));
+            tick(&mut frame, 7);
+            frame.player_abilities |= crate::engine::force::FORCE;
+            frame.player_facing = Some(1024);
+            frame.queue_input(InputEvent::press(InputButton::Throw));
+            (8..20).for_each(|index| tick(&mut frame, index));
+            assert_eq!((clip_of(&frame), frame.force_in_hand()), (Some(10), None));
+            frame.queue_input(InputEvent::release(InputButton::Throw));
+            tick(&mut frame, 20);
+            assert_eq!(frame.bolts().iter().map(|bolt| bolt.kind).collect::<Vec<_>>(), [Some(kind)]);
+            frame.take_sound_cues();
+            let mut index = 21;
+            while frame.bolts()[0].over.is_none() && index < 60 {
+                tick(&mut frame, index);
+                index += 1;
+            }
+            assert_eq!((frame.player_hits(), frame.monsters[&vampire].state()), (1, STUNNED));
+            assert_eq!(frame.monsters[&vampire].bleeding().is_empty(), kind != reaver::FIRE);
+            assert!(frame.take_sound_cues().iter().any(|cue| cue.sound == sound));
+            (index..index + 40).for_each(|index| tick(&mut frame, index));
+            assert!(frame.bolts().is_empty(), "its end is over");
+        }
+    }
+
+    #[test]
+    fn a_bolt_of_the_soul_reaver_counts_as_its_blow_too() {
+        let (mut frame, id) = with_block(1500, 5000);
+        frame.set_player_moves(super::PlayerMoves { shot: Some(toss_moves()), ..Default::default() });
+        frame.obey_scene(crate::engine::scenes::PlayerOrder::Ability(3));
+        frame.player_abilities |= crate::engine::force::FORCE;
+        frame.player_facing = Some(1024);
+        run(&mut frame, 1, 4);
+        frame.queue_input(InputEvent::press(InputButton::Throw));
+        run(&mut frame, 5, 30);
+        frame.queue_input(InputEvent::release(InputButton::Throw));
+        run(&mut frame, 35, 200);
+        for mark in [crate::engine::event_runtime::FORCED, crate::engine::event_runtime::STRUCK] {
+            assert!(frame.marks().contains(&(super::Struck::Object(id), mark)));
+        }
+        assert_eq!(block_at(&frame, id)[1] - 1500, crate::engine::blocks::SQUARE);
     }
 
     #[test]
@@ -8513,7 +8606,9 @@ pub(crate) mod tests {
         frame.monsters.insert(vampire, brain);
         let health = frame.monsters[&vampire].health();
         throw_force(&mut frame);
-        assert!(frame.monsters[&vampire].health() < health && frame.bolts().is_empty());
+        assert!(frame.monsters[&vampire].health() < health && frame.bolts().iter().all(|bolt| bolt.over.is_some()));
+        run(&mut frame, 51, 22);
+        assert!(frame.bolts().is_empty());
     }
 
     #[test]

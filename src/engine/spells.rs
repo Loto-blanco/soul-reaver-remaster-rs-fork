@@ -111,6 +111,26 @@ pub fn ring(common: &[u8], [kind, entry, bone, follows]: [u8; 4], asked: bool) -
 }
 
 impl Ring {
+    /// One that closes around a bone at 16 a frame, and is black outside.
+    pub fn closing(bone: usize, radius: f32, fades: f32, heights: [f32; 3], colour: [u8; 3]) -> Self {
+        Self {
+            follows: Some(bone),
+            bone,
+            offset: [0; 3],
+            started: None,
+            radius,
+            widths: [0.0; 2],
+            heights,
+            end: 0.0,
+            fades,
+            speed: -16.0,
+            gain: 0.0,
+            colours: [colour, [0; 3]],
+            flickers: false,
+            lasts: Some((radius / 16.0) as i32),
+        }
+    }
+
     /// Its size after this many frames, and how fast it changes then.
     fn size(&self, frames: f32) -> (f32, f32) {
         (self.radius + self.speed * frames + self.gain * frames * (frames - 1.0) / 2.0, self.speed + self.gain * frames)

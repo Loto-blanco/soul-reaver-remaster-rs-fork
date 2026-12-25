@@ -11,7 +11,7 @@ bell `bellsc`: `cathy40`, `cathy49` and `cathy68`. Each also wants him in the
 material realm (`player.15 == 1`).
 
 - What marks it: the spheres that hit (id `9`) of his hands, or of the weapon in
-  his hand. A thrown weapon does not. The Soul Reaver and its bolts do (not done).
+  his hand. A thrown weapon does not. The Soul Reaver and its bolts do.
 - The mark stays until a script asks. Asking clears it, so one blow counts once.
 - The original keeps a second mark for parts of the level. No script of any level
   asks for it, so the engine does not keep it.

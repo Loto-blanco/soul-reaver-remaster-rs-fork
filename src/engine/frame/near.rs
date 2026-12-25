@@ -92,7 +92,7 @@ impl FrameState {
             mark(if means == Means::Torch { TORCH } else { SPEAR }, true);
         }
         mark(AIM, self.player_toss.is_some() && self.player_force.is_none());
-        mark(FORCE, self.has_force());
+        mark(FORCE, self.has_force() || self.has_shot());
         mark(GATE, self.warp_mark(at).is_some());
         mark(PORTAL, !material && self.player_at_planar_portal(player));
         near

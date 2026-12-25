@@ -235,6 +235,7 @@ pub(crate) mod tests {
             stab: None,
             tosses: Vec::new(),
             force: None,
+            shot: None,
             torch: None,
             reave: None,
             blade: None,

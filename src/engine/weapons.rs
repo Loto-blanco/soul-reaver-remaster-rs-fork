@@ -387,7 +387,8 @@ impl Toss {
         if self.stage == TossStage::Aim && !held {
             self.enter(TossStage::Throw);
         }
-        let before = self.play.time();
+        // One may leave as the clip begins.
+        let before = if self.play.time() == 0 { -1 } else { self.play.time() };
         let moves = std::sync::Arc::clone(&self.moves);
         self.play.advance(match self.stage {
             TossStage::Lift => &moves.lift.as_ref().unwrap_or(&moves.aim).motion,
@@ -428,6 +429,13 @@ impl Missile {
 
     pub fn dropped() -> Self {
         Self { velocity: [0; 3], rest: [0; 3], falls: true, age: 0 }
+    }
+
+    /// The angles of a thing that looks where it flies.
+    pub fn looks(&self) -> [i16; 3] {
+        let [x, y, z] = self.velocity.map(|part| part as f64);
+        let turn = |up: f64, across: f64| (up.atan2(across) / std::f64::consts::TAU * 4096.0).round() as i16;
+        [-turn(z, x.hypot(y)), 0, turn(y, x) + 0x400]
     }
 
     /// The axis that it goes along, unless it goes too far across both.
