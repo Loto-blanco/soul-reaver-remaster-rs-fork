@@ -7,6 +7,7 @@ use egui::{Color32, Pos2, Rect, Shape, pos2, vec2};
 
 use crate::engine::backend_wgpu::WgpuBackend;
 use crate::engine::compass::Compass;
+use crate::engine::glyph_display::{Counter, Icon};
 use crate::engine::spiral::{self, Colour, Spiral};
 use crate::engine::subtitles::Layer;
 use crate::engine::title_view::{FromOrigin, LINES, MIDDLE, Place, SHEET, TitleView, dark_strip, wrapped};
@@ -25,6 +26,16 @@ const ARROW: f32 = 16.0;
 const COMPASS_ALPHA: f32 = 252.0 / 255.0;
 /// The eight points around its light.
 const LIGHT: [[f32; 2]; 8] = [[19.2, 0.0], [14.4, 9.0], [0.0, 12.0], [-14.4, 9.0], [-19.2, 0.0], [-14.4, -9.0], [0.0, -12.0], [14.4, -9.0]];
+
+/// A power of a glyph in its sheet.
+const GLYPH_PICTURE: f32 = 128.0;
+/// The energy for the glyphs: its picture, its top and its size; and where its
+/// number goes from there and from the top.
+const ENERGY_PICTURE: &str = "TEX/34001.DDS";
+const ENERGY: [f32; 2] = [23.0, 32.0];
+const ENERGY_TEXT: [f32; 2] = [38.0, 32.0];
+/// The number when he has all that he can have.
+const ENERGY_FULL: [u8; 3] = [63, 63, 95];
 
 /// Raziel's sign over what he could use: its picture in the sheet of the
 /// letters, from where it is taken and its size there, and its corner from the
@@ -53,8 +64,12 @@ const ADVICE_BASE: f32 = 9.0;
 #[derive(Default)]
 pub struct Shown<'a> {
     pub health: Option<&'a Spiral>,
-    /// With how far its ring turns.
-    pub compass: Option<(Compass, f32)>,
+    /// With how far its ring turns, and how much of it shows.
+    pub compass: Option<(Compass, f32, f32)>,
+    /// The ring of the glyphs, with its middle, and their energy.
+    pub glyphs: Vec<Icon>,
+    pub glyphs_at: [f32; 2],
+    pub energy: Option<Counter>,
     /// How black the picture is, 0 to 1.
     pub black: f32,
     pub spoken: &'a str,
@@ -66,7 +81,7 @@ pub struct Shown<'a> {
 
 impl Shown<'_> {
     pub fn is_empty(&self) -> bool {
-        self.health.is_none() && self.compass.is_none() && self.spoken.is_empty() && self.advice.is_none() && self.mark.is_none()
+        self.health.is_none() && self.compass.is_none() && self.spoken.is_empty() && self.advice.is_none() && self.mark.is_none() && self.glyphs.is_empty() && self.energy.is_none()
     }
 }
 
@@ -163,6 +178,48 @@ impl TitleView {
         shapes.push(shine(at(0.0, 0.0), light([r, g, b, 0.0], black), LIGHT.iter().map(|&[x, y]| at(x, y))));
     }
 
+    /// The powers of the glyphs, which only add their light.
+    fn draw_glyphs(&mut self, shapes: &mut Vec<Shape>, place: Place, icons: &[Icon], middle: [f32; 2], black: f32) {
+        for icon in icons.iter().filter(|icon| icon.half > 0.0) {
+            let [x, y] = [middle[0] + icon.at[0], middle[1] + icon.at[1]];
+            let at = |x: f32, y: f32| place.square(MIDDLE + x, y);
+            let colours = icon.colours.map(|[r, g, b]| light([r, g, b, 0].map(|part| f32::from(part) / 255.0), black));
+            let Some((name, from)) = icon.picture else {
+                let around = (0..GLOW_SIDES).map(|side| {
+                    let (sine, cosine) = (side as f32 * std::f32::consts::TAU / GLOW_SIDES as f32).sin_cos();
+                    at(x + icon.half * cosine, y + icon.half * sine)
+                });
+                shapes.push(shine(at(x, y), colours[0], around));
+                continue;
+            };
+            let Some(picture) = self.picture(name) else { continue };
+            let mut mesh = Mesh::with_texture(picture.id());
+            for (corner, color) in colours.into_iter().enumerate() {
+                let [right, low] = [corner % 2, corner / 2].map(|side| side as f32);
+                let far = 2.0 * icon.half + 1.0;
+                let pos = at(x - icon.half + right * far, y - icon.half + low * far);
+                let uv = pos2(from[0] + right * GLYPH_PICTURE, from[1] + low * GLYPH_PICTURE) / SHEET;
+                mesh.vertices.push(egui::epaint::Vertex { pos, uv, color });
+            }
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(1, 2, 3);
+            shapes.push(Shape::mesh(mesh));
+        }
+    }
+
+    /// The energy at the left, with the cost of the chosen power before it.
+    fn draw_energy(&mut self, shapes: &mut Vec<Shape>, painter: &egui::Painter, place: Place, energy: &Counter, black: f32) {
+        let left = MIDDLE - place.area.width() / place.line / 2.0 + energy.left as f32;
+        if let Some(picture) = self.picture(ENERGY_PICTURE) {
+            let to = Rect::from_min_size(place.square(left, ENERGY[0]), vec2(ENERGY[1], ENERGY[1]) * place.line);
+            let from = Rect::from_min_size(Pos2::ZERO, vec2(0.5, 0.5));
+            shapes.push(Shape::image(picture.id(), to, from, light([1.0 - black; 4], 0.0)));
+        }
+        let colour = if energy.full { ENERGY_FULL } else { [255; 3] };
+        let [r, g, b] = colour.map(|part| (f32::from(part) * (1.0 - black)) as u8);
+        self.gothic(shapes, painter, &energy.text, place.square(left + ENERGY_TEXT[0], ENERGY_TEXT[1]), place, Color32::from_rgb(r, g, b));
+    }
+
     fn write_advice(&mut self, shapes: &mut Vec<Shape>, painter: &egui::Painter, place: Place, text: &str, risen: f32) {
         let top = ADVICE[0] - ADVICE[1] * risen;
         let wide = self.width(text, SIZE);
@@ -192,8 +249,12 @@ impl TitleView {
                 shapes.push(Shape::image(picture.id(), mark_place(place, at), from, Color32::from_gray(((1.0 - shown.black) * 255.0) as u8)));
             }
             shapes.extend(shown.health.into_iter().flat_map(|spiral| health(spiral, place, shown.black)));
-            if let Some((compass, turn)) = shown.compass {
-                view.draw_compass(&mut shapes, place, compass, turn, shown.black);
+            if let Some((compass, turn, much)) = shown.compass {
+                view.draw_compass(&mut shapes, place, compass, turn, 1.0 - much * (1.0 - shown.black));
+            }
+            view.draw_glyphs(&mut shapes, place, &shown.glyphs, shown.glyphs_at, shown.black);
+            if let Some(energy) = &shown.energy {
+                view.draw_energy(&mut shapes, painter, place, energy, shown.black);
             }
             if let Some((text, risen)) = &shown.advice {
                 view.write_advice(&mut shapes, painter, place, text, *risen);

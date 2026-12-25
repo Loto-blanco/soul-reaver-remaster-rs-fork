@@ -24,7 +24,7 @@ long to say no. Without the focus of the window the pad does nothing (both ours)
 |---|---|
 | cross, left stick | walk |
 | `A`, `X`, `B`, `Y` | jump, action, devour, aim |
-| `LT`, view | crouch, glyphs (here: shift realm at once) |
+| `LT`, view | crouch, the ring of the [glyphs](glyphs.md) |
 | `RB` | sneak |
 | `LB`, `RT` | map, look around: the engine does not have them yet |
 | menu | pause |

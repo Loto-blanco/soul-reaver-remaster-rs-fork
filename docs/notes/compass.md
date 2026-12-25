@@ -15,7 +15,6 @@ shows, `src/engine/display.rs` draws it.
 | In a shift the ring changes at 250 of 1000. The light goes to the new one with a curve: each frame keeps `1 - (2t)^3 / 2` of the difference, and over the middle `(2 - 2t)^3 / 2` | CONFIRMED |
 | It is hidden with the health ([notes](player-health.md) §5c), in a pause, and when the option is off | CONFIRMED |
 
-It also fades while the weapons and glyphs are chosen. The engine does not have
-that menu yet.
+It makes room for the ring and the energy of the [glyphs](glyphs.md) §5.
 
 That the option begins on is ours.

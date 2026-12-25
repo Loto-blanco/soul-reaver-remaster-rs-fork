@@ -114,7 +114,7 @@ the player realm but does not restart the world; the engine keeps that.
 | Reader | `level::room_morph` via `read_entry_world` | errors on an out-of-room vertex or a list running off the data |
 | State and arithmetic | `engine::realm::Realm` | integer/`f32` steps as above; tests pin the curve, the 100-tick timeline and the colours |
 | Step | stage 3 | rebuilds the room collision from the morphed vertices every step, like the original's in-place vertex list |
-| Request | stage 9, `Shift` button (`Tab` in player mode, `shift` in `--input-script`) | `Tab` opens the menu of the glyphs in the remaster; here it shifts at once |
+| Request | stage 9, `Shift` button (`shift` in `--input-script`) | In player mode `Tab` opens the ring of the [glyphs](glyphs.md), and the action button shifts from there |
 | Render | `SceneAssets::apply_realm` | moves every render copy of a morphed vertex and takes the blended back colour and fog; the clear colour is the blended back colour |
 | Vertex colour | `engine::realm::vertex_color` via `scene::morph_room` | per-vertex `Unorm8x4` at offset 20, multiplied into the lit texture. The material side is the scaled material colour and the level carries no light-scale field, so `scale` is always `realm::ONE` |
 | Fog | `engine::realm::fog` via `RenderScene::fog_params` | linear distance fog toward the back colour; depth is clip-space `w`, `near`/`far` are level units scaled by `SceneTransform.scale` |

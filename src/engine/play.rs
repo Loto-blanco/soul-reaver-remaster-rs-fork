@@ -41,6 +41,7 @@ use crate::engine::rumble::Rumble;
 use crate::engine::keys::KeyId;
 use crate::engine::compass::{self, Compass};
 use crate::engine::display::Shown;
+use crate::engine::glyph_display::{self, GlyphDisplay};
 use crate::engine::memory::{Memory, Shelf};
 use crate::engine::daytime::Daytime;
 use crate::engine::spiral::Spiral;
@@ -3212,6 +3213,8 @@ fn open_window(
         advice: None,
         spiral: Spiral::default(),
         compass: Compass::default(),
+        glyphs: GlyphDisplay::default(),
+        glyph_skin: None,
         spiral_frame: 0,
         title_menu: options.title.then(|| Title::open(&options.bigfile, settings.clone(), shelf(options))),
         title_view: None,
@@ -3999,6 +4002,9 @@ struct PlayApp {
     /// The health display, and the frame of the game that it shows.
     spiral: Spiral,
     compass: Compass,
+    glyphs: GlyphDisplay,
+    /// How the ring looks, once it is asked for.
+    glyph_skin: Option<glyph_display::Skin>,
     spiral_frame: u64,
     /// The title and the main menu, until a game starts, and what draws them.
     title_menu: Option<Title>,
@@ -4845,7 +4851,7 @@ impl PlayApp {
         self.actors = ActorAnimations::default();
         self.flames = Default::default();
         self.head = Head::default();
-        (self.spiral, self.spiral_frame) = (Spiral::default(), 0);
+        (self.spiral, self.glyphs, self.spiral_frame) = (Spiral::default(), GlyphDisplay::default(), 0);
         (self.spoken, self.cutscene, self.scene_voice) = (None, None, None);
         self.reload_actors();
         self.unit_changed();
@@ -5318,13 +5324,20 @@ impl ApplicationHandler for PlayApp {
                         (0..frames).for_each(|_| self.spiral.tick(bar));
                         let realm = self.frame.realm();
                         (0..frames).for_each(|_| self.compass.tick(realm.morph_time(), realm.morph_type() != 0));
+                        (0..frames).for_each(|_| self.glyphs.tick(self.frame.ring(), self.frame.took_energy()));
                     }
                     let health = bar.map(|_| &self.spiral);
                     let turn = self.frame.follow_view().map_or(0.0, |view| compass::turn(view.eye, view.target));
-                    let compass = bar.filter(|_| self.settings.compass).map(|_| (self.compass, turn));
+                    let compass = bar.filter(|_| self.settings.compass).map(|_| (self.compass, turn, self.glyphs.compass()));
+                    let skin = self.glyph_skin.get_or_insert_with(|| self.assets.object_bytes(glyph_display::OBJECT).and_then(|bytes| glyph_display::Skin::read(&bytes)).unwrap_or_default());
+                    let glyphs = bar.map_or(Vec::new(), |_| self.glyphs.icons(&self.frame, skin));
+                    let over = self.frame.player_position().map(|[x, y, z]| [x, y, z + glyph_display::OVER]);
+                    let over = over.and_then(|at| next_rooms::in_window(at, &scene.camera.mvp, &self.assets.transform())).unwrap_or_default();
+                    let glyphs_at = glyph_display::middle(over, 240.0 * size.width as f32 / size.height.max(1) as f32);
+                    let energy = bar.and_then(|_| self.glyphs.counter(&self.frame));
                     let mark = bar.filter(|_| self.settings.near_hints && self.cutscene.as_ref().is_none_or(|cutscene| tick >= cutscene.end_tick)).and_then(|_| self.frame.to_use());
                     let mark = mark.and_then(|at| next_rooms::in_window(at, &scene.camera.mvp, &self.assets.transform()));
-                    let shown = Shown { health, compass, black: self.frame.fade().black(), spoken: text, advice, mark };
+                    let shown = Shown { health, compass, black: self.frame.fade().black(), spoken: text, advice, mark, glyphs, glyphs_at, energy };
                     let drawn = if let (Some(title), 1.., 1..) = (&self.title_menu, size.width, size.height) {
                         let view = self.title_view.get_or_insert_with(|| TitleView::new(backend, &self.bigfile));
                         let mut layer = view.show(backend, title, health, [size.width, size.height]);

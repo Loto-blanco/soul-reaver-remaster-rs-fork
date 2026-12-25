@@ -108,6 +108,7 @@ impl FrameState {
 
     fn take_pickup(&mut self, id: LiveId, gift: Gift) {
         let plane = self.realm().player_plane();
+        let (energy, now) = (self.energy, self.ticks());
         let gone = match gift {
             Gift::Piece => {
                 self.player_health.piece(plane);
@@ -142,6 +143,9 @@ impl FrameState {
             }
             Gift::Nothing => true,
         };
+        if energy != self.energy && !matches!(gift, Gift::Glyph { .. }) || gift == Gift::Recharge {
+            self.took_energy = Some(now);
+        }
         if gone {
             self.forget_pickup(id);
         }
