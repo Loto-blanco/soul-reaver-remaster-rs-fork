@@ -18,10 +18,11 @@ const DUSK: u32 = 18 * 60;
 /// The whole night is lighter than what the dusk ends in.
 const NIGHT_LIGHT: f32 = 1.7;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Phase {
     Night,
     Dawn,
+    #[default]
     Day,
     Dusk,
 }

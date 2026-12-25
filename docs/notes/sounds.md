@@ -149,8 +149,7 @@ the player. It only listens: the simulation and its digest do not know of it, an
 
 - Kinds 2, 3 and 4 play for weapons or when a script asks, but not when something
   happens to other objects.
-- The hours of the day stay at day. Monsters and other objects on fire do not
-  count as burning.
+- Monsters and other objects on fire do not count as burning.
 - Of the sounds that code plays, only those of §5 are in. Reverb and music are
   missing.
 - The original seems to exchange left and right for these sounds. Here what

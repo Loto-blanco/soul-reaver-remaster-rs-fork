@@ -82,9 +82,9 @@ pub enum Exposure {
 
 impl Exposure {
     /// What a face of the level does, by the flags of its terrain group, in a
-    /// unit that is `sunny` or not.
-    pub fn of_ground(flags: u16, sunny: bool) -> impl Iterator<Item = Self> {
-        let sun = flags & TerrainGroup::SHADE == 0 && (sunny || flags & TerrainGroup::SUN != 0);
+    /// unit that lies in the `sun` or not; `None` at night.
+    pub fn of_ground(flags: u16, sun: Option<bool>) -> impl Iterator<Item = Self> {
+        let sun = flags & TerrainGroup::SHADE == 0 && sun.is_some_and(|sunny| sunny || flags & TerrainGroup::SUN != 0);
         let (water, fire) = (flags & TerrainGroup::WATER != 0, flags & TerrainGroup::FIRE != 0);
         [(water, Self::Water), (fire, Self::Fire), (sun, Self::Sun)].into_iter().filter_map(|(does, what)| does.then_some(what))
     }
@@ -860,7 +860,8 @@ pub(crate) mod tests {
 
     #[test]
     fn shade_keeps_the_sun_of_a_unit_away() {
-        let does = |flags, sunny| Exposure::of_ground(flags, sunny).collect::<Vec<_>>();
+        assert_eq!(Exposure::of_ground(0x40, None).count(), 0, "at night");
+        let does = |flags, sunny| Exposure::of_ground(flags, Some(sunny)).collect::<Vec<_>>();
         assert!(does(0, false).is_empty() && does(8, true).is_empty() && does(0x48, false).is_empty());
         assert!([does(0, true), does(0x40, false), does(0x10, false)].iter().all(|what| *what == [Exposure::Sun]));
         assert_eq!(does(0xA8, true), [Exposure::Water, Exposure::Fire]);

@@ -49,7 +49,22 @@ unit, take the light of the sun in place of the one of §2: all by day, none at 
 a straight line over the hour of dawn and the hour of dusk. This one also dims their
 spectral colours.
 
-## 4. In the engine
+## 4. What else asks for the hour
+
+- **The sun on the vampires** (`vampire-deaths.md` §5) burns at any hour but night. A
+  monster also stops keeping away from the ground in the sun then.
+- **The sounds** of objects and places can ask for some of the four parts of the day
+  (`sounds.md`). Only one in the whole game does: `eyef`, placed in two levels, is silent
+  by day.
+- **The music** gets a modifier for the day and another for the night in the 47 units.
+  Neither sets a variable (`music.md` §8), so nothing is heard of it.
+- **The swimming vampires** (`aluka`) dive deeper by day than at night in the 47 units,
+  and come closer to the surface or the shore when it is not day.
+- There is code for **rays of sun** that fade at night, but nothing calls its setup, and
+  every object of the game that was read has 0 where it looks for its number. No
+  object is one.
+
+## 5. In the engine
 
 `engine::daytime` has the clock and works out the light. The frame state carries it from
 unit to unit, `morph_room` gives it to the rooms and `Lights` to the objects. `--time
@@ -57,9 +72,7 @@ HH:MM` begins a game at another hour.
 
 ## Limits
 
-- These still take it for day: the sun on the vampires, the depth of the water for
-  the monsters, the sounds that are only for some hours, and the objects that are a ray of
-  sun (class 7).
+- The swimming of the `aluka` is missing, and with it what the hour does to them.
 - In the spectral realm the original keeps the light of objects of the moment of the
   shift. Here it goes on with the clock.
 - The other colour tables of the moving parts of a level (VMO) are not drawn at any

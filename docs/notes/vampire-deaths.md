@@ -236,7 +236,6 @@ within three radii of its widest body sphere of a free marker:
   when it lands on the bottom.
 - A monster that walks and brushes a wall in the sun is not burnt: only the ground,
   and what a thrown body hits.
-- The sun burns at any hour. In the original it does not at night (`daytime.md`).
 - The marks that the fire leaves on the skin while it burns are missing. In a unit seen
   through a doorway the dead body is not black.
 - Not reproduced:

@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::engine::daytime::Phase;
 use crate::pose;
 use crate::sfx::{About, Happening, Manner, Noise};
 
@@ -15,7 +16,6 @@ const CENTRE: i32 = 64;
 /// What the conditions of a sound ask: the hours of the day, the realm, and
 /// whether its object is drawn or burns.
 const HOURS: u8 = 0x0f;
-const DAY: u8 = 2;
 const SPECTRAL: u8 = 0x10;
 const MATERIAL: u8 = 0x20;
 const DRAWN: u8 = 0x40;
@@ -44,9 +44,20 @@ pub struct Listener {
     pub at: [i32; 3],
     pub yaw: i32,
     pub spectral: bool,
+    pub hour: Phase,
 }
 
 impl Listener {
+    /// Its bit in what the conditions of a sound ask.
+    fn hour_bit(&self) -> u8 {
+        match self.hour {
+            Phase::Dawn => 1,
+            Phase::Day => 2,
+            Phase::Dusk => 4,
+            Phase::Night => 8,
+        }
+    }
+
     /// How a sound made at `from` arrives; `None` when it is out of `reach`.
     pub fn hears(&self, from: [i32; 3], reach: u16, volume: i32, pitch: i32) -> Option<Heard> {
         if volume <= 0 {
@@ -252,7 +263,7 @@ impl<K: Copy + Eq + std::hash::Hash> Noises<K> {
 /// Whether `noise` can be heard at all now.
 fn allowed(noise: &Noise, source: &Source, listener: &Listener) -> bool {
     let is = |flag: u8| noise.when & flag != 0;
-    (noise.when & HOURS == 0 || is(DAY))
+    (noise.when & HOURS == 0 || is(listener.hour_bit()))
         && (!is(SPECTRAL) || listener.spectral)
         && (!is(MATERIAL) || !listener.spectral)
         && (!is(DRAWN) || source.drawn)
@@ -404,7 +415,7 @@ mod tests {
     }
 
     /// Looking along `+Y`.
-    const NORTH: Listener = Listener { at: [0; 3], yaw: 1024, spectral: false };
+    const NORTH: Listener = Listener { at: [0; 3], yaw: 1024, spectral: false, hour: Phase::Day };
 
     #[test]
     fn a_sound_fades_with_distance_and_comes_from_its_side() {
@@ -450,6 +461,18 @@ mod tests {
         assert!(!ears.on.is_empty(), "it had its tick");
         all.settle(&mut ears);
         assert!(ears.on.is_empty(), "nothing near makes it any more");
+    }
+
+    #[test]
+    fn a_sound_of_the_night_is_not_heard_by_day() {
+        let hears = |when, hour| {
+            let noise = Noise { when, ..noise(Manner::Asked) };
+            allowed(&noise, &source(&[]), &Listener { hour, ..NORTH })
+        };
+        let hours = [Phase::Dawn, Phase::Day, Phase::Dusk, Phase::Night];
+        assert_eq!(hours.map(|hour| hears(8, hour)), [false, false, false, true]);
+        assert_eq!(hours.map(|hour| hears(1 | 4, hour)), [true, false, true, false]);
+        assert_eq!(hours.map(|hour| hears(0, hour)), [true; 4]);
     }
 
     #[test]
