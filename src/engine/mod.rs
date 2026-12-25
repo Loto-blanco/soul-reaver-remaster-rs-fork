@@ -54,6 +54,7 @@ pub mod events;
 #[allow(dead_code)]
 pub mod monster;
 pub mod monster_fight;
+pub mod monster_ghost;
 pub mod monster_hurt;
 pub mod player_attack;
 /// How monsters notice the player: senses, turns and line of sight.

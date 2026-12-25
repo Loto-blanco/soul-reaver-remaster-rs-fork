@@ -4,6 +4,7 @@
 
 use crate::engine::collision::CollisionMesh;
 use crate::engine::monster_fight::{Fight, MonsterAct};
+use crate::engine::monster_ghost::{Ghost, FLEEING, WANDERING};
 use crate::engine::monster_hurt::{FALLING, Hurt, SWIMMING};
 use crate::engine::perception::{self, PLAYER_TYPE, Prey, Sensed};
 use crate::engine::player_physics::{TIME_MULT_PER_TICK, approach};
@@ -254,6 +255,7 @@ pub struct MonsterBrain {
     pub(super) duty: Option<Duty>,
     pub(super) fight: Fight,
     pub(super) hurt: Hurt,
+    pub(super) ghost: Ghost,
 }
 
 /// What a scene makes a monster do with its own legs.
@@ -281,6 +283,7 @@ impl MonsterBrain {
             home: [0; 3],
             duty: None,
             fight: Fight::new(0),
+            ghost: Ghost::default(),
         }
     }
 
@@ -304,7 +307,7 @@ impl MonsterBrain {
 
     /// Whether its state moves it on its own, or holds it where it is.
     pub fn engaged(&self) -> bool {
-        self.stays || self.duty.is_some() || matches!(self.state, 1 | 3 | FALLING | 6..=17 | 23..=25 | 29)
+        self.stays || self.duty.is_some() || matches!(self.state, 1 | 3 | FALLING | WANDERING | 6..=17 | FLEEING | 23..=25 | 29)
     }
 
     /// The creation step: the initial state is switched to by where it is, and
@@ -363,6 +366,8 @@ impl MonsterBrain {
         match self.state {
             6 => self.start_attack(),
             25 => self.play_alert(),
+            FLEEING => self.start_running(),
+            WANDERING if self.duty.is_none() => self.start_wandering(),
             3 | 7..=17 | 29 => {}
             FALLING if self.falls() => self.enter_hurt(self.home),
             23 => self.fall_dead(),
@@ -457,6 +462,10 @@ impl MonsterBrain {
         }
         let target = prey.position;
         let mut act = MonsterAct { step: self.advance_clip(prey), damage: None };
+        if let Some(step) = self.drawn(position) {
+            act.step = step;
+            return act;
+        }
         if matches!(self.state, 3 | 7..=12 | 14..=17 | 23 | 29) || self.falls() {
             if std::mem::take(&mut self.entry_pending) {
                 self.enter_hurt(position);
@@ -494,10 +503,8 @@ impl MonsterBrain {
                     self.switch(1);
                 } else if let Some(record) = enemy {
                     let reach = i64::from(self.setup.distance_b);
-                    if self.setup.behaviour == 9
-                        && record.distance < i64::from(self.setup.variant.close_range)
-                    {
-                        self.switch(19);
+                    if self.scared(record.distance) {
+                        self.switch(FLEEING);
                     } else if self.setup.behaviour != 7 || record.distance <= reach {
                         self.switch(13);
                     } else {
@@ -520,6 +527,8 @@ impl MonsterBrain {
                 }
             }
             1 => self.chase(position, prey, enemy, allowed),
+            FLEEING => self.flee(position, prey, enemy, allowed, walls),
+            WANDERING => self.wander(position, prey, enemy, walls),
             6 | 13 if enemy.is_none() => self.switch(2),
             6 => act.damage = self.attack(position, prey),
             13 if !allowed => self.switch(1),

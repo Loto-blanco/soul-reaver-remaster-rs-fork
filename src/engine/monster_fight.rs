@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use crate::engine::collision::CollisionMesh;
 use crate::engine::monster::{Duty, MonsterBrain};
+use crate::engine::monster_ghost::FLEEING;
 use crate::engine::perception::{self, Prey, SEEN, Sensed};
 use crate::engine::player_health::approx_distance;
 use crate::engine::player_physics::TIME_MULT_PER_TICK;
@@ -43,10 +44,10 @@ const STEP_UP: i32 = 200;
 const STEP_DOWN: i32 = 400;
 
 /// How near is there, when a scene sends it.
-const ARRIVED: i64 = 300;
+pub(super) const ARRIVED: i64 = 300;
 
-const WALK: usize = 2;
-const RUN: usize = 3;
+pub(super) const WALK: usize = 2;
+pub(super) const RUN: usize = 3;
 const STEP_AHEAD: usize = 6;
 const STEP_BACK: usize = 7;
 const STEP_LEFT: usize = 8;
@@ -172,7 +173,7 @@ impl Fight {
     }
 
     /// The C library's generator.
-    fn random(&mut self) -> i64 {
+    pub(super) fn random(&mut self) -> i64 {
         self.seed = self.seed.wrapping_mul(214_013).wrapping_add(2_531_011);
         i64::from(self.seed >> 16 & 0x7fff)
     }
@@ -248,11 +249,11 @@ pub fn chance(doing: u16, table: &[i8; 12]) -> i64 {
 }
 
 /// The point `distance` away in the direction `angle`.
-fn ahead(position: [i32; 3], angle: i64, distance: i32) -> [i32; 3] {
+pub(super) fn ahead(position: [i32; 3], angle: i64, distance: i32) -> [i32; 3] {
     perception::body_point(position, [0, -distance, 0], angle)
 }
 
-fn raised(point: [i32; 3]) -> [i32; 3] {
+pub(super) fn raised(point: [i32; 3]) -> [i32; 3] {
     [point[0], point[1], point[2].saturating_add(FEELER_HEIGHT)]
 }
 
@@ -431,6 +432,9 @@ impl MonsterBrain {
         let Some(moves) = self.moves() else { return };
         let variant = &moves.variants[self.setup.variant_index];
         let Some(combat) = &variant.combat else { return };
+        if self.scared(record.distance) {
+            return self.switch(FLEEING);
+        }
         if record.distance >= self.reach() && self.setup.behaviour != 10 {
             return self.switch(if self.setup.behaviour == 9 { 5 } else { 1 });
         }

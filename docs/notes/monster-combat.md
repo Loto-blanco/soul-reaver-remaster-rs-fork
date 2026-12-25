@@ -177,7 +177,7 @@ ignored by a dead one, and only one counts per frame.
 | some | all | 8, reeling |
 | none | vampires | 9, stunned |
 | none | humans (model flag `8`) | 16, then 23: dead |
-| none | `sluagh`, `vwraith` | 16, their own version: they flee |
+| none | `sluagh`, `vwraith` | 16, their own version (§8b): they flee |
 
 So **bare hands never kill a vampire**. They stun it, and something else has to
 finish it.
@@ -209,6 +209,36 @@ finish it.
 Raziel's whole standing combo is `0x2F40`: it stuns variant 0, the others need a
 second one.
 
+## 8b. Running away, and the sluagh's end (CONFIRMED)
+
+**When it runs** (states 2, 5 and 13 ask): the enemy is closer than the close
+range, and one of these holds.
+- Its behaviour is 9.
+- It is a `sluagh` or a `vwraith` with less than `0x2000` health, and no ally
+  that it knows of is in its attack (record bit `0x200`, INFERRED).
+- It is one of them without health.
+
+**State 19** plays action 3 in a loop.
+- It turns away from the enemy at the variant's fourth turn rate (`+0x22`),
+  to the nearest eighth that is 1000 free of walls.
+- Farther than the close range it goes to state 5. Without an enemy, to 2.
+
+**State 5** plays action 2 in a loop. For 1000 ms it looks for a place within
+distance A of its home, or of itself when home is near the enemy; it never takes
+one that is near the enemy. It ends within 300 of it.
+
+**`sluagh` and `vwraith` are not finished, they are eaten:**
+- They never heal.
+- A blow that takes the last of their health sends them to state 16. They play
+  the clip of the blow, then action `0x18` once, turn to behaviour 9 and run.
+- From then on no blow reaches them, and they are what he can suck in (`souls.md`
+  §3) with the same rules as a soul: from 7000, with the same pull. They stay at
+  their height.
+- Within `0x500` they turn to him and play action `0x2D` once. Their speed is
+  what is left of the way over what is left of the clip. When it ends they are
+  gone and he gets `0x2000`, two fifths of a bar.
+- When he lets go they run on.
+
 ## 9. In the engine
 
 - `monster_moves`: attacks, combat blocks and clips, read when a model loads.
@@ -216,6 +246,7 @@ second one.
   the monster has no clip data.
 - `--actor-census` prints them per model.
 - `monster_hurt`: health, the blow and states 8, 9, 16 and 23.
+- `monster_ghost`: states 5 and 19, and how he sucks in a weak `sluagh`.
 - `monster_fight`: the clip that moves the body, the chase, the decision and the
   attack.
 - `actors`: a monster is drawn facing where its AI faces, with the clip its
@@ -237,12 +268,15 @@ second one.
   of eight directions per frame.
 - Each monster has its own random sequence. The original shares one.
 - Chance entries 6 and 7 stay off: nothing grabs him yet.
-- `sluagh` and `vwraith` are stunned like vampires instead of fleeing.
+- A weakened `sluagh` always runs: the ally that makes it stay is not modelled.
+  It is not drawn half transparent, and its glow does not follow its health.
+- Running, it also leaves a way its body does not fit. State 5 goes straight to
+  its place and gives up after 4000 ms.
 - The bodies that Raziel hits are the spheres of the resting model, not of the
   clip the monster plays.
 - A push has no effect on Raziel yet: he only loses health.
 - Bodies do not burn or break. A dead human's soul comes out (`souls.md`).
-- Projectiles (state 28), grabs of Raziel (27) and fleeing (19) are not modelled.
+- Projectiles (state 28) and grabs of Raziel (27) are not modelled.
   Raziel taking and throwing a stunned monster is (`vampire-grab.md`).
 - The way back into an allowed unit is not modelled: it waits.
 - It does not call its allies.

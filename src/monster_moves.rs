@@ -108,6 +108,8 @@ pub struct Spikes {
 pub struct VariantMoves {
     pub walk_turn: i16,
     pub run_turn: i16,
+    /// `+0x22`: running away.
+    pub flee_turn: i16,
     pub enums: Vec<i8>,
     pub combat: Option<MonsterCombat>,
     pub vulns: Vulns,
@@ -279,6 +281,7 @@ impl MonsterMoves {
                 Some(VariantMoves {
                     walk_turn: i16_at(data, at + 0x1E)?,
                     run_turn: i16_at(data, at + 0x20)?,
+                    flee_turn: i16_at(data, at + 0x22)?,
                     enums: data.get(map..end)?.iter().map(|&byte| byte as i8).collect(),
                     combat,
                     vulns: match data.get(at + VULNS..at + VULNS + 4)? {
