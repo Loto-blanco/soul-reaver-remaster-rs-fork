@@ -235,6 +235,7 @@ use crate::engine::events::{EngineEvent, EventQueue};
 use crate::engine::input::{InputButton, InputEvent, InputFrame, InputQueue};
 use crate::engine::event_runtime::{EventRuntime, UNIT_ENTERED};
 use crate::engine::shatter::Splinters;
+use crate::engine::force::{self, Bolt};
 use crate::engine::touch::{Struck, Touch};
 use crate::engine::hint::Hint;
 use crate::engine::daytime::{Daytime, Phase};
@@ -756,6 +757,9 @@ pub struct FrameState {
     /// He aims or throws his weapon, and the weapons in the air.
     player_toss: Option<crate::engine::weapons::Toss>,
     missiles: BTreeMap<LiveId, crate::engine::weapons::Missile>,
+    /// The force bolt he is about to throw, by its age, and those in the air.
+    player_force: Option<u32>,
+    bolts: Vec<Bolt>,
     /// The fires that light a torch and the weapons stuck in walls.
     fixtures: BTreeMap<LiveId, Arc<crate::switch_data::Fixture>>,
     /// The fires, the sun and the water that kill the monsters by them.
@@ -913,6 +917,8 @@ impl FrameState {
             skewers: BTreeMap::new(),
             player_toss: None,
             missiles: BTreeMap::new(),
+            player_force: None,
+            bolts: Vec::new(),
             fixtures: BTreeMap::new(),
             hazards: BTreeMap::new(),
             pickups: BTreeMap::new(),
@@ -1157,7 +1163,7 @@ impl FrameState {
         self.player_devour = None;
         self.player_grip = None;
         (self.player_held, self.player_lift, self.player_stab) = (None, None, None);
-        self.player_toss = None;
+        (self.player_toss, self.player_force) = (None, None);
         // The abilities are the game's; a loose unit plays with the fixed set.
         if self.world.level.source.file.is_some() {
             self.player_abilities |= climb::LOOSE_ABILITIES;
@@ -1182,6 +1188,7 @@ impl FrameState {
         });
         // What he was doing to somebody here ends here.
         (self.player_stab, self.player_toss, self.player_grip, self.player_devour) = (None, None, None, None);
+        self.player_force = None;
         std::mem::swap(&mut self.world, &mut next.world);
         self.through_gate(next);
         std::mem::swap(&mut self.gate_awake, &mut next.gate_awake);
@@ -1204,6 +1211,7 @@ impl FrameState {
         std::mem::swap(&mut self.pickups, &mut next.pickups);
         std::mem::swap(&mut self.skewers, &mut next.skewers);
         std::mem::swap(&mut self.missiles, &mut next.missiles);
+        std::mem::swap(&mut self.bolts, &mut next.bolts);
         std::mem::swap(&mut self.souls, &mut next.souls);
         std::mem::swap(&mut self.flights, &mut next.flights);
         std::mem::swap(&mut self.impaled, &mut next.impaled);
@@ -1369,6 +1377,7 @@ impl FrameState {
         self.struck.clear();
         self.skewers.clear();
         self.missiles.clear();
+        self.bolts.clear();
         self.wrecks.clear();
         self.effect_orders.clear();
         self.wounds.clear();
@@ -3055,12 +3064,13 @@ impl FrameState {
     fn tick_toss(&mut self) -> bool {
         use crate::engine::weapons::{Toss, TossStage};
         if self.player_health.dying() {
-            self.player_toss = None;
+            (self.player_toss, self.player_force) = (None, None);
             return false;
         }
         if let Some(mut toss) = self.player_toss.take() {
             if toss.stage != TossStage::Throw {
                 if self.current_input.is_pressed(InputButton::Crouch) {
+                    self.player_force = None;
                     return true;
                 }
                 let [right, forward] = self.current_input.stick();
@@ -3072,6 +3082,7 @@ impl FrameState {
             }
             let (leaves, over) = toss.tick(self.current_input.is_held(InputButton::Throw));
             self.carry_weapon();
+            self.player_force = self.player_force.map(|age| age + 1);
             if leaves {
                 self.launch(&toss.moves);
             }
@@ -3089,11 +3100,19 @@ impl FrameState {
             return false;
         }
         let class = self.held_weapon().map_or(0, |weapon| usize::from(weapon.class));
-        let Some(moves) = class.checked_sub(1).and_then(|class| self.player_moves.tosses.get(class)?.clone()) else { return false };
+        let force = self.has_force();
+        let moves = if force { self.player_moves.force.clone() } else { class.checked_sub(1).and_then(|class| self.player_moves.tosses.get(class)?.clone()) };
+        let Some(moves) = moves else { return false };
+        self.player_force = force.then_some(0);
         self.player_crouching = false;
         self.climb_plays += 2;
         self.player_toss = Some(Toss::start(moves, self.climb_plays));
         true
+    }
+
+    /// He can throw a force bolt: his hands are empty and it is the material realm.
+    fn has_force(&self) -> bool {
+        self.player_abilities & force::FORCE != 0 && self.player_held.is_none() && self.realm.player_plane() == crate::engine::realm::Plane::Material
     }
 
     fn toss_clip(&self) -> Option<PlayerClip> {
@@ -3127,6 +3146,15 @@ impl FrameState {
     fn launch(&mut self, moves: &crate::player_moves::TossMoves) {
         use crate::engine::weapons::{grasped, hand_matrix, Missile};
         let Some(feet) = self.player_position() else { return };
+        if let Some(age) = self.player_force.take() {
+            let facing = self.player_facing.unwrap_or(1024);
+            let (at, _) = grasped(feet, ((facing + 0x400) & 0xfff) as f32, &hand_matrix(&moves.hand));
+            // What his hand is already beyond is the first thing it meets.
+            let blocked = self.world.collision.line_face([feet[0], feet[1], at[UP]], at).is_some();
+            let start = if blocked { [feet[0], feet[1], at[UP]] } else { at };
+            self.bolts.push(Bolt { at: start, missile: Missile::thrown(start, facing, self.throw_target(), moves.speed), age });
+            return;
+        }
         let Some(held) = self.player_held.take() else { return };
         let facing = self.player_facing.unwrap_or(1024);
         let target = self.throw_target();
@@ -3154,6 +3182,7 @@ impl FrameState {
         if self.frozen {
             return;
         }
+        self.tick_bolts();
         for id in self.missiles.keys().copied().collect::<Vec<_>>() {
             let Some(travel) = self.missiles.get_mut(&id).and_then(|missile| missile.step()) else {
                 self.missiles.remove(&id);
@@ -3164,6 +3193,100 @@ impl FrameState {
                 self.drop_missile(id, travel);
             } else {
                 self.fly_missile(id, travel);
+            }
+        }
+    }
+
+    /// The force bolts in the air.
+    pub fn bolts(&self) -> &[Bolt] {
+        &self.bolts
+    }
+
+    /// How old the one in his hand is.
+    pub fn force_in_hand(&self) -> Option<u32> {
+        self.player_force
+    }
+
+    fn tick_bolts(&mut self) {
+        for mut bolt in std::mem::take(&mut self.bolts) {
+            bolt.age += 1;
+            if let Some(travel) = bolt.missile.step()
+                && self.fly_bolt(&mut bolt, travel)
+            {
+                self.bolts.push(bolt);
+            }
+        }
+    }
+
+    /// One tick of a bolt. Returns whether it flies on.
+    fn fly_bolt(&mut self, bolt: &mut Bolt, travel: [i32; 3]) -> bool {
+        /// Its sphere is checked this often in a tick, so it passes nothing.
+        const PARTS: i32 = 4;
+        let start = bolt.at;
+        for part in 1..=PARTS {
+            let next = [0, 1, 2].map(|axis| start[axis] + travel[axis] * part / PARTS);
+            if let Some(struck) = self.bolt_meets(next, travel) {
+                if self.realm.player_plane() == crate::engine::realm::Plane::Material {
+                    self.force_on(struck, bolt.missile.way());
+                }
+                return false;
+            }
+            bolt.at = next;
+            if let Some((monster, at, _)) = self.touched(&[(next, force::RADIUS)]) {
+                self.player_hits += u64::from(self.struck(monster, at, force::blow(start)));
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The nearest thing that stops a bolt going along `way`: an object, or a
+    /// part of the level with its terrain group.
+    fn bolt_meets(&self, at: [i32; 3], way: [i32; 3]) -> Option<Option<Struck>> {
+        let sphere = (at, force::RADIUS);
+        let still = self.touches.iter().filter(|(id, touch)| !touch.shape.is_empty() && !self.solids.contains_key(id));
+        let still = still.filter(|(id, _)| self.switches.get(id).is_none_or(|switch| !switch.passable()));
+        let still = still.filter_map(|(id, touch)| {
+            let object = self.live.get(*id).ok()?;
+            Some((*id, crate::engine::movers::solid(&touch.shape, object.position, object.rotation).sphere_meets(sphere, way)?))
+        });
+        let moving = self.solids.iter().filter_map(|(id, solid)| Some((*id, solid.sphere_meets(sphere, way)?)));
+        let object = still.chain(moving).filter(|(id, _)| !self.cast.away(*id) && !self.monsters.contains_key(id)).min_by(|one, other| one.1.total_cmp(&other.1));
+        let level = self.world.collision.sphere_meets(sphere, way);
+        match (object, level) {
+            (Some((id, far)), level) if level.is_none_or(|level| far <= level) => Some(Some(Struck::Object(id))),
+            (_, Some(_)) => Some(self.group_met(sphere, way).map(Struck::Group)),
+            _ => None,
+        }
+    }
+
+    /// The terrain group of the nearest face that a sphere meets.
+    fn group_met(&self, sphere: ([i32; 3], i32), way: [i32; 3]) -> Option<usize> {
+        let room = &self.world.room;
+        let solid: Vec<_> = room.faces_for(Who::Raziel).collect();
+        let groups: Vec<_> = solid.iter().map(|(face, _)| room.face_groups.get(*face).copied()).collect();
+        let vertices = self.room_vertices();
+        let (vertices, faces) = room.moved(&vertices, solid);
+        let face = CollisionMesh::face_met(&vertices, &faces, sphere, way)?;
+        (*groups.get(face)?).map(usize::from)
+    }
+
+    /// What a bolt does to what it meets: the scripts can ask for it, and a
+    /// block slides a square the way the bolt went.
+    fn force_on(&mut self, struck: Option<Struck>, way: Option<[i32; 2]>) {
+        let Some(struck) = struck else { return };
+        self.struck.push((struck, crate::engine::event_runtime::FORCED));
+        if let (Struck::Object(id), Some(axis)) = (struck, way)
+            && self.player_rides != Some(id)
+            && let Some(at) = self.blocks.get(&id).filter(|block| block.slides()).map(Block::base)
+        {
+            let floor = match self.block_way(id, at, axis) {
+                blocks::Way::Plain => at[UP],
+                blocks::Way::Edge(floor) => floor,
+                blocks::Way::Shut => return,
+            };
+            if let Some(block) = self.blocks.get_mut(&id) {
+                block.start(at, axis, blocks::EDGE_PATH, floor);
             }
         }
     }
@@ -8016,16 +8139,20 @@ pub(crate) mod tests {
 
     /// Raziel at the origin looking along +y throws a staff at a monster
     /// 2000 ahead, changed by `set`. Returns the staff and the monster too.
+    fn toss_moves() -> crate::player_moves::TossMoves {
+        let motion = crate::monster_moves::MonsterClip { speed: 0x1000, blend: 0, start: 0, key_time: 100, tail: 100, root: vec![[0; 3]; 11] };
+        let gait = |clip: usize, blend: u8| crate::player_moves::Gait { clips: [clip; 3], blend, looping: false, motion: motion.clone() };
+        let hand = [[0x1000, 0, 0, 0], [0, 0, -0x1000, -200], [0, 0x1000, 0, 300]];
+        crate::player_moves::TossMoves { lift: None, aim: gait(10, 20), throw: gait(9, 2), release: 400, leave_blend: 10, speed: 344, hand }
+    }
+
     fn throw_at(quads: &[(i32, i32, i32, i32, i32)], set: impl FnOnce(&mut crate::engine::monster::MonsterBrain)) -> (FrameState, LiveId, LiveId) {
         use crate::engine::weapons::{Edge, Weapon, THROWN};
         let mut world = world_with_floor(0, 0);
         world.collision = floor_mesh(quads);
         let mut frame = FrameState::new(world);
         let mut moves = crate::engine::player_attack::tests::moves();
-        let motion = crate::monster_moves::MonsterClip { speed: 0x1000, blend: 0, start: 0, key_time: 100, tail: 100, root: vec![[0; 3]; 11] };
-        let gait = |clip: usize, blend: u8| crate::player_moves::Gait { clips: [clip; 3], blend, looping: false, motion: motion.clone() };
-        let hand = [[0x1000, 0, 0, 0], [0, 0, -0x1000, -200], [0, 0x1000, 0, 300]];
-        moves.tosses = vec![Some(crate::player_moves::TossMoves { lift: None, aim: gait(10, 20), throw: gait(9, 2), release: 400, leave_blend: 10, speed: 344, hand })];
+        moves.tosses = vec![Some(toss_moves())];
         frame.set_player_moves(moves);
         tick(&mut frame, 0);
         let mut object = frame.live.get(frame.player.expect("player")).expect("live").clone();
@@ -8049,6 +8176,47 @@ pub(crate) mod tests {
         tick(&mut frame, 30);
         assert_eq!(clip_of(&frame), Some(9));
         (frame, staff, vampire)
+    }
+
+    /// He throws a force bolt along +y.
+    fn throw_force(frame: &mut FrameState) {
+        frame.set_player_moves(super::PlayerMoves { force: Some(toss_moves()), ..Default::default() });
+        frame.player_facing = Some(1024);
+        frame.queue_input(InputEvent::press(InputButton::Throw));
+        run(frame, 1, 30);
+        frame.queue_input(InputEvent::release(InputButton::Throw));
+        run(frame, 31, 20);
+    }
+
+    #[test]
+    fn a_force_bolt_pushes_a_block_from_afar() {
+        let bolt = |edge, abilities| {
+            let (mut frame, id) = with_block(1500, edge);
+            frame.player_abilities = abilities;
+            throw_force(&mut frame);
+            run(&mut frame, 51, 200);
+            let forced = frame.marks().contains(&(super::Struck::Object(id), crate::engine::event_runtime::FORCED));
+            (block_at(&frame, id)[1] - 1500, forced, frame.player_view().done & super::near::FORCE != 0)
+        };
+        let square = crate::engine::blocks::SQUARE;
+        assert_eq!(bolt(5000, crate::engine::force::FORCE), (square, true, true));
+        assert_eq!(bolt(5000, 0), (0, false, false), "without the ability he throws nothing");
+        assert_eq!(bolt(1900, crate::engine::force::FORCE), (0, true, true), "no floor to go to");
+    }
+
+    #[test]
+    fn a_force_bolt_hurts_a_monster_and_is_gone() {
+        let (mut frame, id) = with_block(4000, 5000);
+        frame.player_abilities = crate::engine::force::FORCE;
+        let mut object = frame.live.get(id).expect("block").clone();
+        (object.name, object.position, object.class) = ("skinner".to_string(), [0, 2000, 0], crate::engine::class::RenderClass::Monster);
+        let vampire = frame.live.spawn(object);
+        let mut brain = crate::engine::monster_hurt::tests::wounded(0x42);
+        std::sync::Arc::make_mut(brain.setup.moves.as_mut().expect("moves")).pelvis = 300;
+        frame.monsters.insert(vampire, brain);
+        let health = frame.monsters[&vampire].health();
+        throw_force(&mut frame);
+        assert!(frame.monsters[&vampire].health() < health && frame.bolts().is_empty());
     }
 
     #[test]

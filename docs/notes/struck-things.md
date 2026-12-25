@@ -21,6 +21,8 @@ tests every sphere of an object that does not itself strike, in the resting mode
 turned as the object is. Objects that only have boxes or faces are not marked: no
 script asks for one.
 
+The [force bolt](force.md) leaves marks of its own.
+
 ## Broken
 
 `object.04 = n` ends an object. 24 levels use 5.
@@ -48,6 +50,5 @@ breaks.
 
 - The tuning's first word asks for more: bit 0 is another way to move the pieces,
   bit 1 a flag of the pieces. Neither is done.
-- The marks of the force bolt (`object.6A`, `group.6A`) are not done yet.
-- Tried without a window only: a blow on each of the three bells sets its scripts
+- Without a window, a blow on each of the three bells sets its scripts
   off, and the same walk without the blow does not.

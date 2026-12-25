@@ -134,6 +134,8 @@ const UNIT_LOADED: i16 = -4;
 pub const UNIT_ENTERED: i16 = -5;
 /// The attribute that asks whether a blow of Raziel struck something.
 pub const STRUCK: u16 = 0x3C;
+/// The same of his force bolt.
+pub const FORCED: u16 = 0x6A;
 
 /// What a script reads of a door or switch: on and off once its clip is over,
 /// enabled, disabled, turning on and turning off.
@@ -631,9 +633,11 @@ impl EventRuntime {
             .filter(|(_, way)| *way != 0)
             .collect();
         for (struck, attr) in frame.marks() {
-            let Struck::Object(id) = struck;
-            let number = self.placed.iter().find(|(_, placed)| frame.cast().who(placed.slot) == Some(*id));
-            self.struck.borrow_mut().extend(number.map(|(number, _)| (Kind::Instance, *number, *attr)));
+            let struck = match struck {
+                Struck::Object(id) => self.placed.iter().find(|(_, placed)| frame.cast().who(placed.slot) == Some(*id)).map(|(number, _)| (Kind::Instance, *number)),
+                Struck::Group(group) => Some((Kind::TGroup, *group as u32)),
+            };
+            self.struck.borrow_mut().extend(struck.map(|(kind, number)| (kind, number, *attr)));
         }
         self.roll.tick();
         self.behind = frame.follow_view().unwrap_or(self.behind);
@@ -1339,7 +1343,7 @@ impl EventRuntime {
                         let id = self.instance_id(signal_index, desc)?;
                         Some(Val::Around(self.around.get(&id).copied().unwrap_or(0)))
                     }
-                    (Kind::Instance, STRUCK, Id::Desc(_) | Id::Object(_)) => {
+                    (Kind::Instance, STRUCK | FORCED, Id::Desc(_) | Id::Object(_)) => {
                         let id = self.object_id(signal_index, id)?;
                         Some(Val::Num(i32::from(self.struck.borrow_mut().remove(&(Kind::Instance, id, *attr)))))
                     }
@@ -1385,6 +1389,10 @@ impl EventRuntime {
                         }
                         let id = read_i16(&self.data, entry.checked_add(2)?)? as u16;
                         self.signal_blocks.get(&id).map(|flag| Val::Num(*flag))
+                    }
+                    (Kind::TGroup, FORCED, Id::Desc(desc)) => {
+                        let group = self.terrain_group(signal_index, desc)? as u32;
+                        Some(Val::Num(i32::from(self.struck.borrow_mut().remove(&(Kind::TGroup, group, *attr)))))
                     }
                     (Kind::TGroup, attr, Id::Desc(desc)) => {
                         let (flags, of) = group_flags(attr)?;
@@ -2028,6 +2036,15 @@ mod tests {
         assert_eq!(read(&events), Some(Val::Num(0)));
         events.struck.borrow_mut().insert((Kind::Instance, 5, STRUCK));
         assert_eq!([read(&events), read(&events)], [Some(Val::Num(1)), Some(Val::Num(0))]);
+        // The force bolt leaves its own mark, on parts of the level too.
+        events.data[0x2C..0x30].copy_from_slice(&0x70u32.to_le_bytes());
+        (events.data[0x70], events.data[0x72]) = (4, 7);
+        events.terrain = vec![TerrainGroup::new(3, 0), TerrainGroup::new(7, 0)];
+        for (kind, number, desc) in [(Kind::Instance, 5, 2), (Kind::TGroup, 1, 3)] {
+            let force = Val::Attr { target: Box::new(Val::Obj(kind, Id::Desc(desc))), attr: FORCED, inline: Vec::new() };
+            events.struck.borrow_mut().insert((kind, number, FORCED));
+            assert_eq!([0, 1].map(|_| events.resolve(&force, 0, 0, [0; 3])), [Some(Val::Num(1)), Some(Val::Num(0))], "{kind:?}");
+        }
         events.placed.insert(5, Placed { slot: 9, name: "bell".into(), rotation: [0; 3], campath: None });
         for way in [5, 0, 7, 259] {
             events.order_cast(5, 0x04, &Val::Num(way));

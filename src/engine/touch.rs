@@ -1,6 +1,7 @@
 //! What Raziel's blows touch, and what a script breaks (`docs/notes/struck-things.md`).
 
 use crate::engine::live::LiveId;
+use crate::engine::movers::Shape;
 use crate::engine::shatter::Splinters;
 use crate::object;
 use crate::pose;
@@ -10,6 +11,8 @@ use crate::pose;
 pub struct Touch {
     /// Its spheres that do not strike, in the resting model: middle and radius.
     pub spheres: Vec<([i32; 3], i32)>,
+    /// What it is solid with.
+    pub shape: Shape,
     pub splinters: Option<Splinters>,
     /// It goes to pieces even when a script only takes it away.
     pub fragile: bool,
@@ -19,6 +22,8 @@ pub struct Touch {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Struck {
     Object(LiveId),
+    /// A terrain group, by its place among the groups.
+    Group(usize),
 }
 
 /// The flag of an object header behind [`Touch::fragile`].
@@ -38,7 +43,7 @@ impl Touch {
             Some(([0, 1, 2].map(|axis| bone[axis] + sphere.centre[axis]), sphere.radius))
         });
         let splinters = object::object_view(bytes).and_then(|(data, _)| splinters(data));
-        Self { spheres: spheres.collect(), splinters, fragile: object::header_flags(bytes) & FRAGILE != 0 }
+        Self { spheres: spheres.collect(), shape: object::solid_triangles(bytes).into(), splinters, fragile: object::header_flags(bytes) & FRAGILE != 0 }
     }
 
     /// Whether one of `hands` touches it where it is.

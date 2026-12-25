@@ -56,6 +56,15 @@ pub struct Mover {
     between: Option<[i64; 2]>,
 }
 
+/// The triangles of `shape` at a place, turned.
+pub fn solid(shape: &Shape, at: [i32; 3], rotation: [i16; 3]) -> CollisionMesh {
+    let mut points: Vec<[f32; 3]> = shape.iter().flatten().map(|point| point.map(|axis| axis as f32)).collect();
+    pose::turn_placed(points.iter_mut(), rotation);
+    let points: Vec<[i32; 3]> = points.iter().map(|point| [0, 1, 2].map(|axis| point[axis].round() as i32 + at[axis])).collect();
+    let faces: Vec<[u32; 3]> = (0..shape.len() as u32).map(|face| [3 * face, 3 * face + 1, 3 * face + 2]).collect();
+    CollisionMesh::from_room_triangles(&points, &faces)
+}
+
 impl Mover {
     pub fn new(path: Arc<ObjectPath>, header: u32, shape: Shape, home: [i32; 3], rotation: [i16; 3]) -> Self {
         let (playing, repeats) = (header & WAITS == 0, path.repeats);
@@ -109,11 +118,7 @@ impl Mover {
 
     /// Its triangles where it is.
     pub fn solid(&self, at: [i32; 3], rotation: [i16; 3]) -> CollisionMesh {
-        let mut points: Vec<[f32; 3]> = self.shape.iter().flatten().map(|point| point.map(|axis| axis as f32)).collect();
-        pose::turn_placed(points.iter_mut(), rotation);
-        let points: Vec<[i32; 3]> = points.iter().map(|point| [0, 1, 2].map(|axis| point[axis].round() as i32 + at[axis])).collect();
-        let faces: Vec<[u32; 3]> = (0..self.shape.len() as u32).map(|face| [3 * face, 3 * face + 1, 3 * face + 2]).collect();
-        CollisionMesh::from_room_triangles(&points, &faces)
+        solid(&self.shape, at, rotation)
     }
 
     /// Do what a script asks. True when that moves the object at once.

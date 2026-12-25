@@ -250,6 +250,11 @@ impl Block {
         CollisionMesh::from_room_triangles(&points, &faces)
     }
 
+    /// Whether it slides when it is pushed.
+    pub fn slides(&self) -> bool {
+        self.kind & PUSHED != 0
+    }
+
     /// Whether `other`, a block's base, stands on top of this one.
     pub fn carries(&self, other: [i32; 3]) -> bool {
         let base = self.base();
