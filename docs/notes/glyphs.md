@@ -82,17 +82,43 @@ camera: 60 frames at half strength.
 - Fire also burns the two objects with the flag `0x4000` at `+0x06` of their physical
   record: the eggs `eggsac` and `wcegg`.
 
-## 5. In the engine
+## 5. On the screen
+
+Lengths are lines, 240 to the height of the picture. `src/engine/glyph_display.rs`
+has what shows, `src/engine/display.rs` draws it.
+
+| Fact | Status |
+|---|---|
+| The ring's middle is 448 units over Raziel's feet, but never over line 72 nor under 168 | CONFIRMED |
+| It grows by 512 of 4096 a frame and closes as fast. Its size is the square of that | CONFIRMED |
+| 150 to each side, and an eighth of that up and down. The chosen one is in front, below | CONFIRMED |
+| Half the size of a picture: the first `i16` of `glphicon` (31) times `max(0x600, 2 * (0x800 - angle to the front))`, over `0x2000`: 15 in front, 5 at the back | CONFIRMED |
+| Pictures: `TEX/34002.DDS` has the shift, stone and water, `34003.DDS` sound, fire, sunlight and force, four squares in each | CONFIRMED; which files: OBSERVED |
+| Each has four colours, for its corners, from `+0x1C` of the block, 16 bytes for each. They are light that is added to the picture | CONFIRMED |
+| One that he cannot use now, for the realm or the energy, is (32, 32, 32) | CONFIRMED |
+| One that he does not have is the round light of the particles, half as big, in the eighth colours | CONFIRMED |
+| His energy comes in from the left to 24 from the side: `TEX/34001.DDS`, 32 to each side, on line 23, and the number 38 on from there on line 32. The cost of the chosen power goes before it: `4/20` | CONFIRMED |
+| It goes half of the way in a frame, at most 12 | CONFIRMED |
+| The number is dark, (32, 32, 48) of 128, when he has all the energy that he can have | CONFIRMED |
+| It also shows for 30 frames when he takes energy, or room for it | CONFIRMED |
+| The compass is hidden while the ring is open and in those 30 frames. After them it comes back by 16 of 255 a frame | CONFIRMED |
+
+The original also lays a sheet over the picture whose colour goes from 6 of 255 to 0
+as the ring grows. How it is mixed was not read; ours has none.
+
+## 6. In the engine
 
 - `Ring`, `Rite` (what he does) and `Wave`. The light of the wave is a ring of
   [particles](particles.md) §6 with its own numbers.
 - `FrameState::tick_ring` runs before everything else of a tick, and ends the tick
   while the ring is open.
 - `MonsterBrain::enchant` is the table of §4. `Shine::stone` makes a body grey.
-- `--input-script` has the button `glyphs`.
+- `Tab`, or the view button of a pad, opens and closes the ring. `--input-script` has
+  the button `glyphs`.
 
 ## Limits
 
+- In a pause the original also shows the energy.
 - The clip of the shift comes after the shift has begun, as there. The `shift` button
   of `--input-script` still shifts without it.
 - The hum while he uses force and sound, and the light on a monster that water, fire

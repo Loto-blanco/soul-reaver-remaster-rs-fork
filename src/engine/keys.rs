@@ -189,7 +189,7 @@ impl Action {
             Self::Devour => InputButton::Devour,
             Self::Aim => InputButton::Throw,
             Self::Crouch => InputButton::Crouch,
-            Self::Glyphs => InputButton::Shift,
+            Self::Glyphs => InputButton::Glyphs,
             Self::Sneak => InputButton::Sneak,
             Self::Map | Self::Look => return None,
         })

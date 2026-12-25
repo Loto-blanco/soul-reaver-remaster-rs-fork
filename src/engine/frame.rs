@@ -809,6 +809,8 @@ pub struct FrameState {
     pub(super) player_abilities: u32,
     /// What he has for the glyphs.
     pub(super) energy: Energy,
+    /// The tick in which he last took some.
+    pub(super) took_energy: Option<u64>,
     /// His run in circles, and what he has just gone around twice.
     circling: crate::engine::constrict::Circling,
     circled: Vec<(LiveId, i32)>,
@@ -979,6 +981,7 @@ impl FrameState {
             let_go_of_wall: false,
             player_abilities: 0,
             energy: Energy::default(),
+            took_energy: None,
             circling: Default::default(),
             circled: Vec::new(),
             player_use: None,
@@ -1707,6 +1710,16 @@ impl FrameState {
                 && PLANAR_PORTALS.iter().any(|name| object.name.eq_ignore_ascii_case(name))
                 && at_portal(position, object.position)
         })
+    }
+
+    /// What he has for the powers of the glyphs.
+    pub fn energy(&self) -> Energy {
+        self.energy
+    }
+
+    /// The tick in which he last took some.
+    pub fn took_energy(&self) -> Option<u64> {
+        self.took_energy
     }
 
     /// He goes over to the other realm, if he can.

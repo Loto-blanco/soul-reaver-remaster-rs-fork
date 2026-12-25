@@ -32,10 +32,10 @@ impl FrameState {
         slot == glyphs::SHIFT || self.player_abilities & glyphs::ability(slot) != 0
     }
 
-    /// Whether he can use a power now.
-    pub fn can_use(&self, slot: usize) -> bool {
+    /// Whether he has a power, it works here and he has its energy.
+    pub fn is_ready(&self, slot: usize) -> bool {
         let here = slot == glyphs::SHIFT || self.realm.player_plane() == Plane::Material && self.player_swim.is_none();
-        here && self.has_power(slot) && self.energy.now >= glyphs::cost(slot) && self.wave.is_none()
+        here && self.has_power(slot) && self.energy.now >= glyphs::cost(slot)
     }
 
     /// The ring: while it is open the world stands still. Returns whether it does.
@@ -57,7 +57,7 @@ impl FrameState {
         }
         ring.tick();
         if self.current_input.is_pressed(InputButton::Action) {
-            if self.can_use(ring.slot) {
+            if self.is_ready(ring.slot) && self.wave.is_none() {
                 self.use_power(ring.slot);
                 return false;
             }

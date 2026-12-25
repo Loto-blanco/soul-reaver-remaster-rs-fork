@@ -243,6 +243,17 @@ impl TitleView {
         self.cuts(shapes, 1, &cuts, place.square(left, middle[1]), [size * place.line; 2], colour);
     }
 
+    /// Letters of the menus with their upper left corner at `at`.
+    pub(super) fn gothic(&mut self, shapes: &mut Vec<Shape>, painter: &egui::Painter, text: &str, at: Pos2, place: Place, colour: Color32) {
+        if self.letters.gothic.writes(text) {
+            let (cuts, _) = self.letters.gothic.lay(text);
+            self.cuts(shapes, 0, &cuts, at, [place.line * NARROW, place.line], colour);
+        } else {
+            let lines = painter.layout_no_wrap(text.to_string(), FontId::proportional(11.0 * place.line), colour);
+            shapes.push(Shape::galley(at, lines, colour));
+        }
+    }
+
     /// The lines of a menu from its top down. Its left, top, right and bottom.
     fn menu(&mut self, shapes: &mut Vec<Shape>, painter: &egui::Painter, place: Place, lines: &[(String, Look)], [middle, top, width]: [f32; 3]) -> [f32; 4] {
         let mut y = top;
