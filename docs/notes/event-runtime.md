@@ -150,6 +150,9 @@ has an answer, so the slot fails.
 | `player.97 == unit` | he is in that unit, asked by the units around too | CONFIRMED |
 | `player.13 == n` | bit `n` of what he does now: 5 the start of a running jump, 9 takes hold of a block, 10 holds or moves it, 18 swims, 25 faces an enemy (not answered yet), 29 strikes, 31 looks through a warp gate | CONFIRMED |
 | `player.9F` | his health is full | CONFIRMED |
+| `player.89 == n` | he has ability `n` ([abilities](abilities.md)). The six levels of the glyphs ask it, and `nightb5` for the running in circles | CONFIRMED |
+| `player.12 == n` | how deep he is: `64` at the surface, `16` deep under it, `32` over it ([swimming](swimming.md) §1). `aluka6` and `aluka27` ask it to teach him to dive | CONFIRMED |
+| `player.A1` | he has something in his hand, besides the Soul Reaver. The original gives 1, 2 or 3 by its kind, but only `pillars9` asks, and only whether it is 0 | CONFIRMED |
 | `game.9B == n` | bit `n` of what he did at least once: 12 ate a soul (also set when the game does not start in an `under*` unit), 15 ran out of spectral health; the rest below | CONFIRMED |
 | `game.9A == n` | bit `n` of what he could do here (below) | CONFIRMED |
 | `game.9D == n` | the number of the advice on the screen, `-1` without one | CONFIRMED |

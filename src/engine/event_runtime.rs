@@ -1315,6 +1315,10 @@ impl EventRuntime {
                         let turned = self.turned.get(&id).copied().or_else(|| self.placed.get(&id).map(|placed| placed.rotation));
                         turned.map(|rotation| Val::Facing(rotation, None))
                     }
+                    (Kind::Instance, 0x12, Id::Player) => Some(Val::Bits(self.view.water)),
+                    (Kind::Instance, 0x89, Id::Player) => Some(Val::Flags(self.view.abilities)),
+                    // The original tells three kinds of things apart; no level does.
+                    (Kind::Instance, 0xA1, Id::Player) => Some(Val::Num(i32::from(self.view.carries))),
                     (Kind::Instance, 0x13, Id::Player) => Some(Val::Flags(self.view.doing)),
                     (Kind::Instance, 0x2B, Id::Player) => Some(Val::Group(self.ground)),
                     (Kind::Instance, 0x97, Id::Player) => self.view.unit.map(|unit| Val::Num(unit.into())),
@@ -1864,7 +1868,10 @@ pub(crate) mod tests {
         assert!(him(&events, 0x2B, group()));
         events.ground = Some(8);
         assert!(!him(&events, 0x2B, group()));
-        events.view = PlayerView { unit: Some(-9231), doing: PlayerView::SWIMS, done: PlayerView::FED, near: 1 << 3, full: true, ..PlayerView::default() };
+        events.view = PlayerView { unit: Some(-9231), doing: PlayerView::SWIMS, done: PlayerView::FED, near: 1 << 3, full: true, abilities: 1 << 22, water: PlayerView::AT_SURFACE, ..PlayerView::default() };
+        assert!(him(&events, 0x89, StepOp::PushConst(22)) && !him(&events, 0x89, StepOp::PushConst(19)));
+        assert!(him(&events, 0x12, StepOp::PushConst(64)) && !him(&events, 0x12, StepOp::PushConst(16)));
+        assert!(him(&events, 0xA1, StepOp::PushConst(0)));
         assert!(him(&events, 0x97, StepOp::PushObj { index: 3, kind: Kind::Ins1 }));
         assert!(him(&events, 0x13, StepOp::PushConst(18)));
         assert!(!him(&events, 0x13, StepOp::PushConst(0)), "a number names a flag");

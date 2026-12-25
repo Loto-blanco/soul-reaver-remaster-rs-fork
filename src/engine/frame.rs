@@ -142,6 +142,12 @@ pub struct PlayerView {
     pub near: u32,
     /// Whether his health is full.
     pub full: bool,
+    /// What he can do (`docs/notes/abilities.md`).
+    pub abilities: u32,
+    /// Whether there is something in his hand.
+    pub carries: bool,
+    /// Bits of where he is in the water (`docs/notes/swimming.md` §1).
+    pub water: i32,
     /// Where he is, in the coordinates of the unit that asks. A unit that is
     /// not next to his does not see him.
     pub at: Option<[i32; 3]>,
@@ -158,6 +164,9 @@ impl PlayerView {
     pub const WARPS: u32 = 1 << 31;
     pub const FED: u32 = 1 << 12;
     pub const PERISHED: u32 = 1 << 15;
+    pub const DEEP: i32 = 0x10;
+    pub const OVER_WATER: i32 = 0x20;
+    pub const AT_SURFACE: i32 = 0x40;
 }
 
 /// The clip Raziel's jump, fall or glide state switches to
@@ -251,7 +260,7 @@ use crate::engine::hint::Hint;
 use crate::engine::daytime::{Daytime, Phase};
 use crate::level::{TerrainGroup, Who};
 use crate::engine::blocks::{self, Block, Hold};
-use crate::engine::pickups::{Gift, Pickup};
+use crate::engine::pickups::{Energy, Pickup};
 use crate::engine::movers::Mover;
 use crate::engine::picture::{Fade, Shake};
 use crate::engine::cast::{Cast, CastOrder, Manner};
@@ -791,7 +800,9 @@ pub struct FrameState {
     climb_plays: u64,
     let_go_of_wall: bool,
     /// His ability bits; the Lost Levels and the demo give him a fixed set.
-    player_abilities: u32,
+    pub(super) player_abilities: u32,
+    /// What he has for the glyphs.
+    pub(super) energy: Energy,
     /// His run in circles, and what he has just gone around twice.
     circling: crate::engine::constrict::Circling,
     circled: Vec<(LiveId, i32)>,
@@ -815,7 +826,7 @@ pub struct FrameState {
     /// The time of day, which the unit he is in gives to the others.
     day: Daytime,
     /// Raziel's health, which gates and forces the realm shift.
-    player_health: crate::engine::player_health::Health,
+    pub(super) player_health: crate::engine::player_health::Health,
     /// The player as the monsters of this unit see him from the next one
     /// (`engine::region`), and the damage they did to him.
     guest: Option<Prey>,
@@ -958,6 +969,7 @@ impl FrameState {
             climb_plays: 0,
             let_go_of_wall: false,
             player_abilities: 0,
+            energy: Energy::default(),
             circling: Default::default(),
             circled: Vec::new(),
             player_use: None,
@@ -2307,16 +2319,10 @@ impl FrameState {
         self.player_sight_point
     }
 
-    pub(super) fn take_pickup(&mut self, id: LiveId, gift: Gift) {
-        let plane = self.realm.player_plane();
-        match gift {
-            Gift::Piece => {
-                self.player_health.piece(plane);
-                self.pickups.remove(&id);
-                self.despawn_queue.push(id);
-            }
-            Gift::Fill => self.player_health.fill(plane),
-        }
+    /// It was taken.
+    pub(super) fn forget_pickup(&mut self, id: LiveId) {
+        self.pickups.remove(&id);
+        self.despawn_queue.push(id);
     }
 
     /// Make the spawn queued last a fire that lights torches, or a weapon stuck
@@ -2419,7 +2425,7 @@ impl FrameState {
             done |= PlayerView::PERISHED;
         }
         let full = self.player_health.is_full(self.realm.player_plane());
-        self.guest_view.unwrap_or(PlayerView { unit: self.world.level.unit_id, doing, done, near: self.near(), full, at: self.player_position(), word: controller_word(self) })
+        self.guest_view.unwrap_or(PlayerView { unit: self.world.level.unit_id, doing, done, near: self.near(), full, abilities: self.player_abilities, carries: self.player_held.is_some(), water: self.water_word(), at: self.player_position(), word: controller_word(self) })
     }
 
     /// The terrain group of the floor he stands on. In the air there is none.
@@ -4669,6 +4675,18 @@ impl FrameState {
         let gait = swim.stroke.gait(swims);
         let clip = PlayerClip::looped(gait.clips[0], gait.blend);
         Some(PlayerClip { serial: swim.play.serial(), sections: Some(gait.clips), ..clip })
+    }
+
+    /// How deep his bone 1 is, for the scripts.
+    fn water_word(&self) -> i32 {
+        use crate::engine::swim::TREAD_DEPTH;
+        let under = self.world.level.water.zip(self.player_position()).map(|(water, at)| water - at[UP] - self.player_moves.pelvis);
+        match under {
+            Some(under) if under > SWIM_DEPTH => PlayerView::DEEP,
+            Some(under) if (1..TREAD_DEPTH).contains(&under) => PlayerView::AT_SURFACE,
+            Some(under) if under >= 0 => 0,
+            _ => PlayerView::OVER_WATER,
+        }
     }
 
     /// Swimming (`docs/notes/swimming.md`): with the swim ability, in
@@ -7717,7 +7735,8 @@ pub(crate) mod tests {
 
     #[test]
     fn five_pieces_of_health_make_another_bar() {
-        use super::{Gift, Pickup};
+        use super::Pickup;
+        use crate::engine::pickups::Gift;
         use crate::engine::realm::Plane;
         let mut frame = FrameState::new(world_with_floor(0, 0));
         run(&mut frame, 0, 10);
