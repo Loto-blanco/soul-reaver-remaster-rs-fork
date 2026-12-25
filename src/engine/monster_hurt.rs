@@ -105,6 +105,8 @@ pub struct Blow {
     /// How far it pushes back, and in how many 1/30 s frames.
     pub push_distance: i64,
     pub push_frames: i64,
+    /// It sets it on fire: the Soul Reaver of the forge.
+    pub fire: bool,
 }
 
 /// What a monster remembers of its wounds.
@@ -142,6 +144,8 @@ pub struct Hurt {
     placed: bool,
     /// Dead, it is getting up again.
     rising: bool,
+    /// The Soul Reaver finished it: its body breaks when it is dead.
+    torn: bool,
 }
 
 impl Hurt {
@@ -194,6 +198,36 @@ impl MonsterBrain {
         let busy = self.defeated() || self.falls() || matches!(self.state(), GRABBED | THROWN | IMPACT | BREAK_HOLD | LANDING);
         let unaware = self.sensed().is_none() || self.state() == 24;
         !self.setup.boss && !busy && !self.entry_pending() && (self.state() == STUNNED || unaware)
+    }
+
+    /// The Soul Reaver finishes it: a human always, a vampire while it cannot heal
+    /// after a stun, which is longer than it lies stunned.
+    pub fn open_to_the_reaver(&self) -> bool {
+        let busy = self.defeated() || self.falls() || matches!(self.state(), GRABBED | THROWN | IMPACT | BREAK_HOLD | LANDING);
+        let weak = self.setup.model_flags & VAMPIRE != 0 && self.clock() < self.hurt.weak_until;
+        !self.setup.boss && !busy && self.hurt.cause.is_none() && (self.mortal() || weak)
+    }
+
+    /// `0x1000023`: he begins to finish it, and it stands stunned.
+    pub fn quail(&mut self) {
+        (self.hurt.blow, self.hurt.push) = (None, (0, 0, 0));
+        self.switch(STUNNED);
+    }
+
+    /// The same message with its blow: it is torn. Returns whether it counted.
+    pub fn tear(&mut self) -> bool {
+        if self.defeated() || self.hurt.cause.is_some() {
+            return false;
+        }
+        self.hurt.lost = self.combat().map_or(0, |combat| combat.health) << 12;
+        self.hurt.torn = true;
+        self.switch(DYING);
+        true
+    }
+
+    /// Its body breaks now.
+    pub fn breaks(&self) -> bool {
+        self.hurt.torn && self.lifeless()
     }
 
     /// `0x100000A`: he runs it through, `facing` him.
@@ -486,6 +520,9 @@ impl MonsterBrain {
         if state != REELING {
             self.hurt.lost = self.combat().map_or(0, |combat| combat.health) << 12;
         }
+        if blow.fire {
+            self.hurt.burns_until = self.clock() + BURNING;
+        }
         self.hurt.blow = Some(blow);
         // A hit also tells it where the attacker is.
         let (distance, local) = perception::relative(position, self.facing(), blow.from);
@@ -549,6 +586,12 @@ impl MonsterBrain {
                 self.react(position, true);
             }
             DYING if self.hurt.cause.is_some() => self.enter_agony(),
+            DYING if self.hurt.torn => {
+                self.fight.play = None;
+                if !self.play_action(FALL, false) {
+                    self.stand();
+                }
+            }
             SKEWERED => {
                 self.fight.play = None;
                 self.hurt.free_at = self.clock() + LET_GO;
@@ -633,6 +676,7 @@ impl MonsterBrain {
                 self.hurt.pinned = true;
                 self.fall_dead();
             }
+            DYING if self.hurt.torn => self.switch(DEAD),
             // The world kills it: it writhes, falls over when its time has
             // passed, and lies dead when that clip ends.
             DYING if self.hurt.cause.is_some() => {
@@ -684,7 +728,7 @@ pub(crate) mod tests {
     }
 
     fn blow(y: i32, damage: i64) -> Blow {
-        Blow { from: [0, y, 0], damage, push_distance: 200, push_frames: 10 }
+        Blow { from: [0, y, 0], damage, push_distance: 200, push_frames: 10, fire: false }
     }
 
     fn run(brain: &mut MonsterBrain, position: &mut [i32; 3], ticks: usize) -> Vec<i32> {

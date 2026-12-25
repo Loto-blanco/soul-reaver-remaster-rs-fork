@@ -180,7 +180,8 @@ ignored by a dead one, and only one counts per frame.
 | none | `sluagh`, `vwraith` | 16, their own version (§8b): they flee |
 
 So **bare hands never kill a vampire**. They stun it, and something else has to
-finish it.
+finish it: a staff (`weapons.md`), the Soul Reaver (`soul-reaver.md` §5) or the world
+(`vampire-deaths.md`).
 
 - **The blow.** From the front the monster turns to the attacker, plays action 0
   and is pushed back. From behind it plays action 1 and is pushed ahead. The

@@ -213,7 +213,7 @@ mod tests {
         let moves = std::sync::Arc::make_mut(brain.setup.moves.as_mut().expect("moves"));
         moves.variants[0].flee_turn = 240;
         moves.variants[0].enums[SUCKED] = 1;
-        let blow = Blow { from: [0, -400, 0], damage: 0x2000, push_distance: 0, push_frames: 0 };
+        let blow = Blow { from: [0, -400, 0], damage: 0x2000, push_distance: 0, push_frames: 0, fire: false };
         assert!(brain.take_blow([0; 3], blow));
         (brain, [0; 3])
     }
@@ -230,7 +230,7 @@ mod tests {
         run(&mut brain, &mut at, &prey(-400), 100);
         assert!(at[1] > from[1] + 500, "away from him: {from:?} {at:?}");
         assert!(brain.weak(), "it does not heal");
-        let blow = Blow { from: [0; 3], damage: 0x2000, push_distance: 0, push_frames: 0 };
+        let blow = Blow { from: [0; 3], damage: 0x2000, push_distance: 0, push_frames: 0, fire: false };
         assert!(!brain.take_blow(at, blow), "no blow reaches it");
     }
 

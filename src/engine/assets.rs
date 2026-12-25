@@ -175,15 +175,22 @@ impl ImmediateSource {
     }
 }
 
-impl AssetSource for ImmediateSource {
-    fn load(&self, request: &AssetRequest) -> Result<AssetCompletion, AssetError> {
-        let candidates = suffix_key(&request.name).and_then(|key| self.by_suffix.get(&key));
-        let archived = candidates
+impl ImmediateSource {
+    /// The archived bytes of the objects with this name.
+    fn named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = Vec<u8>> + 'a {
+        let candidates = suffix_key(name).and_then(|key| self.by_suffix.get(&key));
+        candidates
             .into_iter()
             .flatten()
             .filter_map(|&index| self.entries.get(index))
             .filter_map(|entry| bigfile::read_entry(&self.path, entry).ok())
-            .filter(|bytes| object::parse_object(bytes).is_ok_and(|model| model.name.eq_ignore_ascii_case(&request.name)));
+            .filter(move |bytes| object::parse_object(bytes).is_ok_and(|model| model.name.eq_ignore_ascii_case(name)))
+    }
+}
+
+impl AssetSource for ImmediateSource {
+    fn load(&self, request: &AssetRequest) -> Result<AssetCompletion, AssetError> {
+        let archived = self.named(&request.name);
         // The cut and the demo levels place models that only exist as files.
         let loose = std::iter::once_with(|| crate::loose::object_bytes(&self.path, &request.name)).flatten();
         for bytes in archived.chain(loose) {
@@ -199,7 +206,11 @@ impl AssetSource for ImmediateSource {
                 .map(|monster| monster.with_eye(&model).with_moves(&self.path, &bytes, &model));
             let moves = (class == RenderClass::Raziel)
                 .then(|| crate::player_moves::PlayerMoves::load(&self.path, &bytes, &model))
-                .flatten();
+                .flatten()
+                .map(|moves| {
+                    let blade = self.named(crate::engine::reaver::OBJECT).find_map(|bytes| crate::engine::reaver::Blade::read(&bytes));
+                    crate::player_moves::PlayerMoves { blade, ..moves }
+                });
             let switch = crate::switch_data::SwitchModel::load(&self.path, &bytes, &model).map(std::sync::Arc::new);
             let fixture = crate::switch_data::Fixture::load(&self.path, &bytes, &model).map(std::sync::Arc::new);
             let weapon = crate::engine::weapons::weapon_of(&bytes).map(|weapon| weapon.with_edges(&model, &object::spheres(&bytes)));

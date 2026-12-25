@@ -133,7 +133,7 @@ impl Soul {
 /// Raziel's soul suck state (`StateHandlerSoulSuck`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
-    Draw,
+    Draw { armed: bool },
     Hold,
     Gulp,
     Close,
@@ -151,7 +151,8 @@ pub struct Devour {
 impl Stage {
     pub fn gait(self, devours: &Devours) -> &Gait {
         match self {
-            Stage::Draw => &devours.draw,
+            Stage::Draw { armed: false } => &devours.draw,
+            Stage::Draw { armed: true } => &devours.armed,
             Stage::Hold => &devours.hold,
             Stage::Gulp => &devours.gulp,
             Stage::Close => &devours.close,
@@ -160,9 +161,11 @@ impl Stage {
 }
 
 impl Devour {
-    pub fn start(devours: &Devours, serial: u64) -> Self {
-        let gait = &devours.draw;
-        Self { stage: Stage::Draw, play: Play::new(gait.clips[1], &gait.motion, false, serial), blend: gait.blend, plays: serial }
+    /// `armed` is whether he has something in his hand, or the Soul Reaver.
+    pub fn start(devours: &Devours, armed: bool, serial: u64) -> Self {
+        let stage = Stage::Draw { armed };
+        let gait = stage.gait(devours);
+        Self { stage, play: Play::new(gait.clips[1], &gait.motion, false, serial), blend: gait.blend, plays: serial }
     }
 
     fn switch(&mut self, devours: &Devours, stage: Stage, blend: u8) {
@@ -177,7 +180,7 @@ impl Devour {
     /// From the draw's event on, the souls near him fly to him.
     pub fn sucking(&self) -> bool {
         match self.stage {
-            Stage::Draw => self.play.time() >= DEVOUR_FROM,
+            Stage::Draw { armed } => self.play.time() >= DEVOUR_FROM[usize::from(armed)],
             Stage::Hold | Stage::Gulp => true,
             Stage::Close => false,
         }
@@ -200,7 +203,7 @@ impl Devour {
             return true;
         }
         match self.stage {
-            Stage::Draw if self.play.ended => self.switch(devours, Stage::Hold, devours.hold.blend),
+            Stage::Draw { .. } if self.play.ended => self.switch(devours, Stage::Hold, devours.hold.blend),
             Stage::Gulp if self.play.ended => self.switch(devours, Stage::Hold, 8),
             Stage::Close => return !self.play.ended,
             _ => {}

@@ -87,6 +87,10 @@ A held weapon hangs from bone 49 of his model. The original starts a linked
 object's transform from the matrix of its holder's bone, so the weapon takes
 the bone's place and turn. Its own angles do not count while it is held.
 
+**It hangs by its bone 3** (CONFIRMED): that point of the weapon, not its foot, is in
+his hand. In the staffs it is 419 to 440 up, in `stick` 392, in `hndtrch` 46, in the
+urns 178 to 200. Thrown, the weapon leaves from there too.
+
 ## 4. Putting it down
 
 The original enters the put-down state from the crouch: crouching while
@@ -380,6 +384,8 @@ Picking up was checked in `skinnr4` with the script
 - Pressing the button at a vampire that is neither stunned nor unaware makes
   the original play clip 72, a failed try. We attack.
 - The blood is not drawn.
+- When only the foot of a long weapon is beyond a wall as he throws, the weapon
+  leaves with its foot at his hand (INFERRED).
 - When his hand is beyond a wall as he throws, the weapon drops at his feet
   (INFERRED; the original pushes it back out of the wall).
 - Bosses are never finished by a staff (INFERRED).

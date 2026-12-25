@@ -843,9 +843,16 @@ impl SceneAssets {
         }
 
         let debris = std::mem::take(&mut self.debris);
-        for Debris { wreck, unit, shift, part } in &debris {
-            let Some(mut mesh) = self.object_mesh(&wreck.object.name) else { continue };
-            crate::pose::turn_placed(mesh.positions.iter_mut(), wreck.object.rotation);
+        for Debris { wreck, unit, shift, part, pose } in &debris {
+            // A body already looks where it looked.
+            let posed = pose.as_ref().and_then(|pose| self.posed_mesh(&wreck.object.name, pose.yaw_binary, pose.animation.as_deref()));
+            let Some(mesh) = posed.or_else(|| {
+                let mut mesh = self.object_mesh(&wreck.object.name)?;
+                crate::pose::turn_placed(mesh.positions.iter_mut(), wreck.object.rotation);
+                Some(mesh)
+            }) else {
+                continue;
+            };
             let mut whole = remap_mesh(&mesh, &mut material_pages, &mut page_indices);
             let look = unit.as_ref().and_then(|name| rooms.get(name)).map(|look| (look, *shift));
             if unit.is_none() || look.is_some() {

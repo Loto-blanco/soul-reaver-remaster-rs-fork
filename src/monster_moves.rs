@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::engine::shatter::Splinters;
 use crate::object;
 use crate::pose::PoseMatrix;
 use crate::sra::SraAnimation;
@@ -16,6 +17,7 @@ const ANIM_LIST: usize = 0x40;
 /// What it plays in his grip: caught, struggling, breaking free.
 const GRIP_ACTIONS: [usize; 3] = [4, 14, 15];
 const VARIANT_LIST: usize = 0x30;
+const SPLINTERS: usize = 0x4C;
 /// In a variant: its sun, fire, water and impaling bytes.
 const VULNS: usize = 0x38;
 /// In a variant: its spike aim (six `i16`).
@@ -210,6 +212,8 @@ pub struct MonsterMoves {
     pub bleeds: [usize; 2],
     /// Where it burns.
     pub burns: BurningBones,
+    /// How its body breaks when the Soul Reaver finishes it.
+    pub splinters: Option<Splinters>,
 }
 
 /// The bones of a burning body: `+0x1B`..`+0x1F` throw the flames, and a glow
@@ -326,7 +330,8 @@ impl MonsterMoves {
             })
             .collect();
         let bleeds = [usize::from(*data.get(record + 0x18)?), usize::from(*data.get(record + 0x22)?)];
-        Some(Self { attacks, variants, clips, body: object::body_spheres(bytes), pelvis, impaled_at, hung, bleeds, burns: BurningBones::read(data, record)? })
+        let splinters = u32_at(data, record + SPLINTERS).filter(|&at| at != 0).and_then(|at| Splinters::read(data, at));
+        Some(Self { splinters, attacks, variants, clips, body: object::body_spheres(bytes), pelvis, impaled_at, hung, bleeds, burns: BurningBones::read(data, record)? })
     }
 
     pub fn clip(&self, anim: usize) -> Option<&MonsterClip> {

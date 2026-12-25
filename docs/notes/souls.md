@@ -46,7 +46,8 @@ Time is in milliseconds. Speeds are per 1/30 s frame, as in the original.
 soul suck state.
 - His upper body plays clip 78 (blend 4), then clip 79 in a loop.
 - The other two sections stand.
-- With the Soul Reaver out, or something in his hand, the draw is clip 94.
+- With the Soul Reaver out, or something in his hand, the draw is clip 94,
+  whose event is at time 765.
 
 **Sucking.** Clip 78's event (type 2, value 3) at time 450 sets the sucking
 bit.
@@ -114,8 +115,7 @@ of a bar.
   - a soul flying back to its body (pulling the weapon out returns it at
     once);
   - the fade's transparency;
-  - the effects and the controller rumble;
-  - the Soul Reaver draw (clip 94).
+  - the effects and the controller rumble.
 - Sucking humans alive (their state 27) is not reproduced.
 - He stands while he sucks. Started from the walk, the original keeps his
   legs going.

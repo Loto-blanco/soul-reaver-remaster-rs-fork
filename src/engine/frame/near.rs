@@ -5,7 +5,7 @@ use super::{FrameState, PlayerView};
 use crate::engine::blocks;
 use crate::engine::hint::Hint;
 use crate::engine::realm::Plane;
-use crate::engine::weapons::TossStage;
+use crate::engine::weapons::{Means, TossStage};
 use crate::engine::player_health;
 
 /// Bits of both words. A bit of the first is on while he could do it here.
@@ -87,11 +87,9 @@ impl FrameState {
         let empty = self.player_held.is_none();
         mark(WEAPON, free && empty && material && !self.player_crouching && self.weapon_in_reach(at).is_some());
         mark(MONSTER, self.monster_in_reach(at));
-        mark(STUNNED, empty && material && self.monster_to_grab(at).is_some());
-        if let Some(weapon) = self.held_weapon().filter(|weapon| material && (weapon.pierces() || weapon.sets_fire()))
-            && self.monster_to_stab(at).is_some()
-        {
-            mark(if weapon.sets_fire() { TORCH } else { SPEAR }, true);
+        mark(STUNNED, empty && self.blade().is_none() && material && self.monster_to_grab(at).is_some());
+        if let Some(means) = self.means().filter(|&means| material && means != Means::Reaver && self.monster_to_stab(at, means).is_some()) {
+            mark(if means == Means::Torch { TORCH } else { SPEAR }, true);
         }
         mark(AIM, self.player_toss.is_some() && self.player_force.is_none());
         mark(FORCE, self.has_force());
@@ -133,8 +131,8 @@ impl FrameState {
         note(WEAPON, self.player_lift.as_ref().is_some_and(|lift| !lift.dropping));
         note(MONSTER, self.player_swing.is_some());
         note(STUNNED, self.player_grip.is_some());
-        note(SPEAR, self.player_stab.as_ref().is_some_and(|stab| !stab.torch));
-        note(TORCH, self.player_stab.as_ref().is_some_and(|stab| stab.torch));
+        note(SPEAR, self.player_stab.as_ref().is_some_and(|stab| stab.means == Means::Staff));
+        note(TORCH, self.player_stab.as_ref().is_some_and(|stab| stab.means == Means::Torch));
         note(FORCE, self.player_force.is_some());
         note(AIM, self.player_force.is_none() && self.player_toss.as_ref().is_some_and(|toss| toss.stage == TossStage::Throw));
     }

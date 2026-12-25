@@ -399,6 +399,14 @@ struct Burner {
     bones: Vec<[i32; 3]>,
 }
 
+/// What draws the Soul Reaver.
+#[derive(Clone)]
+struct Arm {
+    colours: reaver::Colours,
+    blade: reaver::Blade,
+    look: Look,
+}
+
 /// The particles of every unit in sight.
 #[derive(Default)]
 pub struct Flames {
@@ -408,8 +416,8 @@ pub struct Flames {
     /// The last attack of the player whose trail was started.
     attack: u64,
     chance: u32,
-    /// The colours and the sprite of the Soul Reaver, once they are asked for.
-    reaver: Option<Option<(reaver::Colours, Look)>>,
+    /// The Soul Reaver, once it is asked for.
+    reaver: Option<Option<Arm>>,
     /// The effects that clips started, and where: some shake the pad.
     shaken: Vec<([u8; 4], [i32; 3])>,
 }
@@ -435,8 +443,17 @@ impl Flames {
             }
         }
         // Only the unit he is in has an attack of his.
-        if let Some((attack, id, record)) = unit.player_trail().filter(|(attack, ..)| *attack != self.attack) {
+        if let Some((attack, id, mut record)) = unit.player_trail().filter(|(attack, ..)| *attack != self.attack) {
             self.attack = attack;
+            // The one of the Soul Reaver is of its blade, in the colour of its
+            // kind, whose bones come after his.
+            if let Some((kind, arm)) = unit.blade().zip(self.arm(assets).cloned())
+                && let Ok(object) = unit.live().get(id)
+                && let Some(bones) = assets.bones_in_world(object, poses.iter().find(|pose| pose.actor == id))
+            {
+                record.colours = [arm.colours.blade(kind), [0; 3]];
+                record.bones = record.bones.map(|bone| bone + bones.len());
+            }
             let trail = Trail::of(record).map(|trail| (id, Work::Trails(trail), 0));
             self.units.entry(name.to_string()).or_default().started.extend(trail);
         }
@@ -509,9 +526,15 @@ impl Flames {
                 continue;
             }
             let pose = poses.iter().find(|pose| pose.actor == id);
-            if let Some(bones) = assets.bones_in_world(object, pose) {
-                burners.push(Burner { id, works, bones });
+            let Some(places) = assets.bone_places(object, pose) else { continue };
+            let mut bones: Vec<_> = places.iter().map(|place| place.at).collect();
+            if unit.player() == Some(id)
+                && unit.blade().is_some()
+                && let Some((arm, hand)) = self.arm(assets).zip(places.get(reaver::BONE))
+            {
+                bones.extend(arm.blade.bones.iter().map(|bone| hand.point(bone.map(|side| side as f32)).map(|side| side.round() as i32)));
             }
+            burners.push(Burner { id, works, bones });
         }
         let passed = frame.saturating_sub(self.units.get(name).map_or(0, |burning| burning.frame));
         self.advance(name, frame, unit.realm().vertex_weight(), &burners);
@@ -766,15 +789,20 @@ impl Flames {
         streaks.chain(lights).chain(sweeps).map(move |shape| Beam { shape: shape.moved(shift), part })
     }
 
+    fn arm(&mut self, assets: &SceneAssets) -> Option<&Arm> {
+        let read = || {
+            let data = |name: &str| Some(object::object_view(&assets.object_bytes(name)?)?.0.to_vec());
+            let blade = reaver::Blade::read(&assets.object_bytes(reaver::OBJECT)?)?;
+            Some(Arm { colours: reaver::Colours::read(&data(reaver::OBJECT)?)?, blade, look: look(&data(COMMON)?, 0, 0)? })
+        };
+        self.reaver.get_or_insert_with(read).as_ref()
+    }
+
     /// The Soul Reaver on the arm of the Raziel of `unit`.
     pub fn reaver(&mut self, assets: &mut SceneAssets, unit: &FrameState, poses: &[ActorPose], shift: [i32; 3], part: Option<ScreenPart>) -> (Vec<Sprite>, Vec<Beam>) {
         let none = (Vec::new(), Vec::new());
         let Some((blade, player)) = unit.reaver().zip(unit.player()) else { return none };
-        let found = self.reaver.get_or_insert_with(|| {
-            let data = |name: &str| Some(object::object_view(&assets.object_bytes(name)?)?.0.to_vec());
-            Some((reaver::Colours::read(&data(reaver::OBJECT)?)?, look(&data(COMMON)?, 0, 0)?))
-        });
-        let Some((colours, look)) = found else { return none };
+        let Some(Arm { colours, look, .. }) = self.arm(assets) else { return none };
         let Some(object) = unit.live().get(player).ok().filter(|object| object.visible) else { return none };
         let Some(bones) = assets.bone_places(object, poses.iter().find(|pose| pose.actor == player)) else { return none };
         let squares = blade.squares(&bones, colours).into_iter().map(|(at, half, colour)| Sprite {

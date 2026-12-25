@@ -110,6 +110,14 @@ impl Swing {
             .collect()
     }
 
+    /// The same for the blade of the Soul Reaver, which any hand turns on.
+    pub fn blade(&self, moves: &PlayerMoves) -> Vec<([i32; 3], i32)> {
+        let Some((_, clip)) = self.record(moves).filter(|_| !self.landed) else { return Vec::new() };
+        let time = self.play.time();
+        let blade = moves.blade.as_ref().filter(|_| clip.open_hands(time) != 0);
+        blade.into_iter().flat_map(|blade| &blade.spheres).filter_map(|&(centre, radius)| Some((clip.blade_at(centre, time)?, radius))).collect()
+    }
+
     /// The bone of sphere `index` of [`Self::edges`].
     pub fn edge_bone(&self, moves: &PlayerMoves, weapon: &Weapon, index: usize) -> Option<usize> {
         let open = self.record(moves)?.1.open_hands(self.play.time());
@@ -134,7 +142,7 @@ impl Swing {
         self.landed = true;
         let (attack, _) = self.record(moves)?;
         let damage = weapon.map_or(attack.damage, |weapon| weapon.damage(attack.damage));
-        Some(Blow { from, damage, push_distance: attack.push_distance, push_frames: attack.push_frames })
+        Some(Blow { from, damage, push_distance: attack.push_distance, push_frames: attack.push_frames, fire: false })
     }
 
     /// The light that this attack leaves. A weapon that burns gives it the
@@ -180,7 +188,7 @@ pub(crate) mod tests {
         let bare = swing.trail(&moves, None).unwrap();
         assert_eq!((bare.bones, bare.colours), ([30, 33], [[0x10, 0x80, 0xFF]; 2]));
         let torch = |lit| Weapon {
-            kind: 0x21, damage: 0, alt_damage: 0, class: 2, push: [0; 2], lit, light: None, glow: 0, segments: [0; 3], splinters: None, edges: Vec::new(),
+            kind: 0x21, damage: 0, alt_damage: 0, class: 2, push: [0; 2], lit, light: None, glow: 0, segments: [0; 3], splinters: None, grip: [0; 3], edges: Vec::new(),
         };
         assert_eq!(swing.trail(&moves, Some(&torch(false))), Some(bare));
         assert_eq!(swing.trail(&moves, Some(&torch(true))).unwrap().colours, [[0x32; 3]; 2]);
@@ -202,6 +210,7 @@ pub(crate) mod tests {
             switches: vec![(100, 1, true), (500, 1, false)],
             hands: [vec![[0, -200, 300]; 10], vec![[0, 0, 300]; 10]],
             held: vec![[[0x1000, 0, 0, 0], [0, 0x1000, 0, -200], [0, 0, 0x1000, 300]]; 10],
+            arm: vec![[[0x1000, 0, 0, 0], [0, 0, 0x1000, -50], [0, -0x1000, 0, 300]]; 10],
         };
         let mut combos = vec![Vec::new(); 11];
         combos[STANDING] = vec![attack(132, 1, 8), attack(133, 2, 8), attack(134, 20, 15)];
@@ -227,6 +236,8 @@ pub(crate) mod tests {
             tosses: Vec::new(),
             force: None,
             torch: None,
+            reave: None,
+            blade: None,
             hand: [0; 3],
             pelvis: 0,
         }
@@ -313,7 +324,7 @@ pub(crate) mod tests {
         let edge = |hands, z| Edge { hands, bone: 0, centre: [0, 0, z], radius: 110 };
         let staff = Weapon {
             kind: 0x201, damage: 0x2000, alt_damage: 0x1000, class: 1, push: [200, 4], lit: false, light: None, glow: 0,
-            segments: [0, 0, 2], splinters: None,
+            segments: [0, 0, 2], splinters: None, grip: [0; 3],
  edges: vec![edge(RIGHT, 400), edge(LEFT, 100)],
         };
         let mut swing = Swing::start(&moves, STANDING, 1).expect("swing");

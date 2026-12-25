@@ -3,6 +3,8 @@
 use crate::engine::glows::Shape;
 use crate::engine::realm::Plane;
 use crate::engine::spells::{self, Bolt, Place};
+use crate::engine::weapons;
+use crate::object;
 
 /// The ability bit that gives it, and what comes with it: its two first kinds.
 pub const REAVER: u32 = 0x8;
@@ -16,6 +18,9 @@ const KINDS: usize = 8;
 /// The object whose tuning has its colours, and the bone of his that it is on.
 pub const OBJECT: &str = "sreavr";
 pub const BONE: usize = 41;
+
+/// What it adds to the number of a combo.
+pub const COMBO: usize = 3;
 
 /// It is whole after 32 ticks.
 const WHOLE: i32 = 0x1000;
@@ -55,8 +60,45 @@ impl Colours {
         Some(Self(std::array::from_fn(|kind| [0, 1, 2].map(|part| spells::colour(table, 4 * (kind + part * KINDS))))))
     }
 
+    /// The colour of the blade of a kind.
+    pub fn blade(&self, kind: u8) -> [u8; 3] {
+        self.of(kind)[0]
+    }
+
     fn of(&self, kind: u8) -> [[u8; 3]; 3] {
         self.0[usize::from(kind).clamp(1, KINDS) - 1]
+    }
+}
+
+/// What his blows with it take: from a monster of the spectral realm, from one of
+/// the material realm, and from any while it burns.
+pub fn damage(kind: u8, spectral: bool) -> i64 {
+    match (kind, spectral) {
+        (FIRE, _) => 0x6000,
+        (_, true) => 0x2000,
+        (_, false) => 0x3000,
+    }
+}
+
+/// The blade of [`OBJECT`] as it hangs from his bone [`BONE`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Blade {
+    /// What strikes: centre and radius.
+    pub spheres: Vec<([i32; 3], i32)>,
+    /// Its own bones.
+    pub bones: Vec<[i32; 3]>,
+}
+
+impl Blade {
+    pub fn read(bytes: &[u8]) -> Option<Self> {
+        let model = object::parse_object(bytes).ok()?;
+        let grip = weapons::grip(&model);
+        let seen = |point: [i32; 3]| [0, 1, 2].map(|axis| point[axis] - grip[axis]);
+        let bones: Vec<_> = (0..model.bones.len()).map(|bone| seen(object::bone_rest_position(&model, bone).unwrap_or_default())).collect();
+        // The clips turn on those of its first bone.
+        let spheres = object::spheres(bytes).into_iter().filter(|sphere| sphere.id == object::STRIKES && sphere.bone == 0);
+        let spheres = spheres.map(|sphere| ([0, 1, 2].map(|axis| sphere.centre[axis] + bones[0][axis]), sphere.radius)).collect();
+        Some(Self { spheres, bones })
     }
 }
 
@@ -86,7 +128,6 @@ impl Reaver {
         self.kind
     }
 
-    #[cfg(test)]
     pub fn out(&self) -> bool {
         self.out
     }

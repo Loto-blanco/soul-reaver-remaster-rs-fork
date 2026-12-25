@@ -240,6 +240,7 @@ use crate::engine::event_runtime::abroad::Abroad;
 use crate::engine::shatter::Splinters;
 use crate::engine::force::{self, Bolt};
 use crate::engine::reaver::{self, Reaver};
+use crate::engine::weapons::Means;
 use crate::engine::touch::{Struck, Touch};
 use crate::engine::hint::Hint;
 use crate::engine::daytime::{Daytime, Phase};
@@ -2333,7 +2334,7 @@ impl FrameState {
         self.circled = self.circling.step(at, things.iter().copied());
         for (id, _) in self.circled.clone() {
             if let Some((_, place)) = things.iter().find(|(thing, _)| *thing == id) {
-                let blow = Blow { from: at, damage: constrict::BLOW, push_distance: 0, push_frames: 0 };
+                let blow = Blow { from: at, damage: constrict::BLOW, push_distance: 0, push_frames: 0, fire: false };
                 self.struck(id, *place, blow);
             }
         }
@@ -2506,7 +2507,8 @@ impl FrameState {
             // Only at a full run he strikes on the run.
             let slow = matches!(self.stride, Stride::Creep { .. }) || matches!(self.stride, Stride::Pace(pace) if !pace.is_full());
             let combo = if self.player_moving && stick.is_some() && !slow { RUNNING } else { STANDING };
-            let combo = self.held_weapon().map_or(combo, |weapon| weapon.combo(combo));
+            let armed = if self.blade().is_some() { combo + reaver::COMBO } else { combo };
+            let combo = self.held_weapon().map_or(armed, |weapon| weapon.combo(combo));
             self.player_swing = Swing::start(&moves, combo, self.player_swings + 1);
             if self.player_swing.is_some() {
                 self.player_swings += 1;
@@ -2566,6 +2568,7 @@ impl FrameState {
         let mut births = Vec::new();
         let mut wounds = Vec::new();
         let mut drops = Vec::new();
+        let mut broken = Vec::new();
         // The water reaches material monsters while the world is not morphing.
         let water = self.world.level.water.filter(|_| !spectral && self.realm.morph_time() == crate::engine::realm::MORPH_DONE);
         let sun = self.sun();
@@ -2650,9 +2653,14 @@ impl FrameState {
             if brain.swallowed() {
                 eaten += 1;
             }
-            if brain.gone() || brain.swallowed() {
+            if brain.breaks() {
+                broken.push((*id, brain.setup.moves.as_ref().and_then(|moves| moves.splinters).unwrap_or(Splinters::PLAIN)));
+            } else if brain.gone() || brain.swallowed() {
                 self.despawn_queue.push(*id);
             }
+        }
+        for (id, splinters) in broken {
+            self.break_up(id, splinters);
         }
         for wound in wounds {
             self.wound(Some(wound));
@@ -2865,7 +2873,8 @@ impl FrameState {
             && self.player_swing.is_none()
             && self.player_use.is_none()
             && self.player_hold.is_none();
-        if !free || !pressed {
+        // Only with empty hands, and the Soul Reaver is something in them.
+        if !free || !pressed || self.player_held.is_some() || self.blade().is_some() {
             return false;
         }
         let Some(id) = self.monster_to_grab(feet) else { return false };
@@ -2914,13 +2923,14 @@ impl FrameState {
 
     /// The vampire that the weapon in his hand could finish, how far it is,
     /// where, and which way.
-    fn monster_to_stab(&self, feet: [i32; 3]) -> Option<(i64, LiveId, [i32; 3], i64)> {
+    fn monster_to_stab(&self, feet: [i32; 3], means: Means) -> Option<(i64, LiveId, [i32; 3], i64)> {
         use crate::engine::weapons::{STAB_ABOVE, STAB_BELOW, STAB_REACH};
         let facing = self.player_facing.unwrap_or(1024);
         self
             .monsters
             .iter()
-            .filter(|(id, brain)| brain.open_to_a_stab() && self.awake(brain) && !self.cast.away(**id))
+            .filter(|(_, brain)| if means == Means::Reaver { brain.open_to_the_reaver() } else { brain.open_to_a_stab() })
+            .filter(|(id, brain)| self.awake(brain) && !self.cast.away(**id))
             .filter_map(|(&id, _)| {
                 let at = self.live.get(id).ok()?.position;
                 let distance = crate::engine::player_health::approx_distance(i64::from(at[0] - feet[0]), i64::from(at[1] - feet[1]));
@@ -3013,17 +3023,25 @@ impl FrameState {
         }
     }
 
+    /// What he would finish a monster with now.
+    fn means(&self) -> Option<Means> {
+        if let Some(weapon) = self.held_weapon() {
+            return if weapon.sets_fire() { Some(Means::Torch) } else { weapon.pierces().then_some(Means::Staff) };
+        }
+        let material = self.realm.player_plane() == crate::engine::realm::Plane::Material;
+        (material && self.blade().is_some()).then_some(Means::Reaver)
+    }
+
     /// With a staff in his hand the action button runs through a vampire in
-    /// front of him that is stunned or has not noticed him. Returns whether
-    /// he is doing it.
+    /// front of him that is stunned or has not noticed him. With the Soul Reaver
+    /// the throw button tears one. Returns whether he is doing it.
     fn tick_stab(&mut self) -> bool {
         use crate::engine::weapons::{Stab, STAB_APART};
         let moves = Arc::clone(&self.player_moves);
         let (Some(feet), Some(player)) = (self.player_position(), self.player) else { return false };
-        // The one under way, or the one the weapon in his hand would do.
-        let torch = self.player_stab.as_ref().map_or_else(|| self.held_weapon().is_some_and(crate::engine::weapons::Weapon::sets_fire), |stab| stab.torch);
-        let Some(gait) = (if torch { moves.torch.as_ref() } else { moves.stab.as_ref() }) else { return false };
-        let apart = if torch { crate::engine::weapons::TORCH_APART } else { STAB_APART };
+        // The one under way, or the one that what he holds would do.
+        let Some(means) = self.player_stab.as_ref().map(|stab| stab.means).or_else(|| self.means()) else { return false };
+        let Some(gait) = moves.finishes(means) else { return false };
         if self.player_health.dying() {
             self.player_stab = None;
             return false;
@@ -3041,7 +3059,10 @@ impl FrameState {
                     object.position = [x, y, object.position[UP]];
                     brain.skewer(facing + 0x400 + 0x800);
                 }
-                if tick.goes_in && stab.torch {
+                let burns = means == Means::Torch || self.reaver.as_ref().is_some_and(|reaver| reaver.kind() == reaver::FIRE);
+                if tick.goes_in && means == Means::Reaver && !burns {
+                    brain.tear();
+                } else if tick.goes_in && means != Means::Staff {
                     let wound = if brain.exposed(Exposure::Fire) { brain.own_wound(stab.monster, WORLD_DROPS) } else { None };
                     self.wound(wound);
                     if let Some(torch) = self.player_held.and_then(|held| self.weapons.get_mut(&held)) {
@@ -3069,27 +3090,30 @@ impl FrameState {
             && self.player_use.is_none()
             && self.player_hold.is_none()
             && self.player_lift.is_none()
-            && self.player_devour.is_none()
-            && self.held_weapon().is_some_and(|weapon| weapon.pierces() || weapon.sets_fire());
-        let pressed = [InputButton::Action, InputButton::Throw].iter().any(|&button| self.current_input.is_pressed(button));
+            && self.player_devour.is_none();
+        let buttons: &[_] = if means == Means::Reaver { &[InputButton::Throw] } else { &[InputButton::Action, InputButton::Throw] };
+        let pressed = buttons.iter().any(|&button| self.current_input.is_pressed(button));
         if !ready || !pressed {
             return false;
         }
-        let Some((_, id, at, toward)) = self.monster_to_stab(feet) else { return false };
+        let Some((_, id, at, toward)) = self.monster_to_stab(feet, means) else { return false };
         let facing = toward & 0xfff;
-        let end = step_ahead(at, facing + 0x800, apart);
+        if means == Means::Reaver && let Some(brain) = self.monsters.get_mut(&id) {
+            brain.quail();
+        }
+        let end = step_ahead(at, facing + 0x800, means.apart());
         let body = self.player_body;
         let end = monster_step(&self.world.collision, feet, [end[0] - feet[0], end[1] - feet[1]], at, body);
         self.player_facing = Some(facing);
         self.player_crouching = false;
         self.climb_plays += 1;
-        self.player_stab = Some(Stab::start(gait, id, [feet, end], torch, self.climb_plays));
+        self.player_stab = Some(Stab::start(gait, id, [feet, end], means, self.climb_plays));
         true
     }
 
     fn stab_clip(&self) -> Option<PlayerClip> {
         let stab = self.player_stab.as_ref()?;
-        let gait = if stab.torch { self.player_moves.torch.as_ref()? } else { self.player_moves.stab.as_ref()? };
+        let gait = self.player_moves.finishes(stab.means)?;
         let clip = PlayerClip::once(gait.clips[0], gait.blend);
         Some(PlayerClip { serial: stab.play.serial(), sections: Some(gait.clips), leave_frames: gait.blend, ..clip })
     }
@@ -3184,7 +3208,7 @@ impl FrameState {
         let Some(feet) = self.player_position() else { return };
         if let Some(age) = self.player_force.take() {
             let facing = self.player_facing.unwrap_or(1024);
-            let (at, _) = grasped(feet, ((facing + 0x400) & 0xfff) as f32, &hand_matrix(&moves.hand));
+            let (at, _) = grasped(feet, ((facing + 0x400) & 0xfff) as f32, &hand_matrix(&moves.hand), [0; 3]);
             // What his hand is already beyond is the first thing it meets.
             let blocked = self.world.collision.line_face([feet[0], feet[1], at[UP]], at).is_some();
             let start = if blocked { [feet[0], feet[1], at[UP]] } else { at };
@@ -3194,9 +3218,15 @@ impl FrameState {
         let Some(held) = self.player_held.take() else { return };
         let facing = self.player_facing.unwrap_or(1024);
         let target = self.throw_target();
-        let (at, rotation) = grasped(feet, ((facing + 0x400) & 0xfff) as f32, &hand_matrix(&moves.hand));
-        // His hand may be beyond a wall he stands at: then it just drops.
-        let free = self.world.collision.line_clear([feet[0], feet[1], at[UP]], at);
+        let grip = self.weapons.get(&held).map_or([0; 3], |weapon| weapon.grip);
+        let (hand, _) = grasped(feet, ((facing + 0x400) & 0xfff) as f32, &hand_matrix(&moves.hand), [0; 3]);
+        let (whole, rotation) = grasped(feet, ((facing + 0x400) & 0xfff) as f32, &hand_matrix(&moves.hand), grip);
+        // His hand may be beyond a wall he stands at: then it just drops. Only
+        // the foot of a long one may be in the wall behind him: then it leaves
+        // from his hand.
+        let clear = |at: [i32; 3]| self.world.collision.line_clear([feet[0], feet[1], at[UP]], at);
+        let free = clear(hand);
+        let at = if clear(whole) { whole } else { hand };
         if let Ok(object) = self.live.get_mut(held) {
             (object.position, object.rotation) = if free { (at, rotation) } else { ([feet[0], feet[1], at[UP]], object.rotation) };
         }
@@ -3411,7 +3441,7 @@ impl FrameState {
             } else {
                 let [push_distance, push_frames] = weapon.push;
                 let damage = weapon.damage(0x1000);
-                self.player_hits += u64::from(brain.take_blow(at, Blow { from, damage, push_distance, push_frames }));
+                self.player_hits += u64::from(brain.take_blow(at, Blow { from, damage, push_distance, push_frames, fire: false }));
             }
             self.missiles.insert(id, crate::engine::weapons::Missile::dropped());
         }
@@ -3559,7 +3589,8 @@ impl FrameState {
         if free && self.current_input.is_pressed(InputButton::Devour) {
             self.player_crouching = false;
             self.climb_plays += 1;
-            self.player_devour = Some(Devour::start(devours, self.climb_plays));
+            let armed = self.player_held.is_some() || self.blade().is_some();
+            self.player_devour = Some(Devour::start(devours, armed, self.climb_plays));
             return true;
         }
         false
@@ -3611,7 +3642,12 @@ impl FrameState {
         self.strike_things(&hands);
         let Some((id, at, hand)) = self.touched(&hands) else { return };
         let strikers = self.strikers(hand);
-        if let Some(blow) = self.land() {
+        let spectral = self.monsters.get(&id).is_some_and(|brain| brain.setup.spectral);
+        let blade = self.blade();
+        if let Some(mut blow) = self.land() {
+            if let Some(kind) = blade {
+                (blow.damage, blow.fire) = (reaver::damage(kind, spectral), kind == reaver::FIRE);
+            }
             self.player_hits += u64::from(self.struck(id, at, blow));
             self.draw_blood(strikers, self.blood(id));
         }
@@ -3647,15 +3683,18 @@ impl FrameState {
         // A weapon in hand strikes instead of his hands.
         let hands = match self.held_weapon() {
             Some(weapon) => swing.edges(&self.player_moves, weapon),
+            None if self.blade().is_some() => swing.blade(&self.player_moves),
             None => swing.hands(&self.player_moves),
         };
         hands.into_iter().map(|(at, radius)| (perception::body_point(position, at, facing), radius)).collect()
     }
 
-    /// The weapons that hang from a body: each one, its holder and the bone.
-    pub fn hanging_weapons(&self) -> Vec<(LiveId, LiveId, usize)> {
-        let held = self.player_held.zip(self.player).map(|(held, player)| (held, player, crate::player_moves::HAND));
-        let stuck = self.skewers.iter().map(|(&staff, &body)| (staff, body, crate::engine::weapons::SKEWER_BONE));
+    /// The weapons that hang from a body: each one, its holder, the bone and the
+    /// point of the weapon that is there.
+    pub fn hanging_weapons(&self) -> Vec<(LiveId, LiveId, usize, [i32; 3])> {
+        let grip = |weapon: LiveId| self.weapons.get(&weapon).map_or([0; 3], |weapon| weapon.grip);
+        let held = self.player_held.zip(self.player).map(|(held, player)| (held, player, crate::player_moves::HAND, grip(held)));
+        let stuck = self.skewers.iter().map(|(&staff, &body)| (staff, body, crate::engine::weapons::SKEWER_BONE, grip(staff)));
         held.into_iter().chain(stuck).collect()
     }
 
@@ -4304,6 +4343,16 @@ impl FrameState {
     /// The Soul Reaver on his arm.
     pub fn reaver(&self) -> Option<&Reaver> {
         self.reaver.as_ref()
+    }
+
+    /// Its kind while he can strike with it.
+    pub fn blade(&self) -> Option<u8> {
+        self.reaver.as_ref().filter(|reaver| reaver.out() && self.player_held.is_none()).map(Reaver::kind)
+    }
+
+    /// The monster that he is finishing with it.
+    pub fn torn(&self) -> Option<LiveId> {
+        self.player_stab.as_ref().filter(|stab| stab.means == Means::Reaver).map(|stab| stab.monster)
     }
 
     /// A blow in the material realm takes it away until he is whole again
@@ -7593,7 +7642,7 @@ pub(crate) mod tests {
             looping: clip == 79,
             motion: MonsterClip { speed: 0x1000, blend: 0, start: 0, key_time: 100, tail: 100, root: vec![[0; 3]; 9] },
         };
-        let devours = Devours { draw: gait(78), hold: gait(79), gulp: gait(80), close: gait(47), height: 500 };
+        let devours = Devours { draw: gait(78), armed: gait(94), hold: gait(79), gulp: gait(80), close: gait(47), height: 500 };
         frame.set_player_moves(super::PlayerMoves { devours: Some(devours), ..Default::default() });
         run(&mut frame, 0, 10);
         frame.player_health.hit(0x4000);
@@ -7609,7 +7658,7 @@ pub(crate) mod tests {
         // A fifth of a bar, less what material health loses meanwhile.
         let gained = frame.player_health() - before;
         assert!((19_500..=20_000).contains(&gained), "{gained}");
-        assert!(frame.player_devour.as_ref().is_some_and(|devour| devour.stage != Stage::Draw));
+        assert!(frame.player_devour.as_ref().is_some_and(|devour| devour.stage != Stage::Draw { armed: false }));
         frame.queue_input(InputEvent::release(InputButton::Devour));
         tick(&mut frame, 163);
         assert_eq!(frame.player_clip().map(|clip| clip.clip), Some(47), "his hands close");
@@ -7886,7 +7935,7 @@ pub(crate) mod tests {
     }
 
     fn torch_weapon(lit: bool) -> crate::engine::weapons::Weapon {
-        crate::engine::weapons::Weapon { kind: 0x21, damage: 0x2000, alt_damage: 0x1000, class: 2, push: [200, 4], lit, light: None, glow: 0, segments: [0; 3], splinters: None, edges: Vec::new() }
+        crate::engine::weapons::Weapon { kind: 0x21, damage: 0x2000, alt_damage: 0x1000, class: 2, push: [200, 4], lit, light: None, glow: 0, segments: [0; 3], splinters: None, grip: [0; 3], edges: Vec::new() }
     }
 
     /// Raziel with a torch in his hand that shines.
@@ -7978,6 +8027,96 @@ pub(crate) mod tests {
         assert!(!frame.weapons[&torch].lit, "it goes out");
         assert_eq!(frame.player_held, Some(torch), "and stays in his hand");
         assert_eq!(frame.player_position().map(|at| at[1]), Some(314), "486 before where it was");
+    }
+
+    use crate::engine::{reaver, weapons::Means};
+
+    /// Raziel with the Soul Reaver of a kind, and the monster `brain` at y 500.
+    fn with_the_reaver(kind: u8, brain: crate::engine::monster::MonsterBrain) -> (FrameState, LiveId) {
+        use crate::player_moves::STANDING;
+        let (mut frame, torch, monster) = with_torch(true, 500);
+        let mut moves = crate::engine::player_attack::tests::moves();
+        moves.combos.resize(14, Vec::new());
+        moves.combos[STANDING + reaver::COMBO] = vec![moves.combos[STANDING][1].clone()];
+        moves.blade = Some(reaver::Blade { spheres: vec![([0, 0, -200], 113)], bones: vec![[0, 0, -344], [0; 3]] });
+        let motion = crate::monster_moves::MonsterClip { speed: 0x1000, blend: 0, start: 0, key_time: 100, tail: 100, root: vec![[0; 3]; 60] };
+        moves.reave = Some(crate::player_moves::Gait { clips: [212, 212, 0], blend: 5, looping: false, motion });
+        frame.set_player_moves(moves);
+        frame.player_held = None;
+        frame.weapons.remove(&torch);
+        frame.monsters.insert(monster, brain);
+        frame.obey_scene(crate::engine::scenes::PlayerOrder::Ability(3));
+        (1..5).for_each(|index| tick(&mut frame, index));
+        frame.reaver.as_mut().expect("he has it").turn_into(kind);
+        (frame, monster)
+    }
+
+    fn tap(frame: &mut FrameState, button: InputButton) {
+        frame.queue_input(InputEvent::press(button));
+        frame.queue_input(InputEvent::release(button));
+    }
+
+    #[test]
+    fn a_blow_of_the_soul_reaver_takes_the_same_whatever_the_attack() {
+        for (kind, spectral, health) in [(reaver::MATERIAL, false, 0x1000), (reaver::FIRE, false, 0)] {
+            let mut brain = crate::engine::monster_hurt::tests::wounded(0x42);
+            brain.setup.spectral = spectral;
+            std::sync::Arc::make_mut(brain.setup.moves.as_mut().expect("moves")).variants[0].combat.as_mut().map(|combat| (combat.health, combat.regain) = (0x4000, 0));
+            let (mut frame, monster) = with_the_reaver(kind, brain);
+            assert_eq!(frame.blade(), Some(kind));
+            tap(&mut frame, InputButton::Action);
+            tick(&mut frame, 5);
+            assert_eq!(clip_of(&frame), Some(133), "its own combo");
+            let mut index = 6;
+            while frame.player_hits() == 0 && index < 60 {
+                tick(&mut frame, index);
+                index += 1;
+            }
+            let brain = &frame.monsters[&monster];
+            assert_eq!((frame.player_hits(), brain.health()), (1, health));
+            let burns = brain.bleeding().iter().any(|loss| matches!(loss, crate::engine::blood::Bleeding::Fire(_)));
+            assert_eq!(burns, kind == reaver::FIRE);
+        }
+        assert_eq!(reaver::damage(reaver::SPECTRAL, true), 0x2000);
+    }
+
+    #[test]
+    fn the_soul_reaver_tears_a_weak_vampire_and_its_body_breaks() {
+        use crate::engine::monster_hurt::STUNNED;
+        let (mut frame, vampire) = with_the_reaver(reaver::MATERIAL, crate::engine::monster_hurt::tests::wounded(0x42));
+        tap(&mut frame, InputButton::Throw);
+        tick(&mut frame, 5);
+        assert!(frame.player_stab.is_none(), "not one that is well");
+        frame.monsters.get_mut(&vampire).expect("alive").switch(STUNNED);
+        frame.live.get_mut(vampire).expect("live").position = [0, 500, 0];
+        tap(&mut frame, InputButton::Action);
+        tick(&mut frame, 6);
+        assert!(frame.player_grip.is_none() && frame.player_swing.is_some(), "he strikes and does not take it");
+        frame.player_swing = None;
+        tap(&mut frame, InputButton::Throw);
+        tick(&mut frame, 7);
+        assert_eq!((clip_of(&frame), frame.torn()), (Some(212), Some(vampire)));
+        let mut index = 8;
+        while frame.wrecks().is_empty() && index < 200 {
+            tick(&mut frame, index);
+            index += 1;
+        }
+        // Clip time 3500 is 35 frames.
+        assert!((76..=84).contains(&index), "{index}");
+        assert_eq!(frame.wrecks().iter().map(|wreck| wreck.id).collect::<Vec<_>>(), [vampire]);
+        tick(&mut frame, index);
+        assert!(!frame.monsters.contains_key(&vampire) && frame.live.get(vampire).is_err());
+        assert_eq!(frame.souls.len(), 1);
+    }
+
+    #[test]
+    fn the_soul_reaver_finishes_a_human_at_any_time_while_it_is_out() {
+        let (mut frame, _) = with_the_reaver(reaver::MATERIAL, crate::engine::monster_hurt::tests::wounded(0x8008));
+        assert_eq!(frame.means(), Some(Means::Reaver));
+        assert!(frame.monster_to_stab([0; 3], Means::Reaver).is_some(), "a human, whatever it does");
+        assert!(frame.monster_to_stab([0; 3], Means::Staff).is_none());
+        frame.reaver.as_mut().expect("he has it").tick(false, Plane::Material, false);
+        assert_eq!((frame.means(), frame.blade()), (None, None), "it is not out");
     }
 
     /// One way to use a fixture, with a clip of 40 frames.
@@ -8116,7 +8255,7 @@ pub(crate) mod tests {
         let mut object = frame.live.get(frame.player.expect("player")).expect("live").clone();
         (object.name, object.position) = ("stdskin".to_string(), [0, 0, 0]);
         let staff = frame.live.spawn(object.clone());
-        frame.weapons.insert(staff, Weapon { kind: 1, damage: 0x2000, alt_damage: 0, class: 1, push: [200, 4], lit: false, light: None, glow: 0, segments: [0; 3], splinters: None, edges: Vec::new() });
+        frame.weapons.insert(staff, Weapon { kind: 1, damage: 0x2000, alt_damage: 0, class: 1, push: [200, 4], lit: false, light: None, glow: 0, segments: [0; 3], splinters: None, grip: [0; 3], edges: Vec::new() });
         frame.player_held = Some(staff);
         (object.name, object.position, object.class) = ("skinner".to_string(), [0, 800, 0], crate::engine::class::RenderClass::Monster);
         let vampire = frame.live.spawn(object);
@@ -8132,7 +8271,7 @@ pub(crate) mod tests {
         frame.queue_input(InputEvent::release(InputButton::Action));
         tick(&mut frame, 1);
         assert_eq!(clip_of(&frame), Some(59));
-        assert_eq!(frame.hanging_weapons(), [(staff, frame.player.unwrap(), crate::player_moves::HAND)]);
+        assert_eq!(frame.hanging_weapons(), [(staff, frame.player.unwrap(), crate::player_moves::HAND, [0; 3])]);
         for index in 2..500 {
             // No other button stops him.
             if index == 20 {
@@ -8142,7 +8281,7 @@ pub(crate) mod tests {
             tick(&mut frame, index);
         }
         assert!(clip_of(&frame) != Some(59), "he is free again");
-        assert_eq!(frame.hanging_weapons(), [(staff, vampire, 3)]);
+        assert_eq!(frame.hanging_weapons(), [(staff, vampire, 3, [0; 3])]);
         assert_eq!(frame.monsters[&vampire].state(), DEAD);
         let gap = frame.live.get(vampire).unwrap().position[1] - frame.player_position().unwrap()[1];
         assert!((518..=522).contains(&gap), "{gap}");
@@ -8317,7 +8456,7 @@ pub(crate) mod tests {
         object.name = "stdskin".to_string();
         let staff = frame.live.spawn(object.clone());
         let edges = vec![Edge { hands: THROWN, bone: 1, centre: [0, 0, 100], radius: 110 }];
-        frame.weapons.insert(staff, Weapon { kind: 0x201, damage: 0x2000, alt_damage: 0, class: 1, push: [200, 4], lit: false, light: None, glow: 0, segments: [0; 3], splinters: None, edges });
+        frame.weapons.insert(staff, Weapon { kind: 0x201, damage: 0x2000, alt_damage: 0, class: 1, push: [200, 4], lit: false, light: None, glow: 0, segments: [0; 3], splinters: None, grip: [0; 3], edges });
         frame.player_held = Some(staff);
         (object.name, object.position, object.class) = ("skinner".to_string(), [0, 2000, 0], crate::engine::class::RenderClass::Monster);
         let vampire = frame.live.spawn(object);
@@ -8395,7 +8534,7 @@ pub(crate) mod tests {
             tick(&mut frame, index);
         }
         assert!(frame.missiles.is_empty() && frame.player_held.is_none());
-        assert_eq!(frame.hanging_weapons(), [(staff, vampire, 3)]);
+        assert_eq!(frame.hanging_weapons(), [(staff, vampire, 3, [0; 3])]);
         assert_eq!((frame.monsters[&vampire].state(), frame.souls.len()), (DEAD, 1));
         assert_eq!(frame.live.get(vampire).unwrap().position, at, "it is not pushed");
         assert_eq!(clip_of(&frame), None, "he is free again");
@@ -8406,7 +8545,7 @@ pub(crate) mod tests {
         let (mut frame, staff, vampire) = throw_at(&[(0, -5000, 5000, -5000, 5000)], |brain| {
             let combat = std::sync::Arc::make_mut(brain.setup.moves.as_mut().expect("moves")).variants[0].combat.as_mut().expect("combat");
             combat.health = 0x7000;
-            brain.take_blow([0, 2000, 0], crate::engine::monster_hurt::Blow { from: [0; 3], damage: 0x100, push_distance: 0, push_frames: 0 });
+            brain.take_blow([0, 2000, 0], crate::engine::monster_hurt::Blow { from: [0; 3], damage: 0x100, push_distance: 0, push_frames: 0, fire: false });
         });
         for index in 31..200 {
             tick(&mut frame, index);

@@ -33,7 +33,7 @@ pub struct Bolt {
 }
 
 pub fn blow(from: [i32; 3]) -> Blow {
-    Blow { from, damage: DAMAGE, push_distance: PUSH[0], push_frames: PUSH[1] }
+    Blow { from, damage: DAMAGE, push_distance: PUSH[0], push_frames: PUSH[1], fire: false }
 }
 
 /// The light of one that is `age` ticks old.
