@@ -196,6 +196,8 @@ pub struct Use {
     /// He has no clip of the object, and which way he uses a fixture.
     stands: bool,
     way: usize,
+    /// The unit of what he uses, when that is not his.
+    pub beyond: Option<String>,
 }
 
 /// What one tick of it does.
@@ -254,6 +256,7 @@ impl Use {
             acts: None,
             stands: false,
             way: 0,
+            beyond: None,
         };
         Some((use_, [place[0], place[1], player[2]], facing, turn))
     }
@@ -271,6 +274,7 @@ impl Use {
             motion: Some(motion),
             stands: clip.is_none(),
             way,
+            beyond: None,
             walk: 0,
             walking: false,
             holds: false,

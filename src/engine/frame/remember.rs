@@ -3,6 +3,7 @@
 
 use super::FrameState;
 use crate::engine::cast;
+use crate::engine::event_runtime::EventRuntime;
 use crate::engine::live::LiveId;
 use crate::engine::memory::{Hero, Thing, UnitMemory, Wounds};
 use crate::engine::weapons::PLACED_DEAD;
@@ -18,10 +19,10 @@ impl FrameState {
         self.player_health.recall(hero, self.realm.player_plane());
     }
 
-    /// What of this unit is not as its file has it.
-    pub fn remember(&self) -> UnitMemory {
+    /// What of this unit is not as its file has it, with its scripts.
+    pub fn remember(&self, scripts: Option<&EventRuntime>) -> UnitMemory {
         let mut memory = UnitMemory { gone: self.cast.lost().clone(), ..UnitMemory::default() };
-        if let Some(events) = &self.event_runtime {
+        if let Some(events) = scripts {
             memory.vars = events.changed_vars();
             (memory.groups, memory.lifts) = events.changed_groups();
         }
@@ -137,14 +138,14 @@ mod tests {
             left.run_tick(ObjectTick::step(tick)).expect("a tick");
         }
         left.live.get_mut(monster).expect("live").position = [500, -40, 30];
-        let memory = left.remember();
+        let memory = left.remember(left.events());
         assert_eq!(memory.gone, [4].into());
         assert_eq!(memory.things.keys().copied().collect::<Vec<_>>(), [2, 3, 5]);
         assert!(memory.things[&2].path.is_some_and(|path| path[0] > 0), "the lift moves");
 
         let back = unit(Some(&memory));
         assert_eq!(who(&back, 4), None);
-        let again = back.remember();
+        let again = back.remember(back.events());
         assert_eq!(again.gone, memory.gone, "it is still gone in the next save");
         assert_eq!((again.things[&3].at, again.things[&2].path), ([500, -40, 30], memory.things[&2].path));
     }

@@ -62,7 +62,7 @@ impl FrameState {
         self.script_place
             .or_else(|| self.block_in_front(at, blocks::PUSHED, blocks::GRAB_REACH, blocks::GRAB_HEIGHT).filter(|_| hands).map(|(_, place)| place))
             .or_else(|| place(self.switch_in_reach(at).filter(|_| hands)?))
-            .or_else(|| place(self.fixture_in_reach(at, facing)?.0))
+            .or_else(|| self.fixture_in_reach(at, facing).map(|(found, _)| found.at))
             .or_else(|| self.warp_mark(at).map(|(place, _)| place))
             .or_else(|| {
                 let empty = self.player_held.is_none() && self.realm.player_plane() == Plane::Material;
@@ -126,7 +126,7 @@ impl FrameState {
         let mut note = |bit, does: bool| self.player_deeds |= if does { bit } else { 0 };
         note(BLOCK, self.player_hold.is_some_and(|hold| !hold.struck));
         note(ROLL, self.player_hold.is_some_and(|hold| hold.struck));
-        if let Some(switch) = self.player_use.as_ref().and_then(|used| self.switches.get(&used.target())) {
+        if let Some(switch) = self.player_use.as_ref().filter(|used| used.beyond.is_none()).and_then(|used| self.switches.get(&used.target())) {
             note(if switch.is_door() { DOOR } else { SWITCH }, true);
         }
         note(GATE, self.gate.is_some());

@@ -71,6 +71,31 @@ beaten when it is dead (slot 0, no action) or dying (slot 1, with the action). T
 are 304 such slots in 100 units (`event_attributes.py`). An action that already ran
 its once, or that still runs, is not run again.
 
+## Other units
+
+Everything that a script names has the number of its unit next to it (CONFIRMED). In
+the table of names a record begins with its kind (`i16`), its own number (`+0x02`,
+`i16`) and the unit's (`+0x04`, `i32`); an object has its id at `+0x08`. 112 units
+name something of another: a puzzle solved in one room opens a way in the next.
+
+| It names | When that unit is loaded | When it is not |
+|---|---|---|
+| a variable of an event | it is that one | what is written is kept, and the unit has it as soon as it is loaded; 0 until then |
+| an object, its path, clip or sound; a terrain group; a signal | it is that one | a condition is false, and an action waits until it is loaded |
+
+Places are the same for all: they are changed into the coordinates of the other
+unit. A signal lasts for one evaluation of the units that ask.
+
+In this engine the scripts of the units around rest in the `Abroad` of Raziel's
+(`src/engine/event_runtime/abroad.rs`), and each takes its own out for its tick. A
+unit without scripts is there too. One that is kept but more than two doorways away
+counts as not loaded, except for its variables.
+
+- `pillars1` shuts the door of `pillars2` and opens it when he uses it
+  ([Soul Reaver](soul-reaver.md)).
+- `huba10`, the room of the bridges, hides `huba11`, `huba14` and `huba20` whole
+  while their bridge is up: they lie in the same place.
+
 ## Blocks on their marks
 
 Ten levels ask whether any of several blocks stands on a mark: `sublist == marker`
@@ -152,6 +177,10 @@ In 326 levels walked at random for 20 seconds (`roam_levels.py`), the scripts of
 185 acted.
 
 ## Limits
+- A script of a unit that he is not in does not move the camera or Raziel.
+- `nighta4` names objects of `nightb3`, and `skinnr5` some of `skinnr1`, which are not
+  loaded from there: those actions wait. Whether the original has them loaded then is
+  not known.
 - This is the monitor/arm subset, not the full event VM: `block` lets an action run only once and `dupeq` (`0x11`/`0x12`) increments/decrements the top attribute target, but branch steps,
   numeric stack math, attribute kind transforms (`Game 0x42` ? Camera, `Instance 0x0C/0x1D/0x7E` ? Spline/Animate/Sound), a camera state record (`mode/smooth/tilt/roll/distance`, saved-mode stack on mode assign and `0x48` restore) and per-unit numeric Game/Instance/Spline/Signal attribute maps; no-value Instance `apply` actions (`0x4E` enter, `0x4F` leave, other flags) write instance state (Signal attrs such as 0x32 round-trip once written; `Signal 0x32` falls back to the room signal-block flag parsed from `room+0x50` trigger-face offsets (`block[+6]&1`) when not written by script; crossing a trigger face with the player step sets its block flag to 1) (`Spline` keys/flags round-trip through `0x0F/0x28/0x0D/0x0E/0x10/0x2A`, fail closed until written; a spline marked playing advances its key by one per poll; the runtime camera mode drives the window player camera and the effective Player control mode/input for follow modes 2/4/12/13/16, and its tilt feeds the player view) (`assign`/read, e.g. flags `0x4A`/`0xA8` and instance attrs `0x24`/`0x25`/`0x39`/`0x3B` once written by script; never-written instance attrs fail closed) are supported, but player/scene actions and monitor
   conditions on unsupported instance/group attributes are not executed yet.

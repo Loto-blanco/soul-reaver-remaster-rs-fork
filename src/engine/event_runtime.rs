@@ -7,12 +7,15 @@
 //! saved `i16` variables through attribute `3`. An armed signal is a scene and
 //! runs here too. See `docs/notes/event-runtime.md` and `live-scenes.md`.
 
+pub mod abroad;
+
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::engine::doorway::Doorway;
+use abroad::Abroad;
 use crate::engine::frame::{FrameState, PlayerView};
 use crate::engine::hint::Hint;
 use crate::engine::input::InputButton;
@@ -43,8 +46,10 @@ enum Id {
     Player,
     Game,
     List(u16),
-    /// One of a list, by its authored id.
+    /// One of a list or of another unit, by its authored id.
     Object(u32),
+    /// An event, a terrain group or a signal of another unit, by its number.
+    Number(i16),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,6 +71,8 @@ enum Val {
     Around(i32),
     /// The id of a terrain group.
     Group(Option<i16>),
+    /// The name of the kind of an object of another unit.
+    Name(Option<String>),
     Obj(Kind, Id),
     Attr { target: Box<Val>, attr: u16, inline: Vec<i16> },
 }
@@ -167,14 +174,14 @@ fn path_reads(mover: &Mover, attr: u16) -> Option<i32> {
 }
 
 /// The object a chain of path attributes starts from, and the chain.
-fn spline_of(target: &Val) -> Option<(u16, Vec<(u16, &[i16])>)> {
+fn spline_of(target: &Val) -> Option<(Id, Vec<(u16, &[i16])>)> {
     let Val::Attr { target, attr, inline } = target else { return None };
-    let (desc, mut attrs) = match &**target {
-        Val::Obj(Kind::Spline, Id::Desc(desc)) => (*desc, Vec::new()),
+    let (id, mut attrs) = match &**target {
+        Val::Obj(Kind::Spline, id @ (Id::Desc(_) | Id::Object(_))) => (*id, Vec::new()),
         chain => spline_of(chain)?,
     };
     attrs.push((*attr, inline.as_slice()));
-    Some((desc, attrs))
+    Some((id, attrs))
 }
 
 /// The camera objects of the levels behind the doorways, read when a script
@@ -287,6 +294,11 @@ struct Pending {
 #[derive(Debug)]
 pub struct EventRuntime {
     data: Vec<u8>,
+    /// The number of its unit, and where the zero of it is for the player's.
+    unit: Option<i16>,
+    pub origin: [i32; 3],
+    /// The scripts of the other units, while it runs.
+    pub abroad: Abroad,
     /// What Raziel does, and the terrain group he stands on. In the air it is
     /// the last one.
     view: PlayerView,
@@ -333,6 +345,8 @@ pub struct EventRuntime {
     signal_blocks: HashMap<u16, i32>,
     /// The blocks that fired: their flags last for one evaluation.
     fired: Vec<u16>,
+    /// The ones of the last evaluation, which the other units may still ask for.
+    faded: Vec<u16>,
     /// The unit's terrain groups, as the scripts left them, and their flags at
     /// first.
     terrain: Vec<TerrainGroup>,
@@ -538,15 +552,13 @@ fn controller_word(frame: &FrameState) -> i32 {
 const GATE_CLOSED: i32 = 0xef;
 
 impl EventRuntime {
-    /// Load the unit's event runtime; `None` when it has no signals.
+    /// Load the unit's event runtime. One without scripts has it too, for what
+    /// those of other units do with its objects.
     pub fn load(world: &World, bigfile: &Path) -> Option<Self> {
         let bytes = world.level.source.bytes(bigfile).ok()?;
         let unit = level::parse_pcm_bytes(&bytes).ok()?;
         let data = bytes.get(unit.structure.data_base..)?.to_vec();
-        let script = event_script::parse(&data).ok()?;
-        if script.signals.is_empty() {
-            return None;
-        }
+        let script = event_script::parse(&data).unwrap_or(EventScript { signals: Vec::new() });
         let (_, report, _, _, _) = level::unit_world(&bytes).ok()?;
         let mut positions = Vec::new();
         let mut placed = HashMap::new();
@@ -586,7 +598,7 @@ impl EventRuntime {
         let room = read_u32(&data, 0).filter(|room| *room != 0).map(|room| room as usize).unwrap_or(0);
         let signal_table = if room == 0 { 0 } else { read_u32(&data, room + 0x50).unwrap_or(0) as usize };
         let trigger_faces = level::trigger_faces(&data).unwrap_or_default();
-        let mut runtime = Self { data, script, states, positions, placed, here: HashMap::new(), to_use: None, turned: HashMap::new(), pending, spent: HashSet::new(), once: false, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), movers: HashMap::new(), path_orders: Vec::new(), signal_values: HashMap::new(), signal_blocks, fired: Vec::new(), terrain: world.room.groups.clone(), first_flags: world.room.groups.iter().map(|group| group.flags).collect(), lifts: BTreeMap::new(), switches: HashMap::new(), worked: HashMap::new(), orders: Vec::new(), actions: 0, plane: None, trigger_faces, signal_table, previous_player: None, view: PlayerView::default(), ground: None, met: HashMap::new(), fates: HashMap::new(), found: Vec::new(), around: HashMap::new(), struck: RefCell::default(), hint: None, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, next_levels: NextLevels::around(world), behind: SceneView::default(), camera_tilt: 0, camera_roll: 0, camera_distance: 0, camera_focus: [None, None], shot: None, watched: None, roll: Roll::default(), bigfile: bigfile.to_path_buf(), voices: None, voice_end: 0, clips: HashMap::new(), cast_orders: Vec::new(), sound: 0, sound_orders: Vec::new(), music_orders: Vec::new(), player_orders: Vec::new() };
+        let mut runtime = Self { data, unit: world.level.unit_id, origin: [0; 3], abroad: Abroad::default(), faded: Vec::new(), script, states, positions, placed, here: HashMap::new(), to_use: None, turned: HashMap::new(), pending, spent: HashSet::new(), once: false, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), movers: HashMap::new(), path_orders: Vec::new(), signal_values: HashMap::new(), signal_blocks, fired: Vec::new(), terrain: world.room.groups.clone(), first_flags: world.room.groups.iter().map(|group| group.flags).collect(), lifts: BTreeMap::new(), switches: HashMap::new(), worked: HashMap::new(), orders: Vec::new(), actions: 0, plane: None, trigger_faces, signal_table, previous_player: None, view: PlayerView::default(), ground: None, met: HashMap::new(), fates: HashMap::new(), found: Vec::new(), around: HashMap::new(), struck: RefCell::default(), hint: None, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, next_levels: NextLevels::around(world), behind: SceneView::default(), camera_tilt: 0, camera_roll: 0, camera_distance: 0, camera_focus: [None, None], shot: None, watched: None, roll: Roll::default(), bigfile: bigfile.to_path_buf(), voices: None, voice_end: 0, clips: HashMap::new(), cast_orders: Vec::new(), sound: 0, sound_orders: Vec::new(), music_orders: Vec::new(), player_orders: Vec::new() };
         runtime.signal(UNIT_LOADED);
         Some(runtime)
     }
@@ -754,8 +766,9 @@ impl EventRuntime {
                 }
             }
         }
-        for id in std::mem::take(&mut self.fired) {
-            self.signal_blocks.insert(id, 0);
+        self.faded = std::mem::take(&mut self.fired);
+        for id in &self.faded {
+            self.signal_blocks.insert(*id, 0);
         }
         armed
     }
@@ -777,7 +790,7 @@ impl EventRuntime {
 
     /// Begin a scene from its first slot, unless it is at it.
     fn arm(&mut self, signal_index: usize, desc: u16, armed: &mut Vec<usize>) {
-        if let Some(target) = self.event_target(signal_index, desc)
+        if let Some(target) = self.event_target(signal_index, Id::Desc(desc))
             && self.states[target].current_stream == 0
         {
             self.states[target].current_stream = 1;
@@ -819,7 +832,12 @@ impl EventRuntime {
     }
 
     /// The place in `terrain` of the group a script of this signal calls `desc`.
-    fn terrain_group(&self, signal_index: usize, desc: u16) -> Option<usize> {
+    fn terrain_group(&self, signal_index: usize, id: Id) -> Option<usize> {
+        let desc = match id {
+            Id::Number(id) => return self.terrain.iter().position(|group| group.id == id),
+            Id::Desc(desc) if self.elsewhere(signal_index, Kind::TGroup, id).is_none() => desc,
+            _ => return None,
+        };
         let table = self.script.signals[signal_index].descriptor_table as usize;
         let entry = read_u32(&self.data, table.checked_add(usize::from(desc) * 4)?).filter(|_| table != 0)? as usize;
         if entry == 0 || read_i16(&self.data, entry)? != 4 {
@@ -831,7 +849,7 @@ impl EventRuntime {
 
     /// Hide (`0x0A`) or show (`0x0B`) a terrain group, which also opens or closes
     /// it, or do only one of both (`0x34`, `0x35`). Not true does the opposite.
-    fn set_terrain(&mut self, signal_index: usize, desc: u16, attr: u16, on: bool) {
+    fn set_terrain(&mut self, signal_index: usize, desc: Id, attr: u16, on: bool) {
         let Some((flags, of)) = group_flags(attr) else { return };
         if let Some(group) = self.terrain_group(signal_index, desc) {
             let group = &mut self.terrain[group];
@@ -841,7 +859,7 @@ impl EventRuntime {
 
     /// `0x2C(height, frames)` raises or lowers a group in so many 1/30 s, and
     /// `0x2E` the water with it. `0x2D(height)` and `0x2F(height)` do it at once.
-    fn lift_terrain(&mut self, signal_index: usize, desc: u16, attr: u16, numbers: &[i16]) {
+    fn lift_terrain(&mut self, signal_index: usize, desc: Id, attr: u16, numbers: &[i16]) {
         let (Some(group), Some(to)) = (self.terrain_group(signal_index, desc), numbers.first()) else { return };
         let frames = if matches!(attr, 0x2C | 0x2E) { numbers.get(1).copied().unwrap_or(0) } else { 0 };
         let lift = self.lifts.entry(group).or_default();
@@ -1076,9 +1094,12 @@ impl EventRuntime {
     /// leaves nothing for the next one.
     fn order_clip(&mut self, who: u32, attr: u16, value: Option<&Val>, signal_index: usize) {
         match (attr, value) {
-            (0x65, Some(Val::Obj(Kind::Instance, Id::Desc(desc)))) => {
-                let host = self.instance_id(signal_index, *desc).and_then(|id| self.placed.get(&id));
-                let host = host.map(|placed| placed.name.clone());
+            (0x65, Some(value @ (Val::Obj(Kind::Instance, _) | Val::Name(_)))) => {
+                let host = match value {
+                    Val::Obj(_, id) => self.name_of(signal_index, *id),
+                    Val::Name(name) => name.clone(),
+                    _ => None,
+                };
                 self.clips.entry(who).or_default().host = host;
             }
             (0x1E, Some(Val::Num(clip))) => self.clips.entry(who).or_default().clip = usize::try_from(*clip).unwrap_or(0),
@@ -1117,7 +1138,12 @@ impl EventRuntime {
 
     /// Resolve a type-3 Event descriptor of `signal_index`: the target signal
     /// whose file `control` word matches the descriptor's `+2` value.
-    fn event_target(&self, signal_index: usize, desc: u16) -> Option<usize> {
+    fn event_target(&self, signal_index: usize, id: Id) -> Option<usize> {
+        let desc = match id {
+            Id::Number(control) => return self.script.signals.iter().position(|signal| signal.control == control),
+            Id::Desc(desc) if self.elsewhere(signal_index, Kind::Event, id).is_none() => desc,
+            _ => return None,
+        };
         let signal = &self.script.signals[signal_index];
         let table = signal.descriptor_table as usize;
         if table == 0 {
@@ -1209,8 +1235,8 @@ impl EventRuntime {
     /// Tell the object whose path `target` names what to do. It does so at once
     /// for what the script reads next.
     fn order_path(&mut self, target: &Val, value: Option<i32>, signal_index: usize) {
-        let Some((desc, attrs)) = spline_of(target) else { return };
-        let mover = self.instance_id(signal_index, desc).and_then(|id| self.movers.get_mut(&id));
+        let Some((id, attrs)) = spline_of(target) else { return };
+        let mover = self.object_id(signal_index, id).and_then(|id| self.movers.get_mut(&id));
         let Some(mover) = mover else { return };
         for order in path_orders(&attrs, value) {
             mover.obey(order);
@@ -1295,7 +1321,7 @@ impl EventRuntime {
 
     fn resolve(&self, val: &Val, signal_index: usize, word: i32, player_pos: [i32; 3]) -> Option<Val> {
         match val {
-            Val::Num(_) | Val::Bits(_) | Val::Flags(_) | Val::Group(_) | Val::Around(_) | Val::Vec3(_) | Val::Facing(..) | Val::Near(..) | Val::Obj(_, _) => Some(val.clone()),
+            Val::Num(_) | Val::Bits(_) | Val::Flags(_) | Val::Group(_) | Val::Name(_) | Val::Around(_) | Val::Vec3(_) | Val::Facing(..) | Val::Near(..) | Val::Obj(_, _) => Some(val.clone()),
             Val::Attr { target, attr, inline } => {
                 let base = self.resolve(target, signal_index, word, player_pos)?;
                 let (kind, id) = match base {
@@ -1306,6 +1332,10 @@ impl EventRuntime {
                     Val::Facing(rotation, _) if matches!(attr, 6..=8 | 0x60..=0x62) => return Some(Val::Facing(rotation, Some(*attr))),
                     _ => return None,
                 };
+                if let Some((unit, id)) = self.elsewhere(signal_index, kind, id) {
+                    let what = Val::Attr { target: Box::new(Val::Obj(kind, id)), attr: *attr, inline: inline.clone() };
+                    return self.read_abroad(unit, &what, word, player_pos);
+                }
                 match (kind, *attr, id) {
                     (Kind::Game, 0x1B, _) => Some(Val::Bits(word)),
                     (Kind::Camera, 0x10, _) => Some(Val::Num(self.camera_mode)),
@@ -1335,12 +1365,12 @@ impl EventRuntime {
                     (Kind::Instance, 0x97, Id::Player) => self.view.unit.map(|unit| Val::Num(unit.into())),
                     (Kind::Instance, 0x9F, Id::Player) => Some(Val::Num(i32::from(self.view.full))),
                     // It was there, and it is no more: dead, broken or eaten.
-                    (Kind::Instance, 0x92, Id::Desc(desc)) => {
-                        let id = self.instance_id(signal_index, desc)?;
+                    (Kind::Instance, 0x92, Id::Desc(_) | Id::Object(_)) => {
+                        let id = self.object_id(signal_index, id)?;
                         Some(Val::Num(i32::from(self.met.get(&id) == Some(&false))))
                     }
-                    (Kind::Instance, 0x39, Id::Desc(desc)) => {
-                        let id = self.instance_id(signal_index, desc)?;
+                    (Kind::Instance, 0x39, Id::Desc(_) | Id::Object(_)) => {
+                        let id = self.object_id(signal_index, id)?;
                         Some(Val::Around(self.around.get(&id).copied().unwrap_or(0)))
                     }
                     (Kind::Instance, STRUCK | FORCED, Id::Desc(_) | Id::Object(_)) => {
@@ -1348,8 +1378,8 @@ impl EventRuntime {
                         Some(Val::Num(i32::from(self.struck.borrow_mut().remove(&(Kind::Instance, id, *attr)))))
                     }
                     // A monster that lies dead, and one that is dying.
-                    (Kind::Instance, 0x8B | 0xA7, Id::Desc(desc)) => {
-                        let (dead, dying) = self.fates.get(&self.instance_id(signal_index, desc)?)?;
+                    (Kind::Instance, 0x8B | 0xA7, Id::Desc(_) | Id::Object(_)) => {
+                        let (dead, dying) = self.fates.get(&self.object_id(signal_index, id)?)?;
                         Some(Val::Num(i32::from(if *attr == 0x8B { *dead } else { *dying })))
                     }
                     // Which world he is in, when it is settled.
@@ -1370,16 +1400,16 @@ impl EventRuntime {
                         let id = self.object_id(signal_index, id).filter(|_| crate::switch_data::MARKS.contains(&attr))?;
                         Some(Val::Num(i32::from(self.struck.borrow_mut().remove(&(Kind::Instance, id, attr)))))
                     }
-                    (Kind::Event, 3, Id::Desc(desc)) => {
+                    (Kind::Event, 3, id) => {
                         let index = usize::try_from(*inline.first()?).ok()?;
                         if index >= 5 {
                             return None;
                         }
-                        let target = self.event_target(signal_index, desc)?;
+                        let target = self.event_target(signal_index, id)?;
                         Some(Val::Num(i32::from(self.states[target].vars[index])))
                     }
-                    (Kind::Spline, attr, Id::Desc(desc)) => {
-                        path_reads(self.movers.get(&self.instance_id(signal_index, desc)?)?, attr).map(Val::Num)
+                    (Kind::Spline, attr, id) => {
+                        path_reads(self.movers.get(&self.object_id(signal_index, id)?)?, attr).map(Val::Num)
                     }
                     (Kind::Signal, 0x32, Id::Desc(desc)) => {
                         let key = (signal_index, desc, 0x32, inline.clone());
@@ -1395,13 +1425,19 @@ impl EventRuntime {
                         let id = read_i16(&self.data, entry.checked_add(2)?)? as u16;
                         self.signal_blocks.get(&id).map(|flag| Val::Num(*flag))
                     }
-                    (Kind::TGroup, FORCED, Id::Desc(desc)) => {
-                        let group = self.terrain_group(signal_index, desc)? as u32;
+                    // Another unit asks: it may come after this one was done.
+                    (Kind::Signal, 0x32, Id::Number(number)) => {
+                        let number = number as u16;
+                        let flag = self.signal_blocks.get(&number).copied()?;
+                        Some(Val::Num(flag | i32::from(self.faded.contains(&number))))
+                    }
+                    (Kind::TGroup, FORCED, id) => {
+                        let group = self.terrain_group(signal_index, id)? as u32;
                         Some(Val::Num(i32::from(self.struck.borrow_mut().remove(&(Kind::TGroup, group, *attr)))))
                     }
-                    (Kind::TGroup, attr, Id::Desc(desc)) => {
+                    (Kind::TGroup, attr, id) => {
                         let (flags, of) = group_flags(attr)?;
-                        let group = self.terrain[self.terrain_group(signal_index, desc)?];
+                        let group = self.terrain[self.terrain_group(signal_index, id)?];
                         Some(Val::Num(i32::from((group.flags & flags == flags) == of)))
                     }
                     (Kind::Signal, attr, Id::Desc(desc)) => {
@@ -1419,7 +1455,7 @@ impl EventRuntime {
     fn comparable(&self, val: Val, signal_index: usize) -> Option<Val> {
         let Val::Obj(kind @ (Kind::TGroup | Kind::Ins1), Id::Desc(desc)) = val else { return Some(val) };
         if kind == Kind::TGroup {
-            let group = self.terrain.get(self.terrain_group(signal_index, desc)?)?;
+            let group = self.terrain.get(self.terrain_group(signal_index, Id::Desc(desc))?)?;
             return Some(Val::Group(Some(group.id)));
         }
         let table = self.script.signals.get(signal_index)?.descriptor_table as usize;
@@ -1553,6 +1589,9 @@ impl EventRuntime {
             }
             return;
         }
+        if let Some((unit, what)) = self.chain_elsewhere(target, signal_index) {
+            return self.write_abroad(unit, &what, value, signal_index, word, player_pos);
+        }
         if spline_of(target).is_some() {
             if let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos) {
                 self.order_path(target, Some(value), signal_index);
@@ -1561,11 +1600,11 @@ impl EventRuntime {
         }
         if let Val::Attr { target, attr, inline } = target {
             match &**target {
-                Val::Obj(Kind::Event, Id::Desc(desc)) if *attr == 3 => {
+                Val::Obj(Kind::Event, id) if *attr == 3 => {
                     if let Some(index) = inline.first().and_then(|index| usize::try_from(*index).ok())
                         && index < 5
                         && let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos)
-                        && let Some(target_signal) = self.event_target(signal_index, *desc)
+                        && let Some(target_signal) = self.event_target(signal_index, *id)
                     {
                         self.states[target_signal].vars[index] = value as i16;
                     }
@@ -1606,9 +1645,9 @@ impl EventRuntime {
                         self.instance_values.insert((key, *attr, inline.clone()), value);
                     }
                 }
-                Val::Obj(Kind::TGroup, Id::Desc(desc)) => {
+                Val::Obj(Kind::TGroup, id) => {
                     if let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos) {
-                        self.set_terrain(signal_index, *desc, *attr, value != 0);
+                        self.set_terrain(signal_index, *id, *attr, value != 0);
                     }
                 }
                 Val::Obj(Kind::Signal, Id::Desc(desc)) => {
@@ -1710,6 +1749,9 @@ impl EventRuntime {
                         // A line that starts holds the script for a tick.
                         return Some(self.speak(id).map_or((1, pc + 1), |wait| (wait, statement)));
                     }
+                    if self.waits_for(&target, signal_index) {
+                        return Some((2, statement));
+                    }
                     self.assign_target(&target, value, signal_index, word, player_pos);
                 }
                 StepOp::DupEq(opcode) => {
@@ -1725,6 +1767,13 @@ impl EventRuntime {
                 }
                 StepOp::Apply => {
                     let Some(top) = stack.pop() else { continue; };
+                    if self.waits_for(&top, signal_index) {
+                        return Some((2, statement));
+                    }
+                    if let Some((unit, what)) = self.chain_elsewhere(&top, signal_index) {
+                        self.write_abroad(unit, &what, Val::Num(1), signal_index, word, player_pos);
+                        continue;
+                    }
                     match top {
                         Val::Attr { target, attr: 0x1A, .. } => {
                             if let Val::Obj(Kind::Event, Id::Desc(desc)) = *target {
@@ -1778,7 +1827,7 @@ impl EventRuntime {
                         }
                         path @ Val::Attr { .. } if spline_of(&path).is_some() => self.order_path(&path, None, signal_index),
                         Val::Attr { target, attr, inline } if matches!(*target, Val::Obj(Kind::TGroup, _)) => {
-                            if let Val::Obj(_, Id::Desc(desc)) = *target {
+                            if let Val::Obj(_, desc) = *target {
                                 if matches!(attr, 0x2C..=0x2F) {
                                     self.lift_terrain(signal_index, desc, attr, &inline);
                                 }
@@ -1881,7 +1930,16 @@ mod tests {
         assert_ne!(events.hint, there, "on its way out");
     }
 
-    fn runtime() -> EventRuntime {
+    /// Object 2 of signal 0 is `number` of a unit, of that kind.
+    pub(super) fn named(events: &mut EventRuntime, kind: i16, unit: i32, number: i32) {
+        events.data[0x28..0x2C].copy_from_slice(&0x60u32.to_le_bytes());
+        events.data[0x60..0x62].copy_from_slice(&kind.to_le_bytes());
+        events.data[0x62..0x64].copy_from_slice(&(number as i16).to_le_bytes());
+        events.data[0x64..0x68].copy_from_slice(&unit.to_le_bytes());
+        events.data[0x68..0x6C].copy_from_slice(&number.to_le_bytes());
+    }
+
+    pub(super) fn runtime() -> EventRuntime {
         let mut data = vec![0u8; 0x100];
         data[0x20..0x24].copy_from_slice(&0x40u32.to_le_bytes());
         data[0x40..0x42].copy_from_slice(&3i16.to_le_bytes());
@@ -1903,6 +1961,10 @@ mod tests {
         };
         EventRuntime {
             data,
+            unit: None,
+            origin: [0; 3],
+            abroad: Abroad::default(),
+            faded: Vec::new(),
             script,
             states: vec![
                 SignalState { current_stream: 0, vars: [0; 5] },
@@ -2292,7 +2354,7 @@ mod tests {
         events.terrain = vec![TerrainGroup { follows: 40, ..TerrainGroup::new(3, 0) }, TerrainGroup::new(7, 0)];
         events.first_flags = vec![0; 2];
         events.positions.push((40, [10, 20, 30]));
-        events.lift_terrain(0, 2, 0x2C, &[1280, 100]);
+        events.lift_terrain(0, Id::Desc(2), 0x2C, &[1280, 100]);
         let height = |events: &mut EventRuntime, ticks| {
             (0..ticks).for_each(|_| events.move_terrain());
             events.terrain()[1].offset
@@ -2300,9 +2362,9 @@ mod tests {
         assert_eq!(height(&mut events, 100), [0, 0, 640], "half of its 100 frames");
         assert_eq!(height(&mut events, 200), [0, 0, 1280]);
         assert_eq!(events.water_rise(), 0);
-        events.lift_terrain(0, 2, 0x2E, &[280, 1]);
+        events.lift_terrain(0, Id::Desc(2), 0x2E, &[280, 1]);
         assert_eq!((height(&mut events, 2), events.water_rise()), ([0, 0, 280], -1000), "the water goes with it");
-        events.set_terrain(0, 2, 0x0A, true);
+        events.set_terrain(0, Id::Desc(2), 0x0A, true);
         assert_eq!(events.changed_groups(), (BTreeMap::from([(7, 3)]), BTreeMap::from([(7, (280, true))])));
         assert_eq!(events.terrain()[0].offset, [0; 3]);
         events.here.insert(40, [10, 25, 90]);
