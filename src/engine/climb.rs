@@ -179,16 +179,25 @@ pub struct Ledge {
 }
 
 /// The ledge ahead of Raziel at `at`, or `None` (`docs/notes/ledges.md`).
-pub fn ledge(world: &CollisionMesh, at: [i32; 3], facing: i64) -> Option<Ledge> {
+/// `meshes` are the level, the blocks near him and the levels around, each with
+/// what to add to its coordinates to get his.
+pub fn ledge(meshes: &[(&CollisionMesh, [i32; 3])], at: [i32; 3], facing: i64) -> Option<Ledge> {
+    let line_face = |from: [i32; 3], to: [i32; 3]| {
+        let seen = meshes.iter().filter_map(|(mesh, shift)| {
+            let there = |point: [i32; 3]| std::array::from_fn(|axis| point[axis] - shift[axis]);
+            mesh.line_face(there(from), there(to))
+        });
+        seen.min_by(|one, other| one.0.total_cmp(&other.0))
+    };
     let (from, to) = ahead(at, facing, [0, 0, GRAB_HEIGHTS[0]], GRAB_REACH);
-    if world.line_face(from, to).is_some() {
+    if line_face(from, to).is_some() {
         return None;
     }
-    if world.line_face(point(at, facing, [0, 0, CLEAR_ABOVE[0]]), point(at, facing, [0, 0, CLEAR_ABOVE[1]])).is_some() {
+    if line_face(point(at, facing, [0, 0, CLEAR_ABOVE[0]]), point(at, facing, [0, 0, CLEAR_ABOVE[1]])).is_some() {
         return None;
     }
     let (from, to) = ahead(at, facing, [0, 0, GRAB_HEIGHTS[1]], GRAB_REACH);
-    let (part, normal) = world.line_face(from, to)?;
+    let (part, normal) = line_face(from, to)?;
     if !steep(normal) {
         return None;
     }
@@ -207,7 +216,7 @@ pub fn ledge(world: &CollisionMesh, at: [i32; 3], facing: i64) -> Option<Ledge> 
     };
     let mut top_from = inside(hit, f64::from(INTO_WALL));
     top_from[UP] += TOP_SPAN;
-    let (down, top_normal) = world.line_face(top_from, inside(hit, f64::from(INTO_WALL)))?;
+    let (down, top_normal) = line_face(top_from, inside(hit, f64::from(INTO_WALL)))?;
     let top_length = (top_normal.iter().map(|part| (*part as f64).powi(2)).sum::<f64>()).sqrt();
     if (top_normal[UP] as f64).abs() <= LEVEL_TOP * top_length {
         return None;
@@ -291,13 +300,13 @@ mod tests {
     fn a_ledge_ahead_between_the_two_heights_is_hung_from() {
         let world = block(1000);
         // His root 520 under the top: the wall at 400 up, open at 544.
-        let hang = ledge(&world, [30, -100, 480], TO_WALL - 200).expect("a ledge");
+        let hang = ledge(&[(&world, [0; 3])], [30, -100, 480], TO_WALL - 200).expect("a ledge");
         assert_eq!(hang.facing, TO_WALL);
         assert_eq!(hang.at, [30, -300 + HANG_OUT, 1000 - HANG_DOWN]);
-        assert_eq!(ledge(&world, [0, -100, 300], TO_WALL), None, "the top is too high");
-        assert_eq!(ledge(&world, [0, -100, 700], TO_WALL), None, "too low: open at 400");
-        assert_eq!(ledge(&world, [0, 300, 480], TO_WALL), None, "out of reach");
-        assert_eq!(ledge(&world, [0, -100, 480], 1024), None, "facing away");
+        assert_eq!(ledge(&[(&world, [0; 3])], [0, -100, 300], TO_WALL), None, "the top is too high");
+        assert_eq!(ledge(&[(&world, [0; 3])], [0, -100, 700], TO_WALL), None, "too low: open at 400");
+        assert_eq!(ledge(&[(&world, [0; 3])], [0, 300, 480], TO_WALL), None, "out of reach");
+        assert_eq!(ledge(&[(&world, [0; 3])], [0, -100, 480], 1024), None, "facing away");
     }
 
     #[test]

@@ -15,6 +15,9 @@ hand, and not compared with a recording of the original.
 | `train4` | he walks through, begun in that room | works |
 | `train5` | two sluagh. The way out opens when both are eaten, two high steps up. Advice 8 to 10 is about the fight | works |
 | `train6` | a step with a high jump, a pit he walks through in the spectral realm, and a last ledge | works |
+| `train7` | a scene, the portal, his first shift to the material realm, and another scene (long: some 6000 ticks) | works |
+| `train8` | a jump over the pool, a scene, and the door, which he pushes open | works |
+| `train9` | a glide over the water, a scene, and two vampires that claws only stun: thrown into the water or onto the spikes they die. That opens the doorway, 1920 up. The block goes four squares east and six south, under it | works |
 
 ## The ways up
 
@@ -41,3 +44,18 @@ advice 7 comes with a scene that holds him; then he glides west to the way out a
 A room begun with `--unit` puts him in the material realm, except in `under*`.
 In a new game he is in the spectral one up to here, so begin those runs with
 `shift:1`: some walls are only there in one realm.
+
+## The block of `train9`
+
+From the west of the block, with both vampires beaten:
+
+```
+-8279/1548:200,-7600/1548:5,wait:5,action+-3000/1548:600,action+-3000/1548:330,wait:120,
+-5700/2250:120,-5079/2250:120,-5079/1000:60,wait:5,action:60,action+-5079/-9000:800,wait:60,
+-5079/-9000:20,wait:20,crouch:20,crouch+jump:20,wait:60,-5079/-9000:120,wait:20,
+crouch:20,crouch+jump:60,wait:50,-5079/-9000:60
+```
+
+The first push waits for a scene that shows the block. The fight before it was not
+written by hand: `tools/py/win_fight.py` looks for steps that win it, since the
+vampires heal, and the other one makes him drop the one he holds.

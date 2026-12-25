@@ -305,17 +305,12 @@ pub fn path_axis(path: u8, toward: [i32; 2]) -> [i32; 2] {
     }
 }
 
-/// Nothing of `mesh` in the square ahead: lines at half height along the
-/// middle and both sides of the block, from its centre to the far side of the
-/// next square. Ours: the original's wall probe is not read yet.
+/// Nothing of `mesh` in the way ahead: one line from the block's middle, 160
+/// above its base, to 704 ahead. A wall a little nearer than the far side of
+/// the next square lets it in: many stand 11 short of the grid.
 pub fn clear_ahead(at: [i32; 3], axis: [i32; 2], mesh: &CollisionMesh) -> bool {
-    let side = [axis[1], -axis[0]];
-    [-1, 0, 1].iter().all(|&edge| {
-        let reach = SQUARE / 2 - 16;
-        let from = [at[0] + side[0] * edge * reach, at[1] + side[1] * edge * reach, at[2] + SQUARE / 2];
-        let to = [from[0] + axis[0] * (SQUARE / 2 + SQUARE), from[1] + axis[1] * (SQUARE / 2 + SQUARE), from[2]];
-        mesh.line_clear(from, to)
-    })
+    let from = [at[0], at[1], at[2] + PROBE_DOWN];
+    mesh.line_clear(from, [from[0] + axis[0] * PROBE_AHEAD, from[1] + axis[1] * PROBE_AHEAD, from[2]])
 }
 
 /// The direction from a block to Raziel, cut to the nearest axis.
@@ -423,6 +418,13 @@ mod tests {
         assert!(clear_ahead([0, 0, 0], [-1, 0], &wall));
         assert!(clear_ahead([0, 0, 0], [0, 1], &wall));
         assert!(floor_ahead([0, 0, SQUARE], [1, 0], &wall), "the top of a block is a floor");
+    }
+
+    #[test]
+    fn a_wall_a_little_short_of_the_grid_lets_the_block_in() {
+        let wall = |x: i32| CollisionMesh::from_room_triangles(&[[x, -500, -100], [x, 500, -100], [x, 0, 2000]], &[[0, 1, 2]]);
+        assert!(clear_ahead([0, 0, 0], [1, 0], &wall(SQUARE * 3 / 2 - 11)));
+        assert!(!clear_ahead([0, 0, 0], [1, 0], &wall(PROBE_AHEAD - 1)));
     }
 
     #[test]
