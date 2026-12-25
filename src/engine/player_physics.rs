@@ -211,6 +211,17 @@ pub fn angle_diff(from: i64, to: i64) -> i64 {
     if d < 0x801 { d } else { d - 0x1000 }
 }
 
+/// Where a stick that far to his left goes, from his own facing: `[right,
+/// forward]`, only one of them. What he holds on to is ahead.
+pub fn quarter(diff: i64) -> [i32; 2] {
+    match diff {
+        -0x1ff..=0x1ff => [0, 1],
+        0x200..=0x5ff => [-1, 0],
+        -0x5ff..=-0x200 => [1, 0],
+        _ => [0, -1],
+    }
+}
+
 /// The move state's turn per tick toward a difference: `0x70` per frame, or
 /// `|diff * t >> 12| / 4 + 0x70` once that exceeds `0x300`, scaled by `t`.
 pub fn turn_step(diff: i64) -> i64 {

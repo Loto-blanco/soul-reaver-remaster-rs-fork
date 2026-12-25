@@ -31,7 +31,23 @@ in no group: they are drawn and they block.
 | `1` | not drawn | CONFIRMED |
 | `2` | open: nothing collides with it | CONFIRMED |
 | `0x40` | the light of a torch does not reach it (`torch-light.md`); some bodies treat it in another way (partly read, not used) | CONFIRMED |
-| others | | UNKNOWN |
+| `0x100` | only pushed blocks collide with it: the walls that keep a block in its puzzle | CONFIRMED |
+| `0x4000` | it stops only Raziel's own way while he moves a block | CONFIRMED |
+| `0x100` and `0x4000` | only the camera collides with it | CONFIRMED |
+| `0x2000` | only monsters collide with it | CONFIRMED |
+| `0x1000` | the camera goes through it | CONFIRMED |
+| `0x8000` | he does not take hold of its edges (not used yet) | CONFIRMED |
+| others | `0x80`, `0x20`, `0x10`: what it does to a monster on it (`vampire-deaths.md`) | partly UNKNOWN |
+
+Two marks of a single face also let everybody through, whatever its group:
+
+- bit `0x08` of the face's attributes (`+6`): the surface of water, which is
+  only noted as such;
+- bit `0x2000` of the attributes of its texture record (`+0x0A`).
+
+The released levels have some 18,900 faces of water and 6,400 with such a
+texture, in 37 levels. 38 groups are for blocks, 9 for monsters, and 70 let the
+camera through.
 
 All four combinations occur when a level starts: 1 alone is an invisible wall, 2
 alone a curtain, and 3 is something that is not there yet. Each of the 63 doors
@@ -46,9 +62,11 @@ that stand in a doorway has an invisible wall in it.
 | `0x34` | not drawn | sets or clears bit 1 |
 | `0x35` | open | sets or clears bit 2 |
 
-`src/level.rs` reads the groups with the faces, `event_runtime.rs` changes their
-flags, and the frame rebuilds the collision when one opens or closes. The window
-leaves hidden faces out, in the levels around too.
+`src/level.rs` reads the groups with the faces and tells whom each face stops
+(`RoomTriangles::faces_that_stop`), `world.rs` builds the walls of Raziel, and
+those of the monsters and the camera where they differ. `event_runtime.rs` changes
+the flags, and the frame rebuilds the walls when a group opens or closes. The
+window leaves hidden faces out, in the levels around too.
 
 ## Tool
 
@@ -57,6 +75,8 @@ lists the groups of one level and which one closes each door.
 
 ## Limits
 
+- Some monsters of the original still touch a group that burns or wets them when it
+  is open or only for blocks. Here they do not.
 - Groups that move with a spline (`0x2C` to `0x2F`) stay in place.
 - Showing an object together with a group (`0x0B` with an object) also changes the
   shade of its corners in the original. Here it does not.

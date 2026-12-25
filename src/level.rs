@@ -613,15 +613,32 @@ pub struct RoomTriangles {
     /// The faces Raziel can climb: their texture's attribute has
     /// [`TEXTURE_CLIMBABLE`] (`docs/notes/wall-climbing.md`).
     pub climbable: Vec<[u32; 3]>,
+    /// The faces that nothing collides with, a flag each: the water's surface
+    /// and textures with [`TEXTURE_PASSABLE`]. Faces past its end stop.
+    pub passable: Vec<bool>,
+}
+
+/// Whom a wall stops: some groups of faces are only for one of them
+/// (`docs/notes/terrain-groups.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Who {
+    Raziel,
+    /// Raziel's own way while he moves a block.
+    Mover,
+    Block,
+    Monster,
+    Camera,
 }
 
 /// Texture record `+0x0A`: the attribute word; its bit `0x200` makes the
 /// face a wall Raziel can climb.
 const TEXTURE_ATTRIBUTES: usize = 0x0A;
 pub const TEXTURE_CLIMBABLE: u16 = 0x200;
+/// Nothing collides with a face of that texture.
+pub const TEXTURE_PASSABLE: u16 = 0x2000;
 
-/// Whether the face at `face` has a climbable texture.
-fn is_climbable(data: &[u8], record: usize, face: usize) -> bool {
+/// Whether the texture of the face at `face` has that attribute.
+fn has_texture_attribute(data: &[u8], record: usize, face: usize, attribute: u16) -> bool {
     let Some(texture) = read_u16(data, face + FACE_TEXTURE_OFFSET).filter(|&texture| texture != u16::MAX) else {
         return false;
     };
@@ -629,7 +646,7 @@ fn is_climbable(data: &[u8], record: usize, face: usize) -> bool {
         return false;
     };
     read_u16(data, start as usize + usize::from(texture) + TEXTURE_ATTRIBUTES)
-        .is_some_and(|bits| bits & TEXTURE_CLIMBABLE != 0)
+        .is_some_and(|bits| bits & attribute != 0)
 }
 
 /// Faces that level scripts hide, show and open together
@@ -648,6 +665,14 @@ impl TerrainGroup {
     /// The sun comes in there: it fades at night, and the light of a torch does
     /// not reach it.
     pub const UNLIT: u16 = 0x40;
+    /// Only blocks collide with it; with [`Self::FOR_MOVER`], only the camera.
+    pub const FOR_BLOCKS: u16 = 0x100;
+    /// It stops Raziel only while he moves a block.
+    pub const FOR_MOVER: u16 = 0x4000;
+    /// Only monsters collide with it.
+    pub const FOR_MONSTERS: u16 = 0x2000;
+    /// The camera goes through it.
+    pub const NOT_CAMERA: u16 = 0x1000;
     /// What it does to a monster that stands on it or hits it: shade keeps the
     /// sun of its unit away, and the others burn or drown
     /// (`docs/notes/vampire-deaths.md`).
@@ -659,6 +684,20 @@ impl TerrainGroup {
     pub const TOUCH: u16 = Self::OPEN | Self::SHADE | Self::FIRE | Self::SUN | Self::WATER;
 }
 
+impl TerrainGroup {
+    /// Whether it stops `who` while it is not open.
+    fn stops(self, who: Who) -> bool {
+        const FOR_CAMERA: u16 = TerrainGroup::FOR_BLOCKS | TerrainGroup::FOR_MOVER;
+        let own = match self.flags & FOR_CAMERA {
+            0 => true,
+            FOR_CAMERA => who == Who::Camera,
+            Self::FOR_BLOCKS => who == Who::Block,
+            _ => who == Who::Mover,
+        };
+        own && (self.flags & Self::FOR_MONSTERS == 0 || who == Who::Monster) && (self.flags & Self::NOT_CAMERA == 0 || who != Who::Camera)
+    }
+}
+
 impl RoomTriangles {
     /// The faces whose group has none of these flags.
     pub fn faces_without(&self, flags: u16) -> impl Iterator<Item = (usize, [u32; 3])> + '_ {
@@ -668,20 +707,38 @@ impl RoomTriangles {
         })
     }
 
-    /// The faces that stand in the way.
+    /// The faces that stop `who`, with their places.
+    fn faces_for(&self, who: Who) -> impl Iterator<Item = (usize, [u32; 3])> + '_ {
+        let group = move |face: usize| self.groups.get(usize::from(*self.face_groups.get(face)?));
+        self.faces_without(TerrainGroup::OPEN).filter(move |&(face, _)| {
+            !self.passable.get(face).is_some_and(|&passable| passable) && group(face).is_none_or(|group| group.stops(who))
+        })
+    }
+
+    /// Whether some group is for `who` and not for Raziel, or the other way
+    /// round.
+    pub fn differs_for(&self, who: Who) -> bool {
+        self.groups.iter().any(|group| group.stops(who) != group.stops(Who::Raziel))
+    }
+
+    pub fn faces_that_stop(&self, who: Who) -> Vec<[u32; 3]> {
+        self.faces_for(who).map(|(_, face)| face).collect()
+    }
+
+    /// The faces that stand in Raziel's way.
     pub fn solid_faces(&self) -> Vec<[u32; 3]> {
-        self.faces_without(TerrainGroup::OPEN).map(|(_, face)| face).collect()
+        self.faces_that_stop(Who::Raziel)
     }
 
     /// The place in `groups` of the group of each of [`Self::solid_faces`].
     pub fn solid_groups(&self) -> impl Iterator<Item = Option<u16>> + '_ {
-        self.faces_without(TerrainGroup::OPEN).map(|(face, _)| self.face_groups.get(face).copied())
+        self.faces_for(Who::Raziel).map(|(face, _)| self.face_groups.get(face).copied())
     }
 
-    /// The [`TerrainGroup::TOUCH`] flags of the group of each of [`Self::solid_faces`].
-    pub fn solid_flags(&self) -> Vec<u16> {
+    /// The [`TerrainGroup::TOUCH`] flags of the group of each of [`Self::faces_that_stop`].
+    pub fn flags_that_stop(&self, who: Who) -> Vec<u16> {
         let flags = |face: usize| self.groups.get(usize::from(*self.face_groups.get(face)?)).map(|group| group.flags & TerrainGroup::TOUCH);
-        self.faces_without(TerrainGroup::OPEN).map(|(face, _)| flags(face).unwrap_or_default()).collect()
+        self.faces_for(who).map(|(face, _)| flags(face).unwrap_or_default()).collect()
     }
 }
 
@@ -863,9 +920,11 @@ fn all_room_triangles(data: &[u8]) -> Result<(RoomTriangles, Vec<(u16, [u32; 3])
         } else {
             triangles.faces.push(face);
             triangles.face_groups.extend(owners.get(number));
-            if is_climbable(data, record, at) {
+            if has_texture_attribute(data, record, at, TEXTURE_CLIMBABLE) {
                 triangles.climbable.push(face);
             }
+            let water = data.get(at + FACE_ATTRIBUTES).is_some_and(|bits| bits & FACE_WATER != 0);
+            triangles.passable.push(water || has_texture_attribute(data, record, at, TEXTURE_PASSABLE));
         }
     }
     Ok((triangles, triggers))
@@ -3780,6 +3839,25 @@ mod tests {
         let room = RoomTriangles { faces: (0..5).map(|face| [face; 3]).collect(), groups, face_groups, ..Default::default() };
         assert_eq!(room.solid_faces(), [[0; 3], [3; 3], [4; 3]], "an added face is in no group and stays solid");
         assert_eq!(room.faces_without(TerrainGroup::HIDDEN).count(), 5);
+    }
+
+    #[test]
+    fn some_walls_are_only_for_blocks_monsters_or_the_camera() {
+        use super::Who::{Block, Camera, Monster, Mover, Raziel};
+        let stops = |flags| [Raziel, Mover, Block, Monster, Camera].map(|who| TerrainGroup { id: 1, flags }.stops(who));
+        assert_eq!(stops(1), [true; 5]);
+        assert_eq!(stops(0x100), [false, false, true, false, false]);
+        assert_eq!(stops(0x4000), [false, true, false, false, false]);
+        assert_eq!(stops(0x4100), [false, false, false, false, true]);
+        assert_eq!(stops(0x2000), [false, false, false, true, false]);
+        assert_eq!(stops(0x1000), [true, true, true, true, false]);
+        // The water's surface stops nobody.
+        let groups = vec![TerrainGroup { id: 0, flags: 0 }, TerrainGroup { id: 1, flags: 0x100 }];
+        let passable = vec![true, false, false];
+        let room = RoomTriangles { faces: (0..4).map(|face| [face; 3]).collect(), groups, face_groups: vec![0, 0, 1], passable, ..Default::default() };
+        assert_eq!((room.solid_faces(), room.faces_that_stop(Block)), (vec![[1; 3], [3; 3]], vec![[1; 3], [2; 3], [3; 3]]));
+        assert!(room.differs_for(Block) && !room.differs_for(Mover));
+        assert_eq!(room.solid_groups().collect::<Vec<_>>(), [Some(0), None]);
     }
 
     #[test]

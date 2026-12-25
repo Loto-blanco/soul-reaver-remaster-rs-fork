@@ -6,6 +6,7 @@
 //! duplicated here. The placed database is built once; the tick loop (T4+)
 //! queries it and never iterates it.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
@@ -14,7 +15,7 @@ use std::sync::Arc;
 use crate::engine::collision::CollisionMesh;
 use crate::engine::doorway::Doorway;
 use crate::engine::placed::{PlacedDb, PlacedObject};
-use crate::level::{self, GroupWorldRoom, LevelError, RoomMorph, RoomTriangles};
+use crate::level::{self, GroupWorldRoom, LevelError, RoomMorph, RoomTriangles, Who};
 use crate::level_edit::{self, Experience, UnitSource};
 use crate::object_path::ObjectPath;
 
@@ -51,7 +52,11 @@ pub struct LevelData {
 pub struct World {
     pub level: LevelData,
     pub placed: PlacedDb,
+    /// What stops Raziel.
     pub collision: CollisionMesh,
+    /// What stops monsters and the camera, where it is not the same.
+    pub monster_walls: Option<CollisionMesh>,
+    pub camera_walls: Option<CollisionMesh>,
     /// The faces Raziel can climb, alone (`docs/notes/wall-climbing.md`).
     pub climbable: CollisionMesh,
     pub room: RoomTriangles,
@@ -94,6 +99,30 @@ impl fmt::Display for WorldError {
 impl std::error::Error for WorldError {}
 
 impl World {
+    fn walls_of(&self, who: Who, vertices: &[[i32; 3]]) -> CollisionMesh {
+        CollisionMesh::of_room(vertices, &self.room.faces_that_stop(who), &self.room.flags_that_stop(who))
+    }
+
+    /// Build the walls of the room with its vertices there.
+    pub fn raise_walls(&mut self, vertices: &[[i32; 3]]) {
+        self.collision = self.walls_of(Who::Raziel, vertices);
+        [self.monster_walls, self.camera_walls] =
+            [Who::Monster, Who::Camera].map(|who| self.room.differs_for(who).then(|| self.walls_of(who, vertices)));
+    }
+
+    pub fn monster_walls(&self) -> &CollisionMesh {
+        self.monster_walls.as_ref().unwrap_or(&self.collision)
+    }
+
+    pub fn camera_walls(&self) -> &CollisionMesh {
+        self.camera_walls.as_ref().unwrap_or(&self.collision)
+    }
+
+    /// The walls while a block moves: a block's, or Raziel's by it.
+    pub fn walls_by_a_block(&self, who: Who, vertices: &[[i32; 3]]) -> Cow<'_, CollisionMesh> {
+        if self.room.differs_for(who) { Cow::Owned(self.walls_of(who, vertices)) } else { Cow::Borrowed(&self.collision) }
+    }
+
     /// Resolve `name` in the archive, or among the loose levels beside it
     /// ([`level_edit::resolve`]), and build the world from that unit.
     pub fn load(dat: &Path, name: &str) -> Result<Self, WorldError> {
@@ -113,10 +142,9 @@ impl World {
         let (unit_name, report, triangles, morph, doorways) = level::unit_world(&bytes)?;
         let mut world = Self::from_report(unit_name, source.entry, &report);
         (world.level.source, world.level.experience) = (source, experience);
-        world.collision =
-            CollisionMesh::of_room(&triangles.vertices, &triangles.solid_faces(), &triangles.solid_flags());
         world.climbable = CollisionMesh::from_room_triangles(&triangles.vertices, &triangles.climbable);
         world.room = triangles;
+        world.raise_walls(&world.room.vertices.clone());
         world.morph = morph;
         world.doorways = doorways;
         world.paths = level::object_paths(&bytes, &report);
@@ -145,6 +173,8 @@ impl World {
             level: LevelData { name, entry, rooms: 1, unit_id: report.unit_id, ..LevelData::default() },
             placed,
             collision: CollisionMesh::default(),
+            monster_walls: None,
+            camera_walls: None,
             climbable: CollisionMesh::default(),
             room: RoomTriangles::default(),
             morph: RoomMorph::default(),
@@ -216,6 +246,8 @@ impl World {
             },
             placed: PlacedDb::from_records(records),
             collision: CollisionMesh::from_room_triangles(&vertices, &faces),
+            monster_walls: None,
+            camera_walls: None,
             climbable: CollisionMesh::default(),
             room: RoomTriangles::default(),
             morph: RoomMorph::default(),

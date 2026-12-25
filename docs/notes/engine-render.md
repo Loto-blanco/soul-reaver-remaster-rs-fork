@@ -135,7 +135,10 @@ These remain manual playtest items for the milestone report.
 `--play --headless --input-script <SPEC>` (`button:ticks`, and `forward+jump:20` for buttons together) runs a bounded, deterministic input
 sequence and prints one parseable line. `SPEC` is a comma-free sequence of
 `button:ticks` pairs applied from tick 0, where `button` is `forward`, `back`,
-`left`, `right`, `jump` or `action`. Each step presses at its first tick and
+`left`, `right`, `jump`, `action`, `crouch`, `shift` and so on, `wait` for none,
+or a place of the level as `x/y`: the stick then points there whatever the camera
+does (`-9000/-15200+jump:20` jumps that way). The end of each step prints a line
+`step=N unit=... at=x,y,z grounded=...`. Each step presses at its first tick and
 releases at the boundary tick, so the run length is exact. A script always runs
 to its own end; an explicit `--ticks` may only extend the idle tail.
 
