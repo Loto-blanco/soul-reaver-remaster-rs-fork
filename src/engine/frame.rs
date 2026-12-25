@@ -234,6 +234,8 @@ use crate::engine::determinism::{WorldEntry, WorldState, world_state_hash_with_i
 use crate::engine::events::{EngineEvent, EventQueue};
 use crate::engine::input::{InputButton, InputEvent, InputFrame, InputQueue};
 use crate::engine::event_runtime::{EventRuntime, UNIT_ENTERED};
+use crate::engine::shatter::Splinters;
+use crate::engine::touch::{Struck, Touch};
 use crate::engine::hint::Hint;
 use crate::engine::daytime::{Daytime, Phase};
 use crate::level::{TerrainGroup, Who};
@@ -502,6 +504,8 @@ pub struct DeferredSpawn {
     /// What it does to the monsters by it.
     pub hazard: Option<Hazard>,
     pub pickup: Option<Pickup>,
+    /// What blows touch of it, and how it breaks.
+    pub touch: Option<Touch>,
     /// The actor profile the loaded model carried, if any. It is copied from
     /// `ModelAsset::actor` and initialised here, **after** the class was
     /// captured; the class never comes from this profile.
@@ -699,6 +703,9 @@ pub struct FrameState {
     /// Monsters on an impaling marker, and the marker's slot: a used marker
     /// takes no other body until this one is gone.
     impaled: BTreeMap<LiveId, usize>,
+    touches: BTreeMap<LiveId, Touch>,
+    /// What was struck since the scripts last looked, and the attribute that asks.
+    struck: Vec<(Struck, u16)>,
     /// Whose turn it is to refresh its senses, and the monster that took it.
     sense_turns: SenseTurns,
     sense_turn: Option<LiveId>,
@@ -876,6 +883,8 @@ impl FrameState {
             souls: BTreeMap::new(),
             flights: BTreeMap::new(),
             impaled: BTreeMap::new(),
+            touches: BTreeMap::new(),
+            struck: Vec::new(),
             weapons: BTreeMap::new(),
             sense_turns: SenseTurns::default(),
             sense_turn: None,
@@ -1198,6 +1207,8 @@ impl FrameState {
         std::mem::swap(&mut self.souls, &mut next.souls);
         std::mem::swap(&mut self.flights, &mut next.flights);
         std::mem::swap(&mut self.impaled, &mut next.impaled);
+        std::mem::swap(&mut self.touches, &mut next.touches);
+        std::mem::swap(&mut self.struck, &mut next.struck);
         std::mem::swap(&mut self.solids, &mut next.solids);
         std::mem::swap(&mut self.blocks, &mut next.blocks);
         (self.player_rides, self.player_hold) = (None, None);
@@ -1277,6 +1288,7 @@ impl FrameState {
             main.hit_player(damage);
         }
         let hands: Vec<_> = main.open_hands().into_iter().map(|(at, radius)| (moved(at), radius)).collect();
+        self.strike_things(&hands);
         if let Some((id, at, hand)) = self.touched(&hands) {
             // What strikes is in his unit, and so is the blood.
             let strikers = main.strikers(hand);
@@ -1353,6 +1365,8 @@ impl FrameState {
         self.souls.clear();
         self.flights.clear();
         self.impaled.clear();
+        self.touches.clear();
+        self.struck.clear();
         self.skewers.clear();
         self.missiles.clear();
         self.wrecks.clear();
@@ -1843,7 +1857,13 @@ impl FrameState {
     /// A thrown weapon that breaks is gone; its pieces stay a while.
     fn shatter(&mut self, id: LiveId) {
         let splinters = self.weapons.get(&id).and_then(|weapon| weapon.splinters);
-        let (Some(splinters), Ok(object)) = (splinters, self.live.get_mut(id)) else { return };
+        if let Some(splinters) = splinters {
+            self.break_up(id, splinters);
+        }
+    }
+
+    fn break_up(&mut self, id: LiveId, splinters: crate::engine::shatter::Splinters) {
+        let Ok(object) = self.live.get_mut(id) else { return };
         self.wrecks.push(Wreck { id, object: object.clone(), splinters, age: 0 });
         object.visible = false;
         self.missiles.remove(&id);
@@ -2110,6 +2130,7 @@ impl FrameState {
             anchor: None,
             monster: None,
             role: None,
+            touch: None,
             soul: None,
         });
     }
@@ -2158,6 +2179,7 @@ impl FrameState {
             anchor: RealmAnchor::new(position, spectral_offset),
             monster,
             role: None,
+            touch: None,
             soul: None,
         });
     }
@@ -2180,6 +2202,13 @@ impl FrameState {
     pub fn furnish_pickup(&mut self, pickup: Option<Pickup>) {
         if let Some(spawn) = self.spawn_queue.last_mut() {
             spawn.pickup = pickup;
+        }
+    }
+
+    /// How the spawn queued last can be touched and broken.
+    pub fn furnish_touch(&mut self, touch: Touch) {
+        if let Some(spawn) = self.spawn_queue.last_mut() {
+            spawn.touch = Some(touch);
         }
     }
 
@@ -2378,6 +2407,15 @@ impl FrameState {
             CastOrder::Effect(number) => {
                 if self.effect_orders.len() < MAX_SOUND_ORDERS {
                     self.effect_orders.push((id, number));
+                }
+            }
+            CastOrder::End(way) => {
+                let touch = self.touches.get(&id);
+                let pieces = matches!(way, 2 | 5) || way == 1 && touch.is_some_and(|touch| touch.fragile);
+                if pieces && self.live.get(id).is_ok_and(|object| object.visible) {
+                    self.break_up(id, touch.and_then(|touch| touch.splinters).unwrap_or(Splinters::PLAIN));
+                } else {
+                    self.despawn_queue.push(id);
                 }
             }
             CastOrder::Take(false) if self.monsters.contains_key(&id) => {
@@ -3289,6 +3327,7 @@ impl FrameState {
             anchor: None,
             monster: None,
             role: None,
+            touch: None,
             soul: Some(soul),
         });
     }
@@ -3410,12 +3449,33 @@ impl FrameState {
     /// first one touched takes the blow (`docs/notes/player-combat.md`).
     fn strike_monsters(&mut self) {
         let hands = self.open_hands();
+        self.strike_things(&hands);
         let Some((id, at, hand)) = self.touched(&hands) else { return };
         let strikers = self.strikers(hand);
         if let Some(blow) = self.land() {
             self.player_hits += u64::from(self.struck(id, at, blow));
             self.draw_blood(strikers, self.blood(id));
         }
+    }
+
+    /// Note the objects that his hands or the weapon in them touch, for the scripts.
+    fn strike_things(&mut self, hands: &[([i32; 3], i32)]) {
+        if hands.is_empty() {
+            return;
+        }
+        let there = self.touches.iter().filter(|(id, _)| !self.monsters.contains_key(id) && !self.cast.away(**id) && self.player_held != Some(**id));
+        let touched = there.filter(|(id, touch)| self.live.get(**id).is_ok_and(|object| touch.meets(object.position, object.rotation, hands)));
+        let touched: Vec<_> = touched.map(|(id, _)| (Struck::Object(*id), crate::engine::event_runtime::STRUCK)).collect();
+        for struck in touched {
+            if !self.struck.contains(&struck) {
+                self.struck.push(struck);
+            }
+        }
+    }
+
+    /// What was struck since the scripts last looked.
+    pub fn marks(&self) -> &[(Struck, u16)] {
+        &self.struck
     }
 
     /// The spheres of the hands that can hit now, in the world.
@@ -3790,6 +3850,7 @@ impl FrameState {
             && let Some(mut events) = self.event_runtime.take()
         {
             events.poll(self);
+            self.struck.clear();
             self.gate_awake = events.gate_awake();
             self.hint = events.hint();
             self.script_place = events.to_use();
@@ -5315,6 +5376,7 @@ impl FrameState {
                 self.souls.remove(&id);
                 self.flights.remove(&id);
                 self.impaled.remove(&id);
+                self.touches.remove(&id);
                 self.weapons.remove(&id);
                 self.skewers.remove(&id);
                 self.missiles.remove(&id);
@@ -5370,6 +5432,9 @@ impl FrameState {
             }
             if let Some(hazard) = spawn.hazard {
                 self.hazards.insert(id, hazard);
+            }
+            if let Some(touch) = spawn.touch {
+                self.touches.insert(id, touch);
             }
             if let Some(pickup) = spawn.pickup {
                 self.pickups.insert(id, pickup);
@@ -6911,6 +6976,26 @@ pub(crate) mod tests {
         };
         assert_eq!(around(crate::engine::constrict::CONSTRICT), [1, 1], "each time for one tick");
         assert_eq!(around(0), [0; 0]);
+    }
+
+    #[test]
+    fn his_hands_ring_a_bell_and_a_script_breaks_it() {
+        use crate::engine::cast::{CastOrder, Manner};
+        let mut frame = with_block_on(0, &[(0, -5000, 5000, -5000, 5000)]).0;
+        let bell = frame.live.spawn(frame.live.get(frame.player.expect("player")).expect("live").clone());
+        frame.live.get_mut(bell).expect("bell").position = [2000, 0, 0];
+        frame.cast.enter(5, bell, 0, Manner::default());
+        frame.touches.insert(bell, super::Touch { spheres: vec![([0, 0, 300], 281)], ..Default::default() });
+        frame.strike_things(&[([1600, 0, 300], 40)]);
+        assert!(frame.marks().is_empty());
+        for _ in 0..2 {
+            frame.strike_things(&[([1700, 0, 300], 40)]);
+        }
+        assert_eq!(frame.marks(), [(super::Struck::Object(bell), crate::engine::event_runtime::STRUCK)]);
+        frame.direct(5, CastOrder::End(5));
+        assert_eq!((frame.wrecks().len(), frame.wrecks()[0].splinters), (1, super::Splinters::PLAIN));
+        tick(&mut frame, 1);
+        assert!(frame.live.get(bell).is_err() && frame.cast.who(5).is_none());
     }
 
     #[test]

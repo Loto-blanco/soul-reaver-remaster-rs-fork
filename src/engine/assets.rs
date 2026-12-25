@@ -72,6 +72,8 @@ pub struct ModelAsset {
     /// The flags of its header, and what it is solid with.
     pub header: u32,
     pub shape: crate::engine::movers::Shape,
+    /// What blows touch of it, and how it breaks.
+    pub touch: crate::engine::touch::Touch,
     /// How it is before a script touches it.
     pub manner: crate::engine::cast::Manner,
     /// What walls stop, from the model's collision spheres.
@@ -201,10 +203,12 @@ impl AssetSource for ImmediateSource {
             let switch = crate::switch_data::SwitchModel::load(&self.path, &bytes, &model).map(std::sync::Arc::new);
             let fixture = crate::switch_data::Fixture::load(&self.path, &bytes, &model).map(std::sync::Arc::new);
             let weapon = crate::engine::weapons::weapon_of(&bytes).map(|weapon| weapon.with_edges(&model, &object::spheres(&bytes)));
+            let touch = crate::engine::touch::Touch::of(&bytes, &model);
             return Ok(AssetCompletion::Loaded(
                 request.clone(),
                 ModelAsset {
                     model,
+                    touch,
                     textured,
                     class,
                     actor,

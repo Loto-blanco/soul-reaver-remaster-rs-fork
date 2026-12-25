@@ -4,7 +4,7 @@
 use std::fmt;
 use crate::event_script::{EventRecord, EventScript, EventSignal};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[allow(dead_code)]
 pub enum Kind { Instance, Game, Ins1, Intro, Raw, Number, Vec3, ShortPtr, U32Ptr, CharPtr, Rot3d, Spline, Event, Signal, SubList, Animate, AnimateTexture, SavedEvent, List, TGroup, Camera, VmObject, Sound }
 const KIND_NAMES: [&str; 23] = ["Instance", "Game", "Ins1", "Intro", "Raw", "Number", "Vec3", "ShortPtr", "U32Ptr", "CharPtr", "Rot3d", "Spline", "Event", "Signal", "SubList", "Animate", "AnimateTexture", "SavedEvent", "List", "TGroup", "Camera", "VmObject", "Sound"];

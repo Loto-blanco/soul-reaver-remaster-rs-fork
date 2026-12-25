@@ -7,7 +7,7 @@
 //! saved `i16` variables through attribute `3`. An armed signal is a scene and
 //! runs here too. See `docs/notes/event-runtime.md` and `live-scenes.md`.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -25,6 +25,7 @@ use crate::engine::noises::Change;
 use crate::engine::soundscape::{Maker, SoundOrder};
 use crate::engine::scenes::{CameraOrder, middle, PlayerOrder, Roll, SceneClip, SceneView, Shot, Track, Voices};
 use crate::engine::switches::Order;
+use crate::engine::touch::Struck;
 use crate::switch_data::{ENABLED, ON, TURNING_OFF, TURNING_ON};
 use crate::engine::world::World;
 use crate::event_decode::{self, Kind, Step, StepOp};
@@ -131,6 +132,8 @@ const SHIFTED_TO_MATERIAL: i16 = -2;
 const SHIFTED_TO_SPECTRAL: i16 = -3;
 const UNIT_LOADED: i16 = -4;
 pub const UNIT_ENTERED: i16 = -5;
+/// The attribute that asks whether a blow of Raziel struck something.
+pub const STRUCK: u16 = 0x3C;
 
 /// What a script reads of a door or switch: on and off once its clip is over,
 /// enabled, disabled, turning on and turning off.
@@ -294,6 +297,9 @@ pub struct EventRuntime {
     found: Vec<Vec<u32>>,
     /// What Raziel has just gone around twice, and which way.
     around: HashMap<u32, i32>,
+    /// What Raziel struck and no script has asked about since, by its kind of
+    /// thing, its number and the attribute that asks. Asking forgets it.
+    struck: RefCell<HashSet<(Kind, u32, u16)>>,
     hint: Option<Hint>,
     /// Where the action button would set a script off, this tick.
     to_use: Option<[i32; 3]>,
@@ -578,7 +584,7 @@ impl EventRuntime {
         let room = read_u32(&data, 0).filter(|room| *room != 0).map(|room| room as usize).unwrap_or(0);
         let signal_table = if room == 0 { 0 } else { read_u32(&data, room + 0x50).unwrap_or(0) as usize };
         let trigger_faces = level::trigger_faces(&data).unwrap_or_default();
-        let mut runtime = Self { data, script, states, positions, placed, here: HashMap::new(), to_use: None, turned: HashMap::new(), pending, spent: HashSet::new(), once: false, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), movers: HashMap::new(), path_orders: Vec::new(), signal_values: HashMap::new(), signal_blocks, fired: Vec::new(), terrain: world.room.groups.clone(), first_flags: world.room.groups.iter().map(|group| group.flags).collect(), lifts: BTreeMap::new(), switches: HashMap::new(), worked: HashMap::new(), orders: Vec::new(), actions: 0, plane: None, trigger_faces, signal_table, previous_player: None, view: PlayerView::default(), ground: None, met: HashMap::new(), fates: HashMap::new(), found: Vec::new(), around: HashMap::new(), hint: None, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, next_levels: NextLevels::around(world), behind: SceneView::default(), camera_tilt: 0, camera_roll: 0, camera_distance: 0, camera_focus: [None, None], shot: None, watched: None, roll: Roll::default(), bigfile: bigfile.to_path_buf(), voices: None, voice_end: 0, clips: HashMap::new(), cast_orders: Vec::new(), sound: 0, sound_orders: Vec::new(), music_orders: Vec::new(), player_orders: Vec::new() };
+        let mut runtime = Self { data, script, states, positions, placed, here: HashMap::new(), to_use: None, turned: HashMap::new(), pending, spent: HashSet::new(), once: false, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), movers: HashMap::new(), path_orders: Vec::new(), signal_values: HashMap::new(), signal_blocks, fired: Vec::new(), terrain: world.room.groups.clone(), first_flags: world.room.groups.iter().map(|group| group.flags).collect(), lifts: BTreeMap::new(), switches: HashMap::new(), worked: HashMap::new(), orders: Vec::new(), actions: 0, plane: None, trigger_faces, signal_table, previous_player: None, view: PlayerView::default(), ground: None, met: HashMap::new(), fates: HashMap::new(), found: Vec::new(), around: HashMap::new(), struck: RefCell::default(), hint: None, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, next_levels: NextLevels::around(world), behind: SceneView::default(), camera_tilt: 0, camera_roll: 0, camera_distance: 0, camera_focus: [None, None], shot: None, watched: None, roll: Roll::default(), bigfile: bigfile.to_path_buf(), voices: None, voice_end: 0, clips: HashMap::new(), cast_orders: Vec::new(), sound: 0, sound_orders: Vec::new(), music_orders: Vec::new(), player_orders: Vec::new() };
         runtime.signal(UNIT_LOADED);
         Some(runtime)
     }
@@ -624,6 +630,11 @@ impl EventRuntime {
             .filter_map(|(id, placed)| Some((*id, frame.gone_around(frame.cast().who(placed.slot)?))))
             .filter(|(_, way)| *way != 0)
             .collect();
+        for (struck, attr) in frame.marks() {
+            let Struck::Object(id) = struck;
+            let number = self.placed.iter().find(|(_, placed)| frame.cast().who(placed.slot) == Some(*id));
+            self.struck.borrow_mut().extend(number.map(|(number, _)| (Kind::Instance, *number, *attr)));
+        }
         self.roll.tick();
         self.behind = frame.follow_view().unwrap_or(self.behind);
         for (id, placed) in &self.placed {
@@ -1044,6 +1055,7 @@ impl EventRuntime {
             (0x5B, &Val::Num(group)) if group >= 0 => orders.push(CastOrder::Light(group as u8)),
             (0x5C, &Val::Num(group)) if group >= 0 => orders.push(CastOrder::SpectralLight(group as u8)),
             (0x67, _) => orders.push(CastOrder::Floor(on)),
+            (0x04, &Val::Num(way)) => orders.extend(u8::try_from(way).ok().filter(|way| *way < 7).map(CastOrder::End)),
             (0x37, &Val::Num(number)) => orders.extend(u8::try_from(number).ok().map(CastOrder::Effect)),
             _ => {}
         }
@@ -1326,6 +1338,10 @@ impl EventRuntime {
                     (Kind::Instance, 0x39, Id::Desc(desc)) => {
                         let id = self.instance_id(signal_index, desc)?;
                         Some(Val::Around(self.around.get(&id).copied().unwrap_or(0)))
+                    }
+                    (Kind::Instance, STRUCK, Id::Desc(_) | Id::Object(_)) => {
+                        let id = self.object_id(signal_index, id)?;
+                        Some(Val::Num(i32::from(self.struck.borrow_mut().remove(&(Kind::Instance, id, *attr)))))
                     }
                     // A monster that lies dead, and one that is dying.
                     (Kind::Instance, 0x8B | 0xA7, Id::Desc(desc)) => {
@@ -1911,6 +1927,7 @@ mod tests {
             fates: HashMap::new(),
             found: Vec::new(),
             around: HashMap::new(),
+            struck: RefCell::default(),
             hint: None,
             to_use: None,
             camera_mode: 0,
@@ -1998,6 +2015,24 @@ mod tests {
         assert_eq!(read(&events), Some(Val::Num(0)));
         events.worked.entry(5).or_default().0 = 1;
         assert_eq!([read(&events), read(&events)], [Some(Val::Num(1)), Some(Val::Num(0))]);
+    }
+
+    #[test]
+    fn a_script_notices_a_blow_once_and_ends_an_object() {
+        let mut events = runtime();
+        events.data[0x28..0x2C].copy_from_slice(&0x60u32.to_le_bytes());
+        events.data[0x60] = 1;
+        events.data[0x68] = 5;
+        let blow = Val::Attr { target: Box::new(Val::Obj(Kind::Instance, Id::Desc(2))), attr: STRUCK, inline: Vec::new() };
+        let read = |events: &EventRuntime| events.resolve(&blow, 0, 0, [0; 3]);
+        assert_eq!(read(&events), Some(Val::Num(0)));
+        events.struck.borrow_mut().insert((Kind::Instance, 5, STRUCK));
+        assert_eq!([read(&events), read(&events)], [Some(Val::Num(1)), Some(Val::Num(0))]);
+        events.placed.insert(5, Placed { slot: 9, name: "bell".into(), rotation: [0; 3], campath: None });
+        for way in [5, 0, 7, 259] {
+            events.order_cast(5, 0x04, &Val::Num(way));
+        }
+        assert_eq!(events.take_cast_orders(), [(9, CastOrder::End(5)), (9, CastOrder::End(0))]);
     }
 
     #[test]
