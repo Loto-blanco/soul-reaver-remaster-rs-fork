@@ -1,15 +1,19 @@
-//! The force bolt Raziel throws with his bare hands (`docs/notes/force.md`).
+//! The force bolt Raziel throws with his bare hands (`docs/notes/force.md`), and
+//! the one of the Soul Reaver (`docs/notes/soul-reaver.md` §6).
 
 use crate::engine::glows::Shape;
 use crate::engine::monster_hurt::Blow;
+use crate::engine::reaver;
 use crate::engine::weapons::Missile;
 
 /// The ability bit that lets him throw it.
 pub const FORCE: u32 = 0x4;
 /// The class of its throw record.
 pub const CLASS: usize = 5;
+pub const REAVER_CLASS: usize = 6;
 /// Its sphere, which its place is the middle of.
-pub const RADIUS: i32 = 107;
+const RADIUS: i32 = 107;
+const REAVER_RADIUS: i32 = 105;
 /// Its weapon record: damage, and how far and how long it pushes.
 const DAMAGE: i64 = 0x1000;
 const PUSH: [i64; 2] = [200, 4];
@@ -28,11 +32,43 @@ const COLOUR: f32 = 32.0;
 pub struct Bolt {
     pub at: [i32; 3],
     pub missile: Missile,
-    /// Ticks since it appeared in his hand.
+    /// Ticks since it appeared in his hand, or left the Soul Reaver.
     pub age: u32,
+    /// The kind of the Soul Reaver that threw it.
+    pub kind: Option<u8>,
+    /// Which of all that he threw.
+    pub number: u32,
+    /// Ticks since it met something: it ends where it is.
+    pub over: Option<u32>,
 }
 
-pub fn blow(from: [i32; 3]) -> Blow {
+/// How long its end takes, and that of one of the Soul Reaver.
+const ENDS: u32 = 22;
+const REAVER_ENDS: u32 = 40;
+
+impl Bolt {
+    /// The sphere that meets things.
+    pub fn radius(&self) -> i32 {
+        if self.kind.is_some() { REAVER_RADIUS } else { RADIUS }
+    }
+
+    /// One tick of its end. Returns whether there is more.
+    pub fn end(&mut self) -> bool {
+        self.over = self.over.map(|ticks| ticks + 1);
+        let ends = if self.kind.is_some() { REAVER_ENDS } else { ENDS };
+        self.over.is_none_or(|ticks| ticks < ends)
+    }
+
+    /// Its blow on a monster, which is `spectral` or not.
+    pub fn blow(&self, from: [i32; 3], spectral: bool) -> Blow {
+        match self.kind {
+            Some(kind) => Blow { from, damage: reaver::damage(kind, spectral), push_distance: 0, push_frames: 1, fire: kind == reaver::FIRE },
+            None => blow(from),
+        }
+    }
+}
+
+fn blow(from: [i32; 3]) -> Blow {
     Blow { from, damage: DAMAGE, push_distance: PUSH[0], push_frames: PUSH[1], fire: false }
 }
 

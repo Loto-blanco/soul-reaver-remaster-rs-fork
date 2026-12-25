@@ -2,7 +2,7 @@
 
 use crate::engine::glows::Shape;
 use crate::engine::realm::Plane;
-use crate::engine::spells::{self, Bolt, Place};
+use crate::engine::spells::{self, Bolt, Place, Ring};
 use crate::engine::weapons;
 use crate::object;
 
@@ -42,11 +42,15 @@ const SQUARES: i32 = 39;
 const HALF: i32 = 78;
 const SMALLER: i32 = 2;
 
-/// The ring as it changes: 20 steps of 1/30 s, from this radius to nothing.
-const RING: f32 = 320.0;
-const RING_FRAMES: f32 = 20.0;
-const RING_WIDTH: f32 = 240.0;
-const RING_HEIGHTS: [f32; 3] = [0.0, 160.0, 320.0];
+/// The ring that closes as it changes: its radius, from where on it is whole, and
+/// its heights. They count from its own first bone, 344 down his [`BONE`].
+const CHANGES: (f32, f32, [f32; 3]) = (320.0, 240.0, [-344.0, -184.0, -24.0]);
+/// The one while he aims a bolt, and how often it comes.
+const CHARGES: (f32, f32, [f32; 3]) = (360.0, 0.0, [-120.0, -72.0, -24.0]);
+const CHARGE_TICKS: u32 = 30;
+
+/// Where a bolt leaves it, up along his bone [`BONE`]: 400 from that same bone.
+pub const LEAVES: i32 = 56;
 
 /// The colours of each kind: the blade, and its narrow and its wide light.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,6 +115,8 @@ pub struct Reaver {
     turn: i32,
     /// Ticks since it last changed.
     since: u32,
+    /// Ticks that he has aimed a bolt.
+    charge: Option<u32>,
     chance: u32,
 }
 
@@ -121,7 +127,7 @@ fn natural(plane: Plane) -> u8 {
 
 impl Reaver {
     pub fn new(plane: Plane) -> Self {
-        Self { kind: natural(plane), out: false, size: 0, turn: 0, since: 0, chance: 0 }
+        Self { kind: natural(plane), out: false, size: 0, turn: 0, since: 0, charge: None, chance: 0 }
     }
 
     pub fn kind(&self) -> u8 {
@@ -135,6 +141,11 @@ impl Reaver {
     /// It becomes another kind, or shows its ring again.
     pub fn turn_into(&mut self, kind: u8) {
         (self.kind, self.since) = (kind, 0);
+    }
+
+    /// He aims a bolt with it in this tick, or not.
+    pub fn charge(&mut self, aims: bool) {
+        self.charge = aims.then(|| self.charge.map_or(0, |ticks| ticks + 1));
     }
 
     /// One tick. `out` is whether it can be out, `wet` whether it is under water.
@@ -158,7 +169,13 @@ impl Reaver {
     /// Its light, with the bones of his body.
     pub fn shapes(&self, bones: &[Place], colours: &Colours, tick: u64) -> Vec<Shape> {
         let [blade, narrow, wide] = colours.of(self.kind);
-        let mut shapes: Vec<_> = bones.get(BONE).and_then(|bone| self.ring(bone, blade)).into_iter().collect();
+        let closing = |(radius, fades, heights): (f32, f32, [f32; 3]), ticks: u32| {
+            let ring = Ring::closing(BONE, radius, fades, heights, blade);
+            let frames = ticks as f32 / 2.0;
+            ring.lasts.filter(|lasts| frames < *lasts as f32).and_then(|_| ring.shape(bones, frames, tick / 2))
+        };
+        let charges = (0..self.charge.unwrap_or(0) / CHARGE_TICKS).filter_map(|part| closing(CHARGES, self.charge? % CHARGE_TICKS + part * CHARGE_TICKS));
+        let mut shapes: Vec<_> = closing(CHANGES, self.since).into_iter().chain(charges.take(2)).collect();
         if !self.out {
             return shapes;
         }
@@ -172,15 +189,6 @@ impl Reaver {
             shapes.extend(bolt.shapes(bones, 0, way, [frame.saturating_sub(1), frame].map(chance)));
         }
         shapes
-    }
-
-    fn ring(&self, bone: &Place, colour: [u8; 3]) -> Option<Shape> {
-        let left = 1.0 - self.since as f32 / 2.0 / RING_FRAMES;
-        let radius = RING * left;
-        // Its light goes with its size.
-        let colour = colour.map(|part| (f32::from(part) * left) as u8);
-        let at = bone.at.map(|side| side as f32);
-        (left > 0.0).then_some(Shape::Ring { at, turn: bone.turn, radii: [radius, radius, radius + RING_WIDTH], heights: RING_HEIGHTS, colour })
     }
 
     /// The squares of the blade: the middle, half of the side and the colour.
@@ -236,7 +244,9 @@ mod tests {
         (0..50).for_each(|_| one.tick(true, Plane::Material, false));
         one.tick(true, Plane::Spectral, false);
         assert_eq!(one.kind(), SPECTRAL);
-        assert!(matches!(one.shapes(&bones(), &colours(), 0)[0], Shape::Ring { colour: [1, 1, 1], .. }));
+        assert!(matches!(one.shapes(&bones(), &colours(), 0)[0], Shape::Ring { colour: [0, 0, 0], .. }), "it comes out of the dark");
+        (0..10).for_each(|_| one.tick(true, Plane::Spectral, false));
+        assert!(matches!(one.shapes(&bones(), &colours(), 0)[0], Shape::Ring { colour: [1, 1, 1], radii: [240.0, 240.0, 240.0], .. }));
         one.tick(true, Plane::Material, false);
         assert_eq!(one.kind(), MATERIAL);
         one.turn_into(FIRE);
@@ -244,6 +254,21 @@ mod tests {
         assert_eq!(one.kind(), FIRE);
         one.tick(true, Plane::Material, true);
         assert_eq!(one.kind(), MATERIAL, "water puts it out");
+    }
+
+    #[test]
+    fn rings_close_around_it_while_he_aims() {
+        let mut one = Reaver::new(Plane::Material);
+        (0..50).for_each(|_| one.tick(true, Plane::Material, false));
+        let rings = |one: &Reaver| one.shapes(&bones(), &colours(), 0).iter().filter(|shape| matches!(shape, Shape::Ring { .. })).count();
+        let mut seen = Vec::new();
+        for _ in 0..90 {
+            one.charge(true);
+            seen.push(rings(&one));
+        }
+        assert_eq!([0, 29, 30, 59, 60, 73, 74].map(|at| seen[at]), [0, 0, 1, 1, 2, 2, 1]);
+        one.charge(false);
+        assert_eq!(rings(&one), 0);
     }
 
     #[test]

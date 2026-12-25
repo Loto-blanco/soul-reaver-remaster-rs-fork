@@ -1866,7 +1866,7 @@ fn force_light(assets: &mut SceneAssets, frame: &FrameState, poses: &[ActorPose]
         let bones = assets.bone_places(frame.live().get(player).ok()?, pose)?;
         Some((bones.get(crate::player_moves::HAND)?.at, age))
     });
-    let all = frame.bolts().iter().map(|bolt| (bolt.at, bolt.age)).chain(hand);
+    let all = frame.bolts().iter().filter(|bolt| bolt.kind.is_none() && bolt.over.is_none()).map(|bolt| (bolt.at, bolt.age)).chain(hand);
     all.map(|(at, age)| Beam { shape: crate::engine::force::halo(at.map(|side| side as f32), age).moved(shift), part }).collect()
 }
 
@@ -3134,6 +3134,8 @@ fn open_window(
         settings.speak(&options.lang);
     }
     cutscene::choose(settings.texts, settings.voices);
+    let mut flames = crate::engine::flames::Flames::default();
+    flames.load_shots(&assets, actor_dir.as_deref());
     let mut app = PlayApp {
         frame,
         assets,
@@ -3212,7 +3214,7 @@ fn open_window(
         title_view: None,
         settings,
         options: options.clone(),
-        flames: crate::engine::flames::Flames::default(),
+        flames,
     };
     app.reload_vmo_table();
     if !app.mute {

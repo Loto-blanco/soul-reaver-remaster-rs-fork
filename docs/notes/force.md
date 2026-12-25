@@ -7,7 +7,8 @@ in the binary (CONFIRMED) unless a line says otherwise.
 ## When
 
 - He needs the ability bit `0x4`, which `boss2` gives ([abilities](abilities.md)).
-- Only with empty hands and in the material realm.
+- Only with empty hands and in the material realm. With the Soul Reaver out he
+  throws [its own bolt](soul-reaver.md) instead.
 - The throw button aims while it is held and throws when it is let go, as with a
   weapon ([weapons](weapons.md)). It costs nothing.
 - `game.9A == 10` says that he can, and `game.9B == 10` that he has. `boss2` asks for
@@ -49,6 +50,8 @@ face along its way does not count is INFERRED.
 A ring that faces the camera, bright at its outer edge (radius 120) and black at the
 inner one, `120 - (32 + 16 cos p)`, where `p` goes round once in 32 frames. It fades in over
 32 frames. The engine draws it in his hand while he aims, and as it flies.
+
+It ends in a ring that grows from 20 to 512 (effect 23 of the rings) and sound 13.
 
 ## Limits
 

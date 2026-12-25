@@ -75,6 +75,18 @@ impl Cue {
         Self::new(0x15, 650, 80, 15500, at)
     }
 
+    /// A bolt of the Soul Reaver or of his bare hands ends, as the clip of its
+    /// kind says.
+    pub const fn burst(kind: Option<u8>, at: [i32; 3]) -> [Self; 2] {
+        match kind {
+            Some(1) => [Self::new(0x0D, 100, 118, 25000, at), Self::new(0x0D, -200, 126, 25000, at)],
+            Some(6) => [Self::new(0x1A2, -120, 124, 25000, at), Self::new(0x0D, 0, 124, 25000, at)],
+            // The others have one, so their second is silent.
+            Some(_) => [Self::new(0x0D, -120, 124, 25000, at), Self::new(0x0D, 0, 0, 0, at)],
+            None => [Self::new(0x0D, 0, 124, 25000, at), Self::new(0x0D, 0, 0, 0, at)],
+        }
+    }
+
     /// Raziel shifts between the realms: heard everywhere.
     pub const fn shift(at: [i32; 3]) -> Self {
         Self::new(0x1d9, 0, 127, 32767, at)

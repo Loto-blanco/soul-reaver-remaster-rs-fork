@@ -14,7 +14,8 @@ use crate::engine::live::LiveId;
 use crate::engine::next_rooms::ScreenPart;
 use crate::engine::realm;
 use crate::engine::reaver;
-use crate::engine::spells::{self, Bolt, Flash, Ring};
+use crate::engine::reaver_bolt::{self, Shots};
+use crate::engine::spells::{self, Bolt, Flash, Place, Ring};
 use crate::engine::rumble::Shock;
 use crate::engine::trails::{self, Cone, Sweep, Trail};
 use crate::engine::scene::{ActorPose, SceneAssets, Sprite};
@@ -387,6 +388,8 @@ struct Burning {
     strikers: HashMap<LiveId, Vec<[i32; 3]>>,
     /// The bodies that burned in the last frame.
     alight: HashSet<LiveId>,
+    /// The bolts in the air, and what each was doing.
+    shots: HashMap<LiveId, reaver_bolt::Stage>,
     /// The light of the glows, the rings and the bolts, and of the flashes, now.
     lights: Vec<Shape>,
     flash: [f32; 3],
@@ -418,6 +421,7 @@ pub struct Flames {
     chance: u32,
     /// The Soul Reaver, once it is asked for.
     reaver: Option<Option<Arm>>,
+    shots: Option<Shots>,
     /// The effects that clips started, and where: some shake the pad.
     shaken: Vec<([u8; 4], [i32; 3])>,
 }
@@ -430,6 +434,35 @@ impl Flames {
             let away = [0, 1, 2].map(|axis| (at[axis] - eye[axis]) as f32);
             Shock::of(effect, away.iter().map(|side| side * side).sum::<f32>().sqrt() as i32)
         })
+    }
+
+    /// Read how the bolts look, with the clips in `folder`.
+    pub fn load_shots(&mut self, assets: &SceneAssets, folder: Option<&std::path::Path>) {
+        let clips = folder.and_then(|folder| std::fs::read(folder.join(format!("{}.SRA", reaver_bolt::OBJECT.to_ascii_uppercase()))).ok());
+        self.shots = assets.object_bytes(reaver_bolt::OBJECT).zip(clips).and_then(|(object, clips)| Shots::read(&object, clips));
+    }
+
+    /// The bones of the bolts in the air. No object of a unit has their ids.
+    fn shot_places(&self, unit: &FrameState) -> HashMap<LiveId, Vec<Place>> {
+        let shots = self.shots.iter().flat_map(|shots| unit.bolts().iter().map(move |bolt| (shots, bolt)));
+        shots.map(|(shots, bolt)| (shot_id(bolt), shots.places(bolt))).collect()
+    }
+
+    /// Start what the clips of the bolts throw.
+    fn start_shots(&mut self, assets: &SceneAssets, name: &str, unit: &FrameState) {
+        let Some(shots) = &self.shots else { return };
+        let burning = self.units.entry(name.to_string()).or_default();
+        burning.shots.retain(|id, _| unit.bolts().iter().any(|bolt| shot_id(bolt) == *id));
+        let mut begun = Vec::new();
+        for bolt in unit.bolts() {
+            let (id, stage) = (shot_id(bolt), reaver_bolt::stage(bolt));
+            if burning.shots.insert(id, stage) != Some(stage) {
+                begun.extend(shots.effects(bolt.kind, stage.0).iter().map(|effect| (id, *effect)));
+            }
+        }
+        for (id, effect) in begun {
+            self.start(assets, name, reaver_bolt::OBJECT, id, |_| Some(effect));
+        }
     }
 
     /// Bring the particles of a unit to `tick`. Two ticks make a frame.
@@ -457,6 +490,7 @@ impl Flames {
             let trail = Trail::of(record).map(|trail| (id, Work::Trails(trail), 0));
             self.units.entry(name.to_string()).or_default().started.extend(trail);
         }
+        self.start_shots(assets, name, unit);
         let frame = tick / 2;
         if self.units.get(name).is_none_or(|burning| burning.frame != frame) {
             self.burn(assets, name, unit, poses, frame);
@@ -469,8 +503,10 @@ impl Flames {
         let (mut lights, mut flash) = (Vec::new(), [0.0; 3]);
         // The even tick of a frame is halfway through it.
         let (frame, way) = (tick / 2, if tick % 2 == 0 { 0.5 } else { 1.0 });
-        for (id, object) in unit.live().iter().filter(|(_, object)| object.visible) {
-            let works = if unit.is_spent(id) { [].into() } else { self.known(assets, &object.name).0 };
+        let mut shots = self.shot_places(unit);
+        let objects = unit.live().iter().filter(|(_, object)| object.visible).map(|(id, object)| (id, Some(object)));
+        for (id, object) in objects.chain(shots.keys().map(|id| (*id, None)).collect::<Vec<_>>()) {
+            let works = object.filter(|_| !unit.is_spent(id)).map_or_else(|| [].into(), |object| self.known(assets, &object.name).0);
             let Some(burning) = self.units.get_mut(name) else { return };
             let age = burning.sources.get(&id).map_or(0, |(_, age)| *age);
             let shines = |work: &Work, age: i32| !matches!(work, Work::Throws(_) | Work::Trails(_)) && work.works(age);
@@ -479,7 +515,7 @@ impl Flames {
                 continue;
             }
             let pose = poses.iter().find(|pose| pose.actor == id);
-            let Some(places) = assets.bone_places(object, pose) else { continue };
+            let Some(places) = object.map_or_else(|| shots.remove(&id), |object| assets.bone_places(object, pose)) else { continue };
             for (_, work, _) in &mut started {
                 if let Work::Rings(ring) = work {
                     ring.start(&places);
@@ -513,10 +549,12 @@ impl Flames {
     }
 
     fn burn(&mut self, assets: &mut SceneAssets, name: &str, unit: &FrameState, poses: &[ActorPose], frame: u64) {
+        let shots = self.shot_places(unit);
         let burning = self.units.entry(name.to_string()).or_default();
-        burning.started.retain(|(id, ..)| unit.live().get(*id).is_ok());
+        burning.started.retain(|(id, ..)| unit.live().get(*id).is_ok() || shots.contains_key(id));
         let asked: HashSet<LiveId> = burning.started.iter().map(|(id, ..)| *id).collect();
-        let mut burners = Vec::new();
+        let shots = shots.into_iter().map(|(id, places)| Burner { id, works: [].into(), bones: places.iter().map(|place| place.at).collect() });
+        let mut burners: Vec<_> = shots.collect();
         for (id, object) in unit.live().iter() {
             if !object.visible {
                 continue;
@@ -832,6 +870,10 @@ impl Flames {
             part,
         })
     }
+}
+
+fn shot_id(bolt: &crate::engine::force::Bolt) -> LiveId {
+    LiveId { index: u32::MAX, generation: bolt.number }
 }
 
 /// How far up a flame starts as it sways.

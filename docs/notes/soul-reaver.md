@@ -135,13 +135,53 @@ in reach plays clip 212. Record `+0xC0` of his table of sections: 212, 212, 0, b
 **With it out** his hands are not free: he does not lift a stunned vampire, and he
 sucks in souls with clip 94, which begins to suck at time 765.
 
+## 6. Its bolt (CONFIRMED unless it says otherwise)
+
+With ability bit `0x4`, the one of the [force bolt](force.md), and the Soul Reaver
+out, the special button aims while it is held and throws when it is let go. It works
+in **both realms**: his spectral blade is always out. A monster in reach to finish
+goes first (§5). `tools/py/bolt_kinds.py` prints the data.
+
+- **The throw** is the sixth record of his throws: aim clip 120 (blend 20), throw clip
+  121 (blend 0). It leaves at once, at 344 a frame of 1/30 s, without falling, at the
+  monster that a thrown weapon would fly at. It ends by itself after 150 frames.
+- **Where it leaves** is 400 up from the first bone of `sreavr`, so 56 up from his
+  hand.
+- **While he aims** a ring closes around his hand every 15 frames, in the colour of
+  the blade: radius 360 to 0 at 16 a frame, out of the dark, from 224 to 320 up from
+  that first bone. The ring as the blade changes is the same kind: 320 to 0, whole from
+  240 on, from 0 to 320 up.
+- **Its sphere** has radius 105. The engine puts it in the middle of the bolt; in the
+  data it is up to 25 off.
+
+| It meets | What happens |
+|---|---|
+| a monster | what a blow of the blade takes, without a push; fire sets it alight |
+| an object | the mark of a blow (`object.3C`), in both realms |
+| the same, or a part of the level, in the material realm | what the force bolt does: the mark `6A`, and a block slides |
+
+**How it looks.** All bolts are the object `force`. Its data has a table of 14: model,
+clip as it appears, as it flies and as it ends. Kind `n` is row `n + 2`; row 0 is the
+force bolt. The clips start effects of the shared tables and sounds:
+
+| Kind | Flies | Ends | Effects | Sounds at the end |
+|---:|---:|---:|---|---|
+| 1 | 5 | 8 | green | 13 (pitch 100), 13 (−200) |
+| 2 | 4 | 6 | blue | 13 (−120) |
+| 6 | 3 | 7 | fire | 418 (−120), 13 (0) |
+
+The flying clip has 9 frames and starts its effects again each time. The end takes 20
+frames where the bolt stopped, with a ring across its way.
+
 ## Limits
 
 - A try at a vampire that is not weak does nothing. The original plays a failed blow.
 - Monster state 30, in which it can also be finished, is not modelled.
 - Bosses are never finished (INFERRED), and a monster it sets on fire burns for 10 s
   (INFERRED).
-- Its own bolt, which the ability of the force gives it, is still the plain one.
+- While he aims, the original also hums, shakes the pad more and more, and tells the
+  things around him; not done. In the water a bolt of fire passes through things there;
+  not done.
 - He keeps the idle clips of his bare hands.
 - The pieces take the pose of the body as it was drawn; without `OBJECT/` they take
   the rest pose.

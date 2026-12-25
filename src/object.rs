@@ -387,6 +387,16 @@ pub fn spheres(bytes: &[u8]) -> Vec<Sphere> {
     found
 }
 
+/// The same object with its model `index` in the first place.
+pub fn with_model(bytes: &[u8], index: usize) -> Option<Vec<u8>> {
+    let base = level::data_base(read_u32(bytes, 0)?);
+    let table = base + read_u32(object_view(bytes)?.0, 0x0C)? as usize;
+    let model: [u8; 4] = bytes.get(table + 4 * index..)?.first_chunk().copied()?;
+    let mut changed = bytes.to_vec();
+    changed.get_mut(table..table + 4)?.copy_from_slice(&model);
+    Some(changed)
+}
+
 /// The spheres of the body in the resting model: `(centre, radius)`.
 pub fn body_spheres(bytes: &[u8]) -> Vec<([i32; 3], i32)> {
     let Ok(model) = parse_object(bytes) else { return Vec::new() };
