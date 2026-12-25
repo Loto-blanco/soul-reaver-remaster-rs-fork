@@ -231,6 +231,7 @@ use crate::engine::events::{EngineEvent, EventQueue};
 use crate::engine::input::{InputButton, InputEvent, InputFrame, InputQueue};
 use crate::engine::event_runtime::{EventRuntime, UNIT_ENTERED};
 use crate::engine::hint::Hint;
+use crate::engine::daytime::Daytime;
 use crate::level::TerrainGroup;
 use crate::engine::blocks::{self, Block, Hold};
 use crate::engine::pickups::{Gift, Pickup};
@@ -770,6 +771,8 @@ pub struct FrameState {
     /// Material/spectral morph state. It moves room geometry (and therefore
     /// positions) only after a `Shift` press, so it is not folded separately.
     realm: Realm,
+    /// The time of day, which the unit he is in gives to the others.
+    day: Daytime,
     /// Raziel's health, which gates and forces the realm shift.
     player_health: crate::engine::player_health::Health,
     /// The player as the monsters of this unit see him from the next one
@@ -913,6 +916,7 @@ impl FrameState {
             player_before: None,
             crossing: None,
             realm: Realm::default(),
+            day: Daytime::default(),
             player_health,
             guest: None,
             guest_view: None,
@@ -1225,6 +1229,7 @@ impl FrameState {
         });
         (self.guest_view, self.hint) = (Some(main.player_view()), main.hint);
         self.view = CullView { eye: moved(main.view.eye), radius: main.view.radius };
+        self.day = main.day;
         self.run_tick(ObjectTick::step(main.tick_index))?;
         main.hint = self.hint;
         let damage = std::mem::take(&mut self.guest_damage);
@@ -1348,6 +1353,14 @@ impl FrameState {
     }
 
     /// The advice on the screen.
+    pub fn day(&self) -> &Daytime {
+        &self.day
+    }
+
+    pub fn day_mut(&mut self) -> &mut Daytime {
+        &mut self.day
+    }
+
     pub fn hint(&self) -> Option<Hint> {
         self.hint
     }
@@ -3603,6 +3616,9 @@ impl FrameState {
             self.shake_pad(Shock::SHIFT);
         }
         if self.guest_view.is_none() {
+            if !self.world.morph.holds_time {
+                self.day.tick();
+            }
             self.hint = self.hint.and_then(|hint| hint.tick(self.world.level.unit_id, self.puppet.is_some()));
             self.note_deeds();
             let view = self.player_view();

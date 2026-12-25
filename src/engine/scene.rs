@@ -27,6 +27,7 @@ use crate::engine::shatter::Debris;
 use crate::engine::torchlight::{self, Glow};
 use crate::engine::spells::Place;
 use crate::engine::weapons::turned_point;
+use crate::engine::daytime::Daytime;
 use crate::engine::world::World;
 use crate::level::{self, LevelError, TerrainGroup};
 use crate::engine::world::LevelData;
@@ -529,12 +530,13 @@ impl SceneAssets {
     /// Positions and colours are only rewritten when the weight changes, and
     /// the colour blend uses [`realm::ONE`] because the level carries no
     /// light-scale field.
-    pub fn apply_realm(&mut self, world: &World, realm: &Realm) {
+    pub fn apply_realm(&mut self, world: &World, realm: &Realm, day: &Daytime) {
         let morph = &world.morph;
-        self.background = realm.back_color(morph.back_color, morph.spectral_back_color);
-        let [far, near] = realm.fog(morph.fog, morph.spectral_fog);
+        let (back, fog) = day.look(morph.hours.as_ref()).air.unwrap_or((morph.back_color, morph.fog));
+        self.background = realm.back_color(back, morph.spectral_back_color);
+        let [far, near] = realm.fog(fog, morph.spectral_fog);
         self.fog = Fog::new(far, near);
-        morph_room(&mut self.level, &mut self.room_shown, world, realm);
+        morph_room(&mut self.level, &mut self.room_shown, world, realm, day);
         self.weight = realm.vertex_weight();
     }
 
@@ -559,7 +561,9 @@ impl SceneAssets {
         let (lights, room) = beside.map_or((&self.lights, &self.level), |(look, _)| (&look.lights, &look.mesh));
         let Some(lights) = lights else { return };
         let shine = self.shine.get(&id).copied().filter(|_| beside.is_none()).unwrap_or_default();
-        let group = lights.group(shine.groups, class == RenderClass::Raziel, self.weight);
+        let shown = beside.map_or(&self.room_shown, |(look, _)| &look.shown);
+        let hour = shown.light.map_or([realm::ONE; 3], |(scale, _)| scale);
+        let group = lights.group(shine.groups, class == RenderClass::Raziel, self.weight).dimmed(hour);
         let back = if matches!(class, RenderClass::Raziel | RenderClass::Monster) {
             let floor = lighting::floor_under(&room.positions, &room.indices, at).filter(|_| shine.floor);
             let colour = |index: usize| room.colors.get(index).copied().unwrap_or([255; 3]);
@@ -975,6 +979,8 @@ pub(crate) fn load_room(path: &Path, unit: &LevelData) -> Result<level::RoomMesh
 #[derive(Debug, Default)]
 pub(crate) struct RoomShown {
     weight: Option<i32>,
+    /// The scale of its colours and that of the sun.
+    light: Option<([i32; 3], i32)>,
     groups: Vec<TerrainGroup>,
     /// The vertices of the groups no torch lights; empty when there are none.
     unlit: Vec<bool>,
@@ -997,9 +1003,11 @@ fn lighten(mesh: &mut MeshData, shown: &RoomShown, glow: &Glow) {
 /// colour lists, even at weight 0, because [`realm::vertex_color`] at weight 0
 /// is the original's scaled material colour. A room without colour lists keeps
 /// an empty buffer and the shader draws white.
-pub(crate) fn morph_room(mesh: &mut SourceMesh, shown: &mut RoomShown, world: &World, realm: &Realm) {
+pub(crate) fn morph_room(mesh: &mut SourceMesh, shown: &mut RoomShown, world: &World, realm: &Realm, day: &Daytime) {
     let weight = realm.vertex_weight();
-    if shown.weight == Some(weight) && shown.groups == world.room.groups {
+    let look = day.look(world.morph.hours.as_ref());
+    let light = (look.scale, look.sun);
+    if shown.weight == Some(weight) && shown.light == Some(light) && shown.groups == world.room.groups {
         return;
     }
     let room = &world.room;
@@ -1022,27 +1030,35 @@ pub(crate) fn morph_room(mesh: &mut SourceMesh, shown: &mut RoomShown, world: &W
             }
         }
     }
-    if shown.weight.replace(weight) == Some(weight) {
+    let same = shown.weight == Some(weight);
+    if same && shown.light == Some(light) {
         return;
     }
+    (shown.weight, shown.light) = (Some(weight), Some(light));
     let source = |index: usize| if flat { index } else { room.faces[index / 3][index % 3] as usize };
 
     if morph.material_colors.len() == room.vertices.len()
         && morph.spectral_colors.len() == room.vertices.len()
     {
+        // A corner of a place with sun has it for the faces around it too.
+        let mut sunny = vec![false; room.vertices.len()];
+        for (corners, group) in room.faces.iter().zip(&room.face_groups) {
+            if room.groups.get(usize::from(*group)).is_some_and(|group| group.flags & TerrainGroup::UNLIT != 0) {
+                corners.iter().for_each(|corner| sunny[*corner as usize] = true);
+            }
+        }
         mesh.colors.resize(mesh.positions.len(), [255, 255, 255]);
         for (index, color) in mesh.colors.iter_mut().enumerate() {
             let vertex = source(index);
-            *color = realm::vertex_color(
-                morph.material_colors[vertex],
-                morph.spectral_colors[vertex],
-                weight,
-                realm::ONE,
-            );
+            let scale = if sunny[vertex] { [realm::ONE; 3] } else { look.scale };
+            *color = realm::vertex_color(morph.material_colors[vertex], morph.spectral_colors[vertex], weight, scale);
+            if sunny[vertex] {
+                *color = color.map(|part| (i32::from(part) * look.sun >> 12) as u8);
+            }
         }
     }
 
-    if morph.vertices.is_empty() {
+    if same || morph.vertices.is_empty() {
         return;
     }
     let mut moved: Vec<Option<[i16; 3]>> = vec![None; room.vertices.len()];
@@ -1105,6 +1121,7 @@ pub(crate) fn remap_mesh(
 
 #[cfg(test)]
 mod tests {
+    use crate::engine::daytime::Daytime;
     use super::{
         ActorPose, CameraView, Fog, MeshHandle, PlayerFacing, RenderScene, SceneAssets,
         SceneTransform, SourceMesh,
@@ -1164,12 +1181,12 @@ mod tests {
         world.morph.vertices = vec![MorphVertex { vertex: 2, delta: [0, 0, 7], home: [0, 10, 0] }];
         world.morph.spectral_back_color = [4, 0x30, 0x50];
         let mut realm = Realm::default();
-        assets.apply_realm(&world, &realm);
+        assets.apply_realm(&world, &realm, &Daytime::default());
         assert_eq!(assets.level.positions[2], [0.0, 10.0, 0.0], "material is the home position");
         realm.set_instant();
         realm.request_shift();
         realm.step(crate::engine::realm::TICK_TIME_MULT);
-        assets.apply_realm(&world, &realm);
+        assets.apply_realm(&world, &realm, &Daytime::default());
         assert_eq!(assets.level.positions[2], [0.0, 10.0, 7.0]);
         assert_eq!(assets.level.positions[4], [0.0, 10.0, 7.0], "face 1 corner 1 is vertex 2");
         assert_eq!(assets.level.positions[0], [0.0; 3], "unmorphed vertices are untouched");
@@ -1188,12 +1205,33 @@ mod tests {
             world.room.faces = vec![[0, 1, 2], [1, 2, 3]];
             world.room.groups = vec![TerrainGroup { id: 1, flags: TerrainGroup::HIDDEN }];
             world.room.face_groups = vec![0];
-            assets.apply_realm(&world, &Realm::default());
+            assets.apply_realm(&world, &Realm::default(), &Daytime::default());
             assert_eq!(assets.level.indices, shown);
             world.room.groups[0].flags = 0;
-            assets.apply_realm(&world, &Realm::default());
+            assets.apply_realm(&world, &Realm::default(), &Daytime::default());
             assert_eq!(assets.level.indices, all);
         }
+    }
+
+    #[test]
+    fn the_places_with_sun_fade_at_night() {
+        use crate::engine::realm::Realm;
+        use crate::level::TerrainGroup;
+        let mesh = SourceMesh { positions: vec![[0.0; 3]; 6], indices: (0..6).collect(), ..SourceMesh::default() };
+        let mut assets = SceneAssets::for_test(mesh, &[]);
+        let mut world = crate::engine::world::World::default();
+        world.room.vertices = vec![[0; 3]; 6];
+        world.room.faces = vec![[0, 1, 2], [3, 4, 5]];
+        world.room.groups = vec![TerrainGroup { id: 1, flags: TerrainGroup::UNLIT }, TerrainGroup { id: 2, flags: 0 }];
+        world.room.face_groups = vec![0, 1];
+        world.morph.material_colors = vec![0x7FFF; 6];
+        world.morph.spectral_colors = vec![0; 6];
+        for (hour, sun) in [(12, 248), (18, 248), (23, 0)] {
+            assets.apply_realm(&world, &Realm::default(), &Daytime::at(hour, 0));
+            assert_eq!((assets.level.colors[0], assets.level.colors[3]), ([sun; 3], [248; 3]), "at {hour}");
+        }
+        assets.apply_realm(&world, &Realm::default(), &Daytime::at(18, 30));
+        assert_eq!(assets.level.colors[1], [124; 3]);
     }
 
     #[test]
@@ -1213,7 +1251,7 @@ mod tests {
         world.morph.spectral_colors = vec![0x2841, 0x2841, 0x2841];
 
         let mut realm = Realm::default();
-        assets.apply_realm(&world, &realm);
+        assets.apply_realm(&world, &realm, &Daytime::default());
         assert_eq!(
             assets.level.colors,
             vec![[24, 24, 24]; 3],
@@ -1223,7 +1261,7 @@ mod tests {
         realm.set_instant();
         realm.request_shift();
         realm.step(TICK_TIME_MULT);
-        assets.apply_realm(&world, &realm);
+        assets.apply_realm(&world, &realm, &Daytime::default());
         assert_eq!(
             assets.level.colors,
             vec![[8, 16, 80]; 3],
@@ -1231,7 +1269,7 @@ mod tests {
         );
         assert_eq!(
             assets.level.colors[0],
-            vertex_color(0x0C63, 0x2841, ONE, ONE),
+            vertex_color(0x0C63, 0x2841, ONE, [ONE; 3]),
             "the production path is the tested blend with scale ONE"
         );
     }

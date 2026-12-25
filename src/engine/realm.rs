@@ -276,10 +276,10 @@ impl RealmAnchor {
 
 /// Lit vertex colour at `weight`: the material `rgb15` scaled by the unit's
 /// light scale (`0x1000` = unscaled) blended towards the spectral `rgb15`.
-pub fn vertex_color(material: u16, spectral: u16, weight: i32, scale: i32) -> [u8; 3] {
+pub fn vertex_color(material: u16, spectral: u16, weight: i32, scale: [i32; 3]) -> [u8; 3] {
     let channel = |rgb15: u16, i: u32| i32::from((rgb15 >> (5 * i)) & 0x1F) << 3;
     [0, 1, 2].map(|i| {
-        let base = (channel(material, i) * scale) >> 12;
+        let base = (channel(material, i) * scale[i as usize]) >> 12;
         ((((channel(spectral, i) - i32::from(base as i16)) * weight) >> 12) as u8)
             .wrapping_add(base as u8)
     })
@@ -389,9 +389,9 @@ mod tests {
 
     #[test]
     fn vertex_colours_end_on_the_scaled_material_and_raw_spectral_values() {
-        assert_eq!(vertex_color(0x0C63, 0x2841, 0, ONE), [24, 24, 24]);
-        assert_eq!(vertex_color(0x0C63, 0x2841, ONE, ONE), [8, 16, 80]);
-        assert_eq!(vertex_color(0x0C63, 0x2841, 0, 2 * ONE), [48, 48, 48]);
+        assert_eq!(vertex_color(0x0C63, 0x2841, 0, [ONE; 3]), [24, 24, 24]);
+        assert_eq!(vertex_color(0x0C63, 0x2841, ONE, [ONE; 3]), [8, 16, 80]);
+        assert_eq!(vertex_color(0x0C63, 0x2841, 0, [2 * ONE, ONE, 0]), [48, 24, 0]);
     }
 
     #[test]

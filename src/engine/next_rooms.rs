@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use crate::engine::daytime::Daytime;
 use crate::engine::actors::ActorAnimations;
 use crate::engine::frame::FrameState;
 use crate::engine::region::{Place, Region};
@@ -77,11 +78,11 @@ impl NextRooms {
         self.looks.clear();
     }
 
-    /// The next rooms change realm together with the loaded one.
-    pub fn apply_realm(&mut self, region: &Region) {
+    /// The next rooms change realm together with the loaded one, and have its hour.
+    pub fn apply_realm(&mut self, region: &Region, day: &Daytime) {
         for (name, look) in &mut self.looks {
             if let Some(unit) = region.unit(name) {
-                morph_room(&mut look.mesh, &mut look.shown, unit.world(), unit.realm());
+                morph_room(&mut look.mesh, &mut look.shown, unit.world(), unit.realm(), day);
             }
         }
     }

@@ -68,6 +68,15 @@ impl LightGroup {
         Self { directions: mix(self.directions, to.directions), colours: mix(self.colours, to.colours) }
     }
 
+    /// By the light of the hour. The original scales each light by one part of
+    /// it, not each colour.
+    pub fn dimmed(mut self, scale: [i32; 3]) -> Self {
+        for (row, scale) in self.colours.iter_mut().zip(scale) {
+            *row = row.map(|part| (i32::from(part) * scale >> 12).clamp(-0x8000, 0x7fff) as i16);
+        }
+        self
+    }
+
     /// The colour of a vertex whose normal (of length 4096) is `normal`, under
     /// a back colour: 128 draws the texture as it is.
     pub fn shade(&self, normal: [i32; 3], back: [u8; 3]) -> [u8; 3] {
@@ -251,6 +260,14 @@ mod tests {
 
     fn white(light: [i16; 3]) -> LightGroup {
         LightGroup { directions: [light, [0; 3], [0; 3]], colours: [[4096; 3], [0; 3], [0; 3]] }
+    }
+
+    #[test]
+    fn the_hour_dims_each_light_by_its_part() {
+        let group = LightGroup { directions: [[0; 3]; 3], colours: [[4096, 2048, 0], [4096; 3], [0x7000; 3]] };
+        let dimmed = group.dimmed([2048, 4096, 8192]);
+        assert_eq!(dimmed.colours, [[2048, 1024, 0], [4096; 3], [0x7fff; 3]]);
+        assert_eq!(group.dimmed([ONE; 3]), group);
     }
 
     #[test]

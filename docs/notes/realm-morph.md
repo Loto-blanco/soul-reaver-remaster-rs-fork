@@ -81,7 +81,7 @@ The frame coordinator calls the morph continue routine **before** the per-unit
 
 Vertex colours use the same `w`: the start colour is
 `(rgb15 channel << 3) * light_scale >> 12` (`light_scale = 0x1000` unless the
-unit has time-of-day lighting) and the end colour is the spectral
+unit has time-of-day lighting, `daytime.md`) and the end colour is the spectral
 `rgb15 channel << 3`; `c = start + ((end - start) * w >> 12)`.
 
 The background colour is blended every frame by the render path with the GTE

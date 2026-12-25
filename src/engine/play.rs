@@ -42,6 +42,7 @@ use crate::engine::keys::KeyId;
 use crate::engine::compass::{self, Compass};
 use crate::engine::display::Shown;
 use crate::engine::memory::{Memory, Shelf};
+use crate::engine::daytime::Daytime;
 use crate::engine::spiral::Spiral;
 use crate::engine::subtitles::Spoken;
 use crate::engine::settings::{Settings, loudness};
@@ -434,6 +435,8 @@ pub struct PlayOptions {
     pub lang: String,
     /// `--mute`: never decode a voice line and never open an audio device.
     pub mute: bool,
+    /// `--time HH:MM`: the time of day at which the game begins.
+    pub time: Option<Daytime>,
     /// `--no-subtitles`: do not write what the voices say.
     pub subtitles: bool,
     /// `--lang` was given: it goes over the language of the options.
@@ -628,6 +631,7 @@ impl PlayOptions {
             lang: cutscene::DEFAULT_LANG.to_string(),
             mute: false,
             subtitles: true,
+            time: None,
             lang_given: false,
             title: false,
         };
@@ -794,6 +798,12 @@ impl PlayOptions {
                 "--lang" => {
                     options.lang = value(args, index, "--lang")?.to_ascii_uppercase();
                     options.lang_given = true;
+                }
+                "--time" => {
+                    let raw = value(args, index, "--time")?;
+                    let parts = raw.split_once(':').and_then(|(hour, minute)| Some((hour.parse().ok()?, minute.parse().ok()?)));
+                    let (hour, minute) = parts.filter(|&(hour, minute)| hour < 24 && minute < 60).ok_or_else(|| PlayError::InvalidTime(raw.to_string()))?;
+                    options.time = Some(Daytime::at(hour, minute));
                 }
                 "--no-subtitles" => {
                     options.subtitles = false;
@@ -1011,6 +1021,7 @@ pub enum PlayError {
     MissingArchive,
     UnitAndGroup,
     InvalidTicks(String),
+    InvalidTime(String),
     ZeroTicksHeadless,
     InvalidCamera(String),
     InvalidAnimFps(String),
@@ -1060,6 +1071,7 @@ impl fmt::Display for PlayError {
                 f,
                 "--unit and --group are mutually exclusive: pass one of them"
             ),
+            Self::InvalidTime(raw) => write!(f, "--time: {raw} is not HH:MM"),
             Self::InvalidTicks(value) => write!(
                 f,
                 "invalid value '{value}' for --ticks: expected a non-negative integer"
@@ -2898,6 +2910,7 @@ fn saved_game(options: &PlayOptions) -> Result<Option<Memory>, RunError> {
 fn boot_saved(frame: &mut FrameState, bigfile: &Path, memory: &Option<Memory>) -> Result<SeedCounts, RunError> {
     let counts = boot_world(frame, bigfile)?;
     if let Some(memory) = memory {
+        *frame.day_mut() = Daytime::after(memory.day);
         frame.recall_hero(&memory.hero);
         if let Some(unit) = memory.units.get(&frame.world().level.name.to_ascii_lowercase()) {
             frame.recall(unit);
@@ -2908,6 +2921,7 @@ fn boot_saved(frame: &mut FrameState, bigfile: &Path, memory: &Option<Memory>) -
 
 fn new_frame(world: World, options: &PlayOptions, assets: &mut SceneAssets) -> FrameState {
     let mut frame = FrameState::new(world);
+    *frame.day_mut() = options.time.unwrap_or_default();
     frame.set_npc_motion(options.npc_motion);
     let (distance, tilt) = boom(options);
     frame.follow_player(distance, tilt);
@@ -5112,9 +5126,9 @@ impl ApplicationHandler for PlayApp {
                         self.flames.start_listed(&self.assets, &name, unit, id, number);
                     }
                 }
-                self.assets.apply_realm(self.frame.world(), self.frame.realm());
+                self.assets.apply_realm(self.frame.world(), self.frame.realm(), self.frame.day());
                 self.assets.set_shine(self.frame.live().iter().map(|(id, _)| (id, self.frame.shine(id))).collect());
-                self.rooms.apply_realm(&self.region);
+                self.rooms.apply_realm(&self.region, self.frame.day());
                 let seen: Vec<_> = next_rooms::seen(self.region.places(), &camera.mvp, &self.assets.transform(), self.sight)
                     .into_iter()
                     .map(|(place, part)| (place.name.clone(), place.shift, part))
@@ -5251,6 +5265,7 @@ impl ApplicationHandler for PlayApp {
         let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
         self.last_frame = now;
         self.last_dt = dt;
+        self.frame.day_mut().set_days(self.settings.days);
         self.play_pad(dt);
         self.shake_pad(dt);
         if let Some(title) = &mut self.title_menu {
@@ -5365,6 +5380,7 @@ impl ApplicationHandler for PlayApp {
 
 #[cfg(test)]
 mod tests {
+    use crate::engine::daytime::Daytime;
     use super::{
         CameraMode, CinematicCamera, ClipAssignment, ClipInspector, CullReport, InputScript,
         
@@ -5568,6 +5584,8 @@ mod tests {
             .expect("--mute parses");
         assert!(muted.mute && muted.subtitles);
         assert!(!parse(&["--bigfile", "B", "--no-subtitles"]).expect("--no-subtitles parses").subtitles);
+        assert_eq!(parse(&["--bigfile", "B", "--time", "18:30"]).expect("--time parses").time, Some(Daytime::at(18, 30)));
+        assert!(parse(&["--bigfile", "B", "--time", "24:00"]).is_err() && parse(&["--bigfile", "B", "--time", "9"]).is_err());
     }
 
     #[test]

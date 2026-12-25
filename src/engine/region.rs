@@ -54,6 +54,7 @@ impl Region {
     pub fn remember(&self, main: &FrameState) -> Memory {
         let mut memory = self.memory.clone();
         memory.ticks += main.ticks();
+        memory.day = main.day().ticks();
         memory.hero = main.hero();
         for unit in self.units.values().chain([main]) {
             memory.units.insert(key(&unit.world().level.name), unit.remember());

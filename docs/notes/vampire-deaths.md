@@ -110,8 +110,8 @@ monster in the air:
 The sun also needs:
 - either the unit's flag `2` (`unitFlags`, file `+0xCC`, set in 47 units) or
   the group's sun bit;
-- and a time of day other than night (1900). With a global flag clear, the
-  time of day is always 725.
+- and a time of day other than night (1900). Without the
+  option of day and night, the time of day is always 725 (`daytime.md`).
 
 A thrown body that hits a face of such a group gets the same message.
 
@@ -236,7 +236,7 @@ within three radii of its widest body sphere of a free marker:
   when it lands on the bottom.
 - A monster that walks and brushes a wall in the sun is not burnt: only the ground,
   and what a thrown body hits.
-- The time of day is always day, as in the original with its default settings.
+- The sun burns at any hour. In the original it does not at night (`daytime.md`).
 - The marks that the fire leaves on the skin while it burns are missing. In a unit seen
   through a doorway the dead body is not black.
 - Not reproduced:

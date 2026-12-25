@@ -102,6 +102,8 @@ pub struct UnitMemory {
 pub struct Memory {
     /// How long it was played, in ticks.
     pub ticks: u64,
+    /// The time of day, in ticks since the hour at which a game begins.
+    pub day: u32,
     pub hero: Hero,
     /// By name, in small letters.
     pub units: BTreeMap<String, UnitMemory>,
@@ -129,6 +131,7 @@ impl Memory {
         };
         let hero = &self.hero;
         line("time", &[self.ticks as i64]);
+        line("day", &[self.day.into()]);
         line("raziel", &[hero.abilities.into(), hero.deeds.into(), hero.bars, hero.pieces, hero.fed.into(), hero.perished.into()]);
         for (name, unit) in &self.units {
             line(&format!("unit {name}"), &[]);
@@ -175,6 +178,8 @@ impl Memory {
             let numbers = rest.split(' ').map(|number| number.parse().ok()).collect::<Option<Vec<i64>>>()?;
             match (word, unit.as_deref_mut()) {
                 ("time", None) => (memory.ticks, whole[0]) = (all::<1, u64>(&numbers)?[0], true),
+                // Older games do not have it.
+                ("day", None) => [memory.day] = all(&numbers)?,
                 ("raziel", None) => {
                     let [abilities, deeds, bars, pieces, fed, perished] = all(&numbers)?;
                     let (abilities, deeds) = (u32::try_from(abilities).ok()?, u32::try_from(deeds).ok()?);
@@ -250,12 +255,13 @@ mod tests {
             things: things.into(),
         };
         let hero = Hero { abilities: 0x48, deeds: 1 << 13, bars: 2, pieces: 7, fed: true, perished: false };
-        Memory { ticks: 90_000, hero, units: BTreeMap::from([("under1".into(), unit), ("train1".into(), UnitMemory::default())]) }
+        Memory { ticks: 90_000, day: 4321, hero, units: BTreeMap::from([("under1".into(), unit), ("train1".into(), UnitMemory::default())]) }
     }
 
     #[test]
     fn a_text_gives_back_what_it_was_written_from() {
         let memory = memory();
+        assert_eq!(Memory::parse(&memory.text().replace("day 4321\n", "")).map(|old| old.day), Some(0));
         assert_eq!(Memory::parse(&memory.text()), Some(memory));
     }
 

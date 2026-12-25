@@ -27,6 +27,7 @@ pub mod collision;
 #[allow(dead_code)]
 pub mod compass;
 pub mod memory;
+pub mod daytime;
 pub mod keys;
 pub mod cutscene;
 pub mod display;
