@@ -76,6 +76,7 @@ use crate::engine::scenes::SceneCue;
 use crate::engine::scene::{ActorPose, Beside, CameraView, PlayerFacing, SceneAssets};
 use crate::engine::spawn::{Admission, EngineNameTable};
 use crate::engine::world::{World, WorldError};
+use crate::engine::glows::Beam;
 use crate::engine::weapons;
 use crate::engine::warp::{self, ScheduledWarp, WarpAt, WarpOutcome, WarpReason};
 use crate::object_texture::PageBank;
@@ -1858,6 +1859,17 @@ struct CutsceneApp {
 
 /// The light of the torch of `frame` that shines, in the player's unit's
 /// coordinates: `shift` is where another unit lies.
+/// The light of a unit's force bolts: those in the air and the one in his hand.
+fn force_light(assets: &mut SceneAssets, frame: &FrameState, poses: &[ActorPose], shift: [i32; 3], part: Option<next_rooms::ScreenPart>) -> Vec<Beam> {
+    let hand = frame.force_in_hand().zip(frame.player()).and_then(|(age, player)| {
+        let pose = poses.iter().find(|pose| pose.actor == player);
+        let bones = assets.bone_places(frame.live().get(player).ok()?, pose)?;
+        Some((bones.get(crate::player_moves::HAND)?.at, age))
+    });
+    let all = frame.bolts().iter().map(|bolt| (bolt.at, bolt.age)).chain(hand);
+    all.map(|(at, age)| Beam { shape: crate::engine::force::halo(at.map(|side| side as f32), age).moved(shift), part }).collect()
+}
+
 fn torch_glow(assets: &mut SceneAssets, frame: &FrameState, poses: &[ActorPose], shift: Option<[i32; 3]>, tick: u64) -> Option<Glow> {
     let (torch, light, strength) = frame.shining()?;
     let pose = poses.iter().find(|pose| pose.actor == torch);
@@ -5244,12 +5256,14 @@ impl ApplicationHandler for PlayApp {
                 self.flames.follow(&mut self.assets, here, &self.frame, &poses, tick);
                 scene.sprites.extend(self.flames.sprites(here, tick, [0; 3], None));
                 scene.beams.extend(self.flames.beams(here, tick, [0; 3], None));
+                scene.beams.extend(force_light(&mut self.assets, &self.frame, &poses, [0; 3], None));
                 let mut flash = self.flames.flash(here);
                 for unit in &beside {
                     if let Some(frame) = self.region.unit(unit.name) {
                         self.flames.follow(&mut self.assets, unit.name, frame, unit.poses, tick);
                         scene.sprites.extend(self.flames.sprites(unit.name, tick, unit.shift, Some(unit.part)));
                         scene.beams.extend(self.flames.beams(unit.name, tick, unit.shift, Some(unit.part)));
+                        scene.beams.extend(force_light(&mut self.assets, frame, unit.poses, unit.shift, Some(unit.part)));
                         let other = self.flames.flash(unit.name);
                         flash = [0, 1, 2].map(|part| flash[part] + other[part]);
                     }

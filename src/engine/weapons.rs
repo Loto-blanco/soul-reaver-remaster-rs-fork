@@ -395,6 +395,13 @@ impl Missile {
         Self { velocity: [0; 3], rest: [0; 3], falls: true, age: 0 }
     }
 
+    /// The axis that it goes along, unless it goes too far across both.
+    pub fn way(&self) -> Option<[i32; 2]> {
+        let [x, y] = [self.velocity[0], self.velocity[1]];
+        let (long, short) = (x.abs().max(y.abs()), x.abs().min(y.abs()));
+        (long / 2 > short).then(|| if x.abs() > y.abs() { [x.signum() as i32, 0] } else { [0, y.signum() as i32] })
+    }
+
     /// One tick: its travel, or `None` once its time in the air is over.
     pub fn step(&mut self) -> Option<[i32; 3]> {
         self.age += 1;
@@ -536,6 +543,8 @@ mod tests {
         let fly = |mut missile: Missile, ticks: u32| (0..ticks).try_fold([0i32; 3], |at, _| missile.step().map(|step| [0, 1, 2].map(|axis| at[axis] + step[axis])));
         let level = Missile::thrown([0; 3], 0x400, None, 344);
         assert_eq!(fly(level, 10), Some([0, 1720, 0]), "344 a frame");
+        let way = |facing| Missile::thrown([0; 3], facing, None, 344).way();
+        assert_eq!([way(0), way(3072), way(2048 + 250), way(512)], [Some([1, 0]), Some([0, -1]), Some([-1, 0]), None]);
         let aimed = Missile::thrown([0; 3], 0, Some([0, -3440, 344]), 344);
         assert!(matches!(fly(aimed, 20), Some([0, -3440..=-3438, 342..=344])));
         assert_eq!(fly(aimed, 301), None, "gone after five seconds");

@@ -163,6 +163,9 @@ pub enum Shape {
     Long { from: [f32; 3], to: [f32; 3], half: f32, colour: [u8; 3] },
     /// Two bands about a place, bright between them and black at both rims.
     Ring { at: [f32; 3], turn: [[f32; 3]; 3], radii: [f32; 3], heights: [f32; 3], colour: [u8; 3] },
+    /// The same facing the camera and flat: both bands go from the inner radius
+    /// to the bright outer one, one over the other.
+    Halo { at: [f32; 3], radii: [f32; 2], colour: [u8; 3] },
     /// A piece of a band that faces the camera, bright along its middle. `ways`
     /// is where the band goes at each end. It fades in the fog or has twice the
     /// light.
@@ -208,6 +211,7 @@ impl Shape {
             Shape::Oval { at, half, turn, colour } => Shape::Oval { at: moved(at), half, turn, colour },
             Shape::Long { from, to, half, colour } => Shape::Long { from: moved(from), to: moved(to), half, colour },
             Shape::Ring { at, turn, radii, heights, colour } => Shape::Ring { at: moved(at), turn, radii, heights, colour },
+            Shape::Halo { at, radii, colour } => Shape::Halo { at: moved(at), radii, colour },
             Shape::Ribbon { ends, ways, halves, colours, fog } => Shape::Ribbon { ends: ends.map(moved), ways, halves, colours, fog },
             Shape::Sheet { sweeps, colours } => Shape::Sheet { sweeps: sweeps.map(|ends| ends.map(moved)), colours },
             Shape::Line { ends, colours } => Shape::Line { ends: ends.map(moved), colours },
@@ -243,6 +247,10 @@ impl Shape {
                 };
                 let band = |inner: usize, side: usize| [(inner, side), (inner, side + 1), (inner + 1, side), (inner + 1, side), (inner, side + 1), (inner + 1, side + 1)];
                 (0..RING_SIDES).flat_map(|side| [band(0, side), band(1, side)]).flatten().map(|(circle, side)| corner(circle, side)).collect()
+            }
+            Shape::Halo { at, radii: [inner, outer], colour } => {
+                let turn = [0, 1, 2].map(|row| [right[row], up[row], ahead[row]]);
+                Shape::Ring { at, turn, radii: [inner, outer, inner], heights: [0.0; 3], colour }.corners([right, up, ahead])
             }
             Shape::Ribbon { ends, ways, halves, colours, fog } => {
                 let corner = |end: usize, side: f32| {
@@ -345,6 +353,9 @@ mod tests {
         let turn = [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
         let ring = Shape::Ring { at: [1.0, 2.0, 3.0], turn, radii: [10.0, 20.0, 30.0], heights: [5.0, 6.0, 7.0], colour: [9; 3] }.corners(AXES);
         assert_eq!((ring.len(), ring[0].at, ring[0].colour, ring[2].at, ring[2].colour), (32 * 12, [1.0, 12.0, 8.0], [0; 3], [1.0, 22.0, 9.0], [9; 3]));
+        let halo = Shape::Halo { at: [1.0, 2.0, 3.0], radii: [10.0, 20.0], colour: [9; 3] }.corners(AXES);
+        assert_eq!((halo.len(), halo[0].at, halo[0].colour, halo[2].at, halo[2].colour), (32 * 12, [11.0, 2.0, 3.0], [0; 3], [21.0, 2.0, 3.0], [9; 3]));
+        assert!(halo.iter().all(|corner| corner.at[1] == 2.0), "it faces the camera");
         let ribbon = Shape::Ribbon { ends: [[0.0; 3], [10.0, 0.0, 0.0]], ways: [[2.0, 0.0, 0.0]; 2], halves: [1.0, 4.0], colours: [[1; 3], [2; 3]], fog: false }.corners(AXES);
         assert_eq!((ribbon.len(), ribbon[1].at, ribbon[1].colour, ribbon[5].at, ribbon[5].colour), (12, [10.0, 0.0, -4.0], [0; 3], [10.0, 0.0, 0.0], [2; 3]));
         let sheet = Shape::Sheet { sweeps: [[[0.0; 3], [10.0, 0.0, 0.0]], [[0.0, 5.0, 0.0], [10.0, 5.0, 0.0]]], colours: [[1; 3], [2; 3]] }.corners(AXES);

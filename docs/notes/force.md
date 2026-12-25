@@ -1,0 +1,62 @@
+# The force bolt
+
+`src/engine/force.rs`, `engine::frame`. With empty hands Raziel throws a bolt that
+breaks windows and doors, pushes blocks from afar and hurts monsters. Status: read
+in the binary (CONFIRMED) unless a line says otherwise.
+
+## When
+
+- He needs the ability bit `0x4`, which `boss2` gives ([abilities](abilities.md)).
+- Only with empty hands and in the material realm.
+- The throw button aims while it is held and throws when it is let go, as with a
+  weapon ([weapons](weapons.md)). It costs nothing.
+- `game.9A == 10` says that he can, and `game.9B == 10` that he has. `boss2` asks for
+  the second.
+
+## The throw
+
+The fifth of the throw records of his data block:
+
+| Aim clip, blend | Throw clip, blend | Leaves his hand | Speed |
+|---|---|---|---|
+| 110, 20 | 109, 2 | frame 8 | 344 a frame of 1/30 s, no fall |
+
+It flies at the monster that a thrown weapon would, or level, for 150 frames.
+
+## What it does
+
+Its sphere (radius 107) is what meets things, and the first thing ends it.
+
+| It meets | What happens |
+|---|---|
+| a monster | a blow of `0x1000` that pushes it 200 in 4 frames |
+| a block to push | it slides a square ([push-blocks](push-blocks.md), path 6), if there is a way, and Raziel is not on it |
+| another object | the mark that `object.6A` reads |
+| a part of the level | the mark that `group.6A` reads, on its terrain group |
+
+- The block goes along the longer axis of the flight, only if the other one is less
+  than half of it.
+- Asking for a mark clears it, as with a blow ([struck things](struck-things.md)).
+- Scripts of ten levels ask: `aluka6`, `aluka12`, `aluka20`, `aluka25`, `aluka32`,
+  `bonus1`, `cathy8`, `cathy52`, `soundg3` and `tower2`. They often ask for the
+  window and for the invisible wall in front of it, whichever is hit.
+
+The engine takes the nearest face that the sphere touches and goes towards. That a
+face along its way does not count is INFERRED.
+
+## Its light
+
+A ring that faces the camera, bright at its outer edge (radius 120) and black at the
+inner one, `120 - (32 + 16 cos p)`, where `p` goes round once in 32 frames. It fades in over
+32 frames. The engine draws it in his hand while he aims, and as it flies.
+
+## Limits
+
+- He cannot throw it while he swims, as he can in the original.
+- He cannot aim up or down by hand (the first-person view of the original). The four
+  marks of `bonus1` lie lower than its flight, so they were not hit.
+- Some monsters are also knocked in a way of their own; not done.
+- The hum in his hand, almost silent in the original, is not played.
+- A bolt hits nothing in the next unit, as thrown weapons. So the door of `aluka20`,
+  whose script wants him in another unit, does not answer.
+- The other kind of bolt, which no level gives, is not done.

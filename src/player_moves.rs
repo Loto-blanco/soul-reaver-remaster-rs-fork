@@ -203,6 +203,8 @@ pub struct PlayerMoves {
     pub torch: Option<Gait>,
     /// Throwing a weapon of class 1, 2 and 3.
     pub tosses: Vec<Option<TossMoves>>,
+    /// Throwing the force bolt.
+    pub force: Option<TossMoves>,
     /// His bone 49 at rest: the node a weapon in his hand hangs from.
     pub hand: [i32; 3],
     /// How high his bone 1 (the pelvis) is above his root at rest; the
@@ -669,8 +671,9 @@ impl PlayerMoves {
         let stab = Gait::of([STAB; 3], LIFT_BLEND, animation).map(|gait| Gait { clips: [STAB, STAB, 0], ..gait });
         let torch = Gait::of([TORCH; 3], 0, animation).map(|gait| Gait { clips: [TORCH, TORCH, 0], ..gait });
         let tosses = (1..=3).map(|class| toss(data, block, class, model, animation)).collect();
+        let force = toss(data, block, crate::engine::force::CLASS, model, animation);
         let hand = crate::object::bone_rest_position(model, HAND).unwrap_or_default();
-        Some(Self { combos, fire_trail, clips, hand_radius, fidget_ticks, grab_ticks, flip_ticks, gaits, climbs, ledges, swims, devours, grips, lifts, drops, stab, torch, tosses, hand, pelvis })
+        Some(Self { combos, fire_trail, clips, hand_radius, fidget_ticks, grab_ticks, flip_ticks, gaits, climbs, ledges, swims, devours, grips, lifts, drops, stab, torch, tosses, force, hand, pelvis })
     }
 
     /// Read the player's `.SRA` from the `OBJECT` folder beside the archive.

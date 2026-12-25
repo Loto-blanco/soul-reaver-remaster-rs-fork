@@ -225,6 +225,7 @@ pub(crate) mod tests {
             drops: Vec::new(),
             stab: None,
             tosses: Vec::new(),
+            force: None,
             torch: None,
             hand: [0; 3],
             pelvis: 0,

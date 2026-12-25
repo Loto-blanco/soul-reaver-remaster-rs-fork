@@ -724,6 +724,21 @@ impl CollisionMesh {
         end
     }
 
+    /// The nearest of the faces that a sphere touches while it goes along `way`,
+    /// by its place in `faces`.
+    pub fn face_met(vertices: &[[i32; 3]], faces: &[[u32; 3]], sphere: ([i32; 3], i32), way: [i32; 3]) -> Option<usize> {
+        let faces = faces.iter().enumerate().filter_map(|(number, face)| {
+            let [a, b, c] = face.map(|corner| vertices.get(corner as usize).copied());
+            Some((number, met(&[a?, b?, c?], sphere, way)?))
+        });
+        faces.min_by(|one, other| one.1.total_cmp(&other.1)).map(|(number, _)| number)
+    }
+
+    /// How far the nearest face is that a sphere touches while it goes along `way`.
+    pub fn sphere_meets(&self, sphere: ([i32; 3], i32), way: [i32; 3]) -> Option<f64> {
+        self.sight.iter().filter_map(|triangle| met(triangle, sphere, way)).min_by(f64::total_cmp)
+    }
+
     /// The face of a room under the feet at `at`, by its place in `faces`, and
     /// its height: the highest one within the reach of the ground probe.
     pub fn floor_under(vertices: &[[i32; 3]], faces: &[[u32; 3]], at: [i32; 3]) -> Option<(usize, i32)> {
@@ -1247,6 +1262,40 @@ fn crosses(from: [i32; 3], to: [i32; 3], triangle: &[[i32; 3]; 3]) -> bool {
 }
 
 /// Geometric face normal (not normalized), `ab x ac`, in integer units.
+/// How far a triangle is from the middle of a sphere that touches it, when the
+/// sphere goes towards it. Along it does not count.
+fn met(triangle: &[[i32; 3]; 3], (at, radius): ([i32; 3], i32), way: [i32; 3]) -> Option<f64> {
+    if (0..3).any(|axis| triangle.iter().all(|corner| corner[axis] > at[axis] + radius) || triangle.iter().all(|corner| corner[axis] < at[axis] - radius)) {
+        return None;
+    }
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    // The corners as seen from the middle: the nearest point is a gap.
+    let corners = triangle.map(|corner| [0, 1, 2].map(|axis| f64::from(corner[axis] - at[axis])));
+    let normal = face_normal(triangle[0], triangle[1], triangle[2]).map(|part| part as f64);
+    let size = dot(normal, normal);
+    let edge = |a: [f64; 3], b: [f64; 3]| {
+        let along = [0, 1, 2].map(|axis| b[axis] - a[axis]);
+        let part = (-dot(a, along) / dot(along, along).max(1.0)).clamp(0.0, 1.0);
+        [0, 1, 2].map(|axis| a[axis] + along[axis] * part)
+    };
+    let over = normal.map(|part| part * dot(corners[0], normal) / size.max(1.0));
+    let cross = |a: [f64; 3], b: [f64; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let inside = size > 0.0
+        && (0..3).all(|side| {
+            let (a, b) = (corners[side], corners[(side + 1) % 3]);
+            let along = [0, 1, 2].map(|axis| b[axis] - a[axis]);
+            dot(cross(along, [0, 1, 2].map(|axis| over[axis] - a[axis])), normal) >= 0.0
+        });
+    let near = if inside {
+        over
+    } else {
+        let edges = [0, 1, 2].map(|side| edge(corners[side], corners[(side + 1) % 3]));
+        edges.into_iter().min_by(|a, b| dot(*a, *a).total_cmp(&dot(*b, *b)))?
+    };
+    let far = dot(near, near).sqrt();
+    (far <= f64::from(radius) && dot(near, way.map(f64::from)) > 0.0).then_some(far)
+}
+
 fn face_normal(a: [i32; 3], b: [i32; 3], c: [i32; 3]) -> [i64; 3] {
     let ab = [
         i64::from(b[0]) - i64::from(a[0]),
@@ -1743,6 +1792,18 @@ mod tests {
         assert_eq!(steep.downhill(50, 0, 75), Some([-1.0, 0.0]));
         assert_eq!(steep.downhill(50, 0, 300), None, "not on it");
         assert_eq!(slope(200).wall_count(), 2);
+    }
+
+    #[test]
+    fn a_sphere_meets_the_nearest_face_ahead() {
+        let corners = [[0, 0, 0], [0, 100, 0], [0, 0, 100], [50, 0, 0], [50, 100, 0], [50, 0, 100]];
+        let faces = [[3, 4, 5], [0, 1, 2]];
+        let met = |x, z, way| CollisionMesh::face_met(&corners, &faces, ([x, 20, z], 60), way);
+        assert_eq!([met(-70, 20, [9, 0, 0]), met(-50, 20, [9, 0, 0]), met(80, 20, [-9, 0, 0])], [None, Some(1), Some(0)]);
+        assert_eq!([met(-50, 20, [-9, 0, 0]), met(-50, 20, [0, 9, 0])], [None, None], "away from it, and along it");
+        assert_eq!([met(-30, 110, [9, 0, 0]), met(-30, 170, [9, 0, 0])], [Some(1), None], "over its edge");
+        let mesh = CollisionMesh::from_room_triangles(&corners, &faces);
+        assert_eq!(mesh.sphere_meets(([-50, 20, 20], 60), [9, 0, 0]), Some(50.0));
     }
 
     #[test]

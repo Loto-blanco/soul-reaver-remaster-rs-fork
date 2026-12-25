@@ -19,6 +19,7 @@ pub const STUNNED: u32 = 1 << 6;
 pub const SPEAR: u32 = 1 << 7;
 pub const TORCH: u32 = 1 << 8;
 pub const AIM: u32 = 1 << 9;
+pub const FORCE: u32 = 1 << 10;
 pub const GATE: u32 = 1 << 11;
 pub const PORTAL: u32 = 1 << 13;
 /// He has heard that a warp gate is closed.
@@ -92,7 +93,8 @@ impl FrameState {
         {
             mark(if weapon.sets_fire() { TORCH } else { SPEAR }, true);
         }
-        mark(AIM, self.player_toss.is_some());
+        mark(AIM, self.player_toss.is_some() && self.player_force.is_none());
+        mark(FORCE, self.has_force());
         mark(GATE, self.warp_mark(at).is_some());
         mark(PORTAL, !material && self.player_at_planar_portal(player));
         near
@@ -133,7 +135,8 @@ impl FrameState {
         note(STUNNED, self.player_grip.is_some());
         note(SPEAR, self.player_stab.as_ref().is_some_and(|stab| !stab.torch));
         note(TORCH, self.player_stab.as_ref().is_some_and(|stab| stab.torch));
-        note(AIM, self.player_toss.as_ref().is_some_and(|toss| toss.stage == TossStage::Throw));
+        note(FORCE, self.player_force.is_some());
+        note(AIM, self.player_force.is_none() && self.player_toss.as_ref().is_some_and(|toss| toss.stage == TossStage::Throw));
     }
 
     /// The advice that the game shows by itself: by a portal, until he has
