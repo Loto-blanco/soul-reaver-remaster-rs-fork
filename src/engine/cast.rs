@@ -54,6 +54,7 @@ pub struct Part {
     /// Not drawn, and in nobody's way.
     pub undrawn: bool,
     pub away: bool,
+    pub circled: bool,
     pub taken: bool,
     /// A script took it or put it somewhere: our own patrol leaves it there.
     pub led: bool,
@@ -66,6 +67,8 @@ pub struct Part {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Manner {
     pub undrawn: bool,
+    /// It feels Raziel run in circles around it.
+    pub circled: bool,
     pub shows: Shows,
     /// Its groups of the level's lights, in each realm.
     pub light: [u8; 2],
@@ -91,7 +94,7 @@ impl Manner {
             Some(clip) => Shows::Loop(clip),
             None => Shows::Still,
         };
-        Self { undrawn: flags & object::UNDRAWN != 0, shows, light: [0; 2] }
+        Self { undrawn: flags & object::UNDRAWN != 0, circled: flags & object::CIRCLED != 0, shows, light: [0; 2] }
     }
 }
 
@@ -111,7 +114,7 @@ impl Cast {
         let hidden = flags & HIDDEN != 0;
         self.roles.insert(slot, id);
         let shine = Shine { groups: manner.light, ..Shine::default() };
-        let part = Part { undrawn: hidden || manner.undrawn, away: hidden, shine, ..Part::default() };
+        let part = Part { undrawn: hidden || manner.undrawn, away: hidden, circled: manner.circled, shine, ..Part::default() };
         self.parts.insert(id, part);
         let clip = match manner.shows {
             Shows::Own => return,
@@ -165,6 +168,11 @@ impl Cast {
 
     pub fn away(&self, id: LiveId) -> bool {
         self.parts.get(&id).is_some_and(|part| part.away)
+    }
+
+    /// What feels him run in circles around it.
+    pub fn circled(&self) -> impl Iterator<Item = LiveId> + '_ {
+        self.parts.iter().filter(|(_, part)| part.circled && !part.away).map(|(id, _)| *id)
     }
 
     /// Whether a monster may act by itself.
@@ -241,7 +249,7 @@ mod tests {
 
     #[test]
     fn an_object_stands_at_its_first_frame_until_a_script_moves_it() {
-        let mut cast = cast(0, Manner { undrawn: false, shows: Shows::Still, light: [0; 2] });
+        let mut cast = cast(0, Manner { shows: Shows::Still, ..Manner::default() });
         cast.tick();
         assert_eq!(shown(&cast), (0, 0));
         cast.obey(ACTOR, CastOrder::Clip(SceneClip { clip: 2, looping: true, ..SceneClip::default() }));
@@ -265,7 +273,7 @@ mod tests {
 
     #[test]
     fn some_objects_move_by_themselves_and_monsters_do_as_they_think() {
-        let mut waving = cast(0, Manner { undrawn: false, shows: Shows::Loop(1), light: [0; 2] });
+        let mut waving = cast(0, Manner { shows: Shows::Loop(1), ..Manner::default() });
         waving.tick();
         assert_eq!(shown(&waving), (1, 1));
         assert_eq!(cast(0, Manner::default()).part(ACTOR).expect("there").playing, None);
@@ -275,7 +283,7 @@ mod tests {
     fn a_record_can_hide_an_object_and_a_model_only_its_picture() {
         let hidden = cast(HIDDEN, Manner::default());
         assert_eq!((hidden.undrawn(ACTOR), hidden.away(ACTOR), hidden.free(ACTOR)), (true, true, false));
-        let host = cast(0, Manner { undrawn: true, shows: Shows::Own, light: [0; 2] });
+        let host = cast(0, Manner { undrawn: true, ..Manner::default() });
         assert_eq!((host.undrawn(ACTOR), host.away(ACTOR), host.free(ACTOR)), (true, false, true));
     }
 

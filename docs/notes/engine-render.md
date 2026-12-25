@@ -154,6 +154,7 @@ movement ticks=60 start=0,0,0 end=0,240,0 dx=0 dy=240 dz=0 blocked_ticks=0 groun
   ticks).
 - `player_bound` is `FrameState::player()` presence; `grounded` is the vertical
   resolver's last result.
+- `--abilities HEX` gives him those ability bits (`abilities.md`), with a window too.
 - `--player-pos X,Y,Z` overrides the authored record before the first tick. It
   is a test aid, not gameplay, and is the escape hatch for a bad spawn without
   editing level data.

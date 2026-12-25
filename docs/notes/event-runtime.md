@@ -71,6 +71,19 @@ beaten when it is dead (slot 0, no action) or dying (slot 1, with the action). T
 are 304 such slots in 100 units (`event_attributes.py`). An action that already ran
 its once, or that still runs, is not run again.
 
+## Blocks on their marks
+
+Ten levels ask whether any of several blocks stands on a mark: `sublist == marker`
+is true when it holds for one of the objects of that name in the unit, and `!=`
+when it holds for all of them (CONFIRMED). The usual 160 on each axis is near
+enough, whatever the mark says.
+
+Each comparison remembers the objects it found, by its number in the condition.
+`list n` in a later comparison or in the action means those: `list 0.0A = 1` hides
+the block that is on the mark.
+
+In `oracle5` the door opens when a block is pulled off its mark (tried headless).
+
 ## What scripts ask about a monster
 
 | Question | Answer | Class |
@@ -92,6 +105,7 @@ has an answer, so the slot fails.
 | `game.9B == n` | bit `n` of what he did at least once: 12 ate a soul (also set when the game does not start in an `under*` unit), 15 ran out of spectral health; the rest below | CONFIRMED |
 | `game.9A == n` | bit `n` of what he could do here (below) | CONFIRMED |
 | `game.9D == n` | the number of the advice on the screen, `-1` without one | CONFIRMED |
+| `object.39` | he has just run around it twice ([constrict](constrict.md)) | CONFIRMED |
 | `object.92` | it was there and is no more: dead, broken or eaten | CONFIRMED |
 
 - For the three with bits, `==` and `!=` test one bit; they do not compare numbers.

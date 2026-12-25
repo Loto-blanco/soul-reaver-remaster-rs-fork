@@ -42,6 +42,8 @@ enum Id {
     Player,
     Game,
     List(u16),
+    /// One of a list, by its authored id.
+    Object(u32),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +60,9 @@ enum Val {
     Bits(i32),
     /// Flags: equal to the number of one that is set.
     Flags(u32),
+    /// Which way Raziel has just gone around an object twice. As a number it is
+    /// whether he did.
+    Around(i32),
     /// The id of a terrain group.
     Group(Option<i16>),
     Obj(Kind, Id),
@@ -285,6 +290,10 @@ pub struct EventRuntime {
     met: HashMap<u32, bool>,
     /// The monsters that are here: whether each is dead, and whether it dies.
     fates: HashMap<u32, (bool, bool)>,
+    /// The objects that each clause of the last condition found (`list n`).
+    found: Vec<Vec<u32>>,
+    /// What Raziel has just gone around twice, and which way.
+    around: HashMap<u32, i32>,
     hint: Option<Hint>,
     /// Where the action button would set a script off, this tick.
     to_use: Option<[i32; 3]>,
@@ -434,6 +443,9 @@ struct Weighed {
     waits: bool,
     /// The place that it wants Raziel at.
     place: Option<[i32; 3]>,
+    /// The clause it is at, and the objects that each one found.
+    clause: usize,
+    found: Vec<Vec<u32>>,
 }
 
 impl Weighed {
@@ -446,6 +458,14 @@ impl Weighed {
 /// `game.1B` next to the action button's number.
 fn is_action(read: &Val, with: &Val) -> bool {
     matches!((read, with), (Val::Attr { target, attr: 0x1B, .. }, Val::Num(ACTION_WORD)) if matches!(**target, Val::Obj(Kind::Game, _)))
+}
+
+/// The same attributes of one of the objects.
+fn one_of(val: &Val, id: u32) -> Val {
+    match val {
+        Val::Attr { target, attr, inline } => Val::Attr { target: Box::new(one_of(target, id)), attr: *attr, inline: inline.clone() },
+        _ => Val::Obj(Kind::Instance, Id::Object(id)),
+    }
 }
 
 /// `player.05`, with how near or not.
@@ -534,7 +554,7 @@ impl EventRuntime {
         let room = read_u32(&data, 0).filter(|room| *room != 0).map(|room| room as usize).unwrap_or(0);
         let signal_table = if room == 0 { 0 } else { read_u32(&data, room + 0x50).unwrap_or(0) as usize };
         let trigger_faces = level::trigger_faces(&data).unwrap_or_default();
-        let mut runtime = Self { data, script, states, positions, placed, here: HashMap::new(), to_use: None, turned: HashMap::new(), pending, spent: HashSet::new(), once: false, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), movers: HashMap::new(), path_orders: Vec::new(), signal_values: HashMap::new(), signal_blocks, fired: Vec::new(), terrain: world.room.groups.clone(), switches: HashMap::new(), worked: HashMap::new(), orders: Vec::new(), actions: 0, plane: None, trigger_faces, signal_table, previous_player: None, view: PlayerView::default(), ground: None, met: HashMap::new(), fates: HashMap::new(), hint: None, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, next_levels: NextLevels::around(world), behind: SceneView::default(), camera_tilt: 0, camera_roll: 0, camera_distance: 0, camera_focus: [None, None], shot: None, watched: None, roll: Roll::default(), bigfile: bigfile.to_path_buf(), voices: None, voice_end: 0, clips: HashMap::new(), cast_orders: Vec::new(), sound: 0, sound_orders: Vec::new(), music_orders: Vec::new(), player_orders: Vec::new() };
+        let mut runtime = Self { data, script, states, positions, placed, here: HashMap::new(), to_use: None, turned: HashMap::new(), pending, spent: HashSet::new(), once: false, ticks: 0, game_values: HashMap::new(), instance_values: HashMap::new(), movers: HashMap::new(), path_orders: Vec::new(), signal_values: HashMap::new(), signal_blocks, fired: Vec::new(), terrain: world.room.groups.clone(), switches: HashMap::new(), worked: HashMap::new(), orders: Vec::new(), actions: 0, plane: None, trigger_faces, signal_table, previous_player: None, view: PlayerView::default(), ground: None, met: HashMap::new(), fates: HashMap::new(), found: Vec::new(), around: HashMap::new(), hint: None, camera_mode: 0, camera_saved: Vec::new(), camera_smooth: 0, next_levels: NextLevels::around(world), behind: SceneView::default(), camera_tilt: 0, camera_roll: 0, camera_distance: 0, camera_focus: [None, None], shot: None, watched: None, roll: Roll::default(), bigfile: bigfile.to_path_buf(), voices: None, voice_end: 0, clips: HashMap::new(), cast_orders: Vec::new(), sound: 0, sound_orders: Vec::new(), music_orders: Vec::new(), player_orders: Vec::new() };
         runtime.signal(UNIT_LOADED);
         Some(runtime)
     }
@@ -573,6 +593,12 @@ impl EventRuntime {
             .placed
             .iter()
             .filter_map(|(id, placed)| Some((*id, frame.monster_fate(frame.cast().who(placed.slot)?)?)))
+            .collect();
+        self.around = self
+            .placed
+            .iter()
+            .filter_map(|(id, placed)| Some((*id, frame.gone_around(frame.cast().who(placed.slot)?))))
+            .filter(|(_, way)| *way != 0)
             .collect();
         self.roll.tick();
         self.behind = frame.follow_view().unwrap_or(self.behind);
@@ -659,7 +685,11 @@ impl EventRuntime {
                             let far = |at: [i32; 3]| [0, 1, 2].map(|axis| i64::from(at[axis] - pos[axis]).pow(2)).iter().sum::<i64>();
                             self.to_use = self.to_use.filter(|other| far(*other) <= far(place)).or(Some(place));
                         }
-                        weighed.is_some_and(|weighed| weighed.misses == 0)
+                        let holds = weighed.as_ref().is_some_and(|weighed| weighed.misses == 0);
+                        if let Some(weighed) = weighed.filter(|weighed| holds && !weighed.found.is_empty()) {
+                            self.found = weighed.found;
+                        }
+                        holds
                     }
                 };
                 if !passes {
@@ -1040,6 +1070,7 @@ impl EventRuntime {
         match id {
             Id::Player => Some(PLAYER),
             Id::Desc(desc) => Some(self.instance_id(signal_index, desc).unwrap_or(1 << 31 | u32::from(desc))),
+            Id::Object(id) => Some(id),
             _ => None,
         }
     }
@@ -1115,6 +1146,7 @@ impl EventRuntime {
             (Val::Num(a), Val::Num(b)) => Some(a == b),
             (Val::Bits(a), Val::Num(b)) | (Val::Num(b), Val::Bits(a)) => Some(a & b == *b),
             (Val::Flags(a), Val::Num(b)) | (Val::Num(b), Val::Flags(a)) => Some(u32::try_from(*b).is_ok_and(|b| b < 32 && a >> b & 1 != 0)),
+            (Val::Around(way), Val::Num(b)) | (Val::Num(b), Val::Around(way)) => Some(i32::from(*way != 0) == *b),
             (Val::Group(a), Val::Group(b)) => Some(a == b),
             (Val::Vec3(a), Val::Vec3(b) | Val::Near(b, _)) => Some(Reach::DEFAULT.holds(*a, *b)),
             (Val::Near(a, reach), Val::Vec3(b) | Val::Near(b, _)) => Some(reach.holds(*a, *b)),
@@ -1124,22 +1156,70 @@ impl EventRuntime {
     }
 
     fn instance_position(&self, signal_index: usize, desc: u16) -> Option<[i32; 3]> {
-        let instance = self.instance_id(signal_index, desc)?;
-        if let Some(here) = self.here.get(&instance) {
+        self.object_position(self.instance_id(signal_index, desc)?)
+    }
+
+    fn object_position(&self, object: u32) -> Option<[i32; 3]> {
+        if let Some(here) = self.here.get(&object) {
             return Some(*here);
         }
-        self.positions.iter().find(|(id, _)| *id == instance).map(|(_, position)| *position)
+        self.positions.iter().find(|(id, _)| *id == object).map(|(_, position)| *position)
+    }
+
+    fn object_id(&self, signal_index: usize, id: Id) -> Option<u32> {
+        match id {
+            Id::Desc(desc) => self.instance_id(signal_index, desc),
+            Id::Object(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// The objects that a value speaks of when it speaks of several: all those
+    /// of a name, or the ones an earlier clause found.
+    fn several(&self, val: &Val, signal_index: usize, found: &[Vec<u32>]) -> Option<Vec<u32>> {
+        match val {
+            Val::Attr { target, .. } => self.several(target, signal_index, found),
+            Val::Obj(Kind::List, Id::List(clause)) => Some(found.get(usize::from(*clause)).cloned().unwrap_or_default()),
+            Val::Obj(Kind::SubList, Id::Desc(desc)) => {
+                let table = self.script.signals[signal_index].descriptor_table as usize;
+                let entry = read_u32(&self.data, table.checked_add(usize::from(*desc) * 4)?).filter(|_| table != 0)? as usize;
+                let name = self.data.get(read_u32(&self.data, entry.checked_add(8)?)? as usize..)?;
+                let name = name.split(|byte| matches!(byte, 0 | b'?')).next()?;
+                let named = self.placed.iter().filter(|(id, placed)| {
+                    placed.name.as_bytes().eq_ignore_ascii_case(name) && self.met.get(id) != Some(&false)
+                });
+                let mut ids: Vec<_> = named.map(|(id, placed)| (placed.slot, *id)).collect();
+                ids.sort_unstable();
+                Some(ids.into_iter().map(|(_, id)| id).collect())
+            }
+            _ => None,
+        }
+    }
+
+    /// Compare what several objects have with something: those for which it is
+    /// true. `!=` is only true when it is for all of them.
+    fn those(&self, many: (&Val, Vec<u32>), other: &Val, equal: bool, signal_index: usize, word: i32, player_pos: [i32; 3]) -> Option<Vec<u32>> {
+        let (val, ids) = many;
+        let other = self.resolve(other, signal_index, word, player_pos)?;
+        let holds = |id: &u32| {
+            let one = self.resolve(&one_of(val, *id), signal_index, word, player_pos)?;
+            Some(Self::equal(&one, &other)? == equal)
+        };
+        let all = ids.len();
+        let those: Vec<_> = ids.into_iter().filter(|id| holds(id) == Some(true)).collect();
+        Some(if equal || those.len() == all { those } else { Vec::new() })
     }
 
     fn resolve(&self, val: &Val, signal_index: usize, word: i32, player_pos: [i32; 3]) -> Option<Val> {
         match val {
-            Val::Num(_) | Val::Bits(_) | Val::Flags(_) | Val::Group(_) | Val::Vec3(_) | Val::Facing(..) | Val::Near(..) | Val::Obj(_, _) => Some(val.clone()),
+            Val::Num(_) | Val::Bits(_) | Val::Flags(_) | Val::Group(_) | Val::Around(_) | Val::Vec3(_) | Val::Facing(..) | Val::Near(..) | Val::Obj(_, _) => Some(val.clone()),
             Val::Attr { target, attr, inline } => {
                 let base = self.resolve(target, signal_index, word, player_pos)?;
                 let (kind, id) = match base {
                     Val::Obj(kind, id) => (kind, id),
                     Val::Vec3(at) | Val::Near(at, _) if matches!(attr, 6..=8) => return Some(Val::Num(at[usize::from(attr - 6)])),
                     Val::Vec3(at) | Val::Near(at, _) => return Reach::new(*attr, inline).map(|reach| Val::Near(at, reach)),
+                    Val::Around(way) if matches!(attr, 0x3A | 0x3B) => return Some(Val::Num(i32::from(way == if *attr == 0x3A { -1 } else { 1 }))),
                     Val::Facing(rotation, _) if matches!(attr, 6..=8 | 0x60..=0x62) => return Some(Val::Facing(rotation, Some(*attr))),
                     _ => return None,
                 };
@@ -1161,8 +1241,9 @@ impl EventRuntime {
                     }
                     (Kind::Instance, 5, Id::Player) => Some(Val::Vec3(player_pos)),
                     (Kind::Instance, 5, Id::Desc(desc)) => self.instance_position(signal_index, desc).map(Val::Vec3),
-                    (Kind::Instance, 9, Id::Desc(desc)) => {
-                        let id = self.instance_id(signal_index, desc)?;
+                    (Kind::Instance, 5, Id::Object(id)) => self.object_position(id).map(Val::Vec3),
+                    (Kind::Instance, 9, Id::Desc(_) | Id::Object(_)) => {
+                        let id = self.object_id(signal_index, id)?;
                         let turned = self.turned.get(&id).copied().or_else(|| self.placed.get(&id).map(|placed| placed.rotation));
                         turned.map(|rotation| Val::Facing(rotation, None))
                     }
@@ -1174,6 +1255,10 @@ impl EventRuntime {
                     (Kind::Instance, 0x92, Id::Desc(desc)) => {
                         let id = self.instance_id(signal_index, desc)?;
                         Some(Val::Num(i32::from(self.met.get(&id) == Some(&false))))
+                    }
+                    (Kind::Instance, 0x39, Id::Desc(desc)) => {
+                        let id = self.instance_id(signal_index, desc)?;
+                        Some(Val::Around(self.around.get(&id).copied().unwrap_or(0)))
                     }
                     // A monster that lies dead, and one that is dying.
                     (Kind::Instance, 0x8B | 0xA7, Id::Desc(desc)) => {
@@ -1305,6 +1390,20 @@ impl EventRuntime {
                 }
                 StepOp::Compare(op) => {
                     let (b, a) = (stack.pop()?, stack.pop()?);
+                    let many = [(&a, &b), (&b, &a)].into_iter().find_map(|(many, other)| Some((many, self.several(many, signal_index, &weighed.found)?, other)));
+                    if let Some((many, ids, other)) = many {
+                        if !matches!(*op, "==" | "!=") {
+                            return None;
+                        }
+                        let those = self.those((many, ids), other, *op == "==", signal_index, word, player_pos)?;
+                        stack.push(Val::Num(i32::from(!those.is_empty())));
+                        let clause = weighed.clause;
+                        if weighed.found.len() <= clause {
+                            weighed.found.resize(clause + 1, Vec::new());
+                        }
+                        weighed.found[clause] = those;
+                        continue;
+                    }
                     let presses = [(&a, &b), (&b, &a)].into_iter().any(|(read, with)| is_action(read, with));
                     let his = [is_his_place(&a), is_his_place(&b)];
                     let a = self.resolve(&a, signal_index, word, player_pos)?;
@@ -1331,6 +1430,7 @@ impl EventRuntime {
                     stack.push(self.math(*op, &a, &b, signal_index, word, player_pos)?);
                 }
                 StepOp::Apply => {
+                    weighed.clause += 1;
                     // A clause may be a bare attribute, such as "this signal fired".
                     if let Some(top) = stack.pop() {
                         match self.resolve(&top, signal_index, word, player_pos) {
@@ -1351,6 +1451,12 @@ impl EventRuntime {
     /// Assign a resolved value to an attribute target (Event vars, Game /
     /// Instance / Spline state, camera state).
     fn assign_target(&mut self, target: &Val, value: Val, signal_index: usize, word: i32, player_pos: [i32; 3]) {
+        if let Some(ids) = self.several(target, signal_index, &self.found) {
+            for id in ids {
+                self.assign_target(&one_of(target, id), value.clone(), signal_index, word, player_pos);
+            }
+            return;
+        }
         if spline_of(target).is_some() {
             if let Some(Val::Num(value)) = self.resolve(&value, signal_index, word, player_pos) {
                 self.order_path(target, Some(value), signal_index);
@@ -1731,6 +1837,8 @@ mod tests {
             ground: None,
             met: HashMap::new(),
             fates: HashMap::new(),
+            found: Vec::new(),
+            around: HashMap::new(),
             hint: None,
             to_use: None,
             camera_mode: 0,
@@ -2043,6 +2151,49 @@ mod tests {
         }
         assert_eq!(rt.take_music_orders(), [(13, true), (13, false)]);
         assert!(rt.take_music_orders().is_empty());
+    }
+
+    #[test]
+    fn scripts_speak_of_all_the_objects_of_a_name() {
+        let mut events = runtime();
+        // Object 2 is every `blk`, object 3 the marker 40.
+        events.data[0x28..0x2C].copy_from_slice(&0x60u32.to_le_bytes());
+        events.data[0x60] = 2;
+        events.data[0x68..0x6C].copy_from_slice(&0x70u32.to_le_bytes());
+        events.data[0x70..0x75].copy_from_slice(b"blk?\0");
+        events.data[0x2C..0x30].copy_from_slice(&0x80u32.to_le_bytes());
+        events.data[0x80] = 1;
+        events.data[0x88] = 40;
+        let mut add = |id, slot, name: &str, at, turn| {
+            events.placed.insert(id, Placed { slot, rotation: [0, 0, turn], name: name.to_string(), campath: None });
+            events.positions.push((id, at));
+        };
+        add(40, 0, "marker", [1000, 0, 0], 1024);
+        add(41, 1, "blk", [1100, 0, 0], 1024);
+        add(42, 2, "blk", [5000, 0, 0], 0);
+        add(43, 3, "crate", [1000, 0, 0], 0);
+        let push = |index, kind| StepOp::PushObj { index, kind };
+        let attr = |target, attr| StepOp::Attr { target, attr, inline: Vec::new() };
+        let clause = |many, value, sign| [push(3, Kind::Instance), attr(Kind::Instance, value), many, attr(Kind::SubList, value), StepOp::Compare(sign), StepOp::Apply];
+        let ask = |events: &EventRuntime, clauses: &[[StepOp; 6]]| {
+            let steps: Vec<_> = clauses.iter().flatten().map(|op| Step { word: 0, op: op.clone() }).collect();
+            let weighed = events.weigh(&steps, 0, 0, [0; 3]).expect("it can be told");
+            (weighed.misses, weighed.found)
+        };
+        let blocks = || push(2, Kind::SubList);
+        let there = clause(blocks(), 5, "==");
+        let turned = clause(StepOp::PushList(0), 9, "==");
+        assert_eq!(ask(&events, &[there.clone(), turned.clone()]), (0, vec![vec![41], vec![41]]), "one is there, turned so");
+        assert_eq!(ask(&events, &[clause(blocks(), 5, "!=")]).0, 1, "not all are away");
+        events.here.insert(41, [1100, 0, 5000]);
+        assert_eq!(ask(&events, &[there.clone(), turned.clone()]), (2, vec![vec![], vec![]]));
+        assert_eq!(ask(&events, &[clause(blocks(), 5, "!=")]).0, 0);
+        events.here.insert(42, [1000, 100, 0]);
+        assert_eq!(ask(&events, &[there, turned]), (1, vec![vec![42], vec![]]), "the other one, which is not turned");
+        events.found = vec![vec![42]];
+        let hide = Val::Attr { target: Box::new(Val::Obj(Kind::List, Id::List(0))), attr: 0x0A, inline: Vec::new() };
+        events.assign_target(&hide, Val::Num(1), 0, 0, [0; 3]);
+        assert_eq!(events.take_cast_orders(), [(2, CastOrder::Draw(false)), (2, CastOrder::Solid(false))]);
     }
 
     #[test]

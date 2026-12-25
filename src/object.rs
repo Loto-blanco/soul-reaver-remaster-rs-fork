@@ -406,6 +406,8 @@ pub fn header_flags(bytes: &[u8]) -> u32 {
 /// of one whose clips are only for others.
 pub const UNDRAWN: u32 = 0x80;
 pub const UNANIMATED: u32 = 0x4000_0000;
+/// The one of an object that feels Raziel run in circles around it.
+pub const CIRCLED: u32 = 0x400_0000;
 
 pub fn class_flags(bytes: &[u8]) -> u32 {
     object_view(bytes).and_then(|(data, _)| read_u32(data, CLASS_FLAGS_AT)).unwrap_or(0)

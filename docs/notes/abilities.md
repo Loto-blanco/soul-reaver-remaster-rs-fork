@@ -27,7 +27,7 @@ From `tools/py/ability_grants.py`:
 | `pillars1` | 3 | `0x8` | not decoded |
 | `aluka47` | 3, 11, 15 | `0x8`, `0x800`, `0x8000` | not decoded |
 | `aluka6` | 4 | `0x10` | **swimming** (`swimming.md`) |
-| `nighta4` | 5 | `0x20` | tested by the move state's entry (not decoded) |
+| `nighta4` | 5 | `0x20` | **running in circles** to turn dials and stun (`constrict.md`) |
 
 ## 3. In the engine
 
@@ -42,5 +42,5 @@ From `tools/py/ability_grants.py`:
 ## Limits
 
 - A [saved game](saved-games.md) keeps the abilities. Starting in a later
-  level (`--unit`) begins with none.
-- Only bits `0x2` and `0x10` change what Raziel can do here.
+  level (`--unit`) begins with none; `--abilities <HEX>` gives him some, to try things.
+- Only bits `0x2`, `0x10` and `0x20` change what Raziel can do here.

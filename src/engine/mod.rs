@@ -41,6 +41,7 @@ pub mod event_runtime;
 pub mod blocks;
 pub mod blood;
 pub mod climb;
+pub mod constrict;
 pub mod grip;
 pub mod soul;
 pub mod weapons;
