@@ -2822,7 +2822,7 @@ fn run_scripted(
             && let Some([x, y, z]) = frame.player_position()
         {
             let unit = &frame.world().level.name;
-            let enemy = frame.nearest_monster().map(|(at, brain)| format!(" enemy={},{},{} state={} health={:#x}", at[0], at[1], at[2], brain.state(), brain.health()));
+            let enemy = frame.nearest_monster().map(|(at, brain)| format!(" enemy={},{},{} state={} health={:#x} left={}", at[0], at[1], at[2], brain.state(), brain.health(), frame.monsters_left()));
             let enemy = enemy.unwrap_or_default();
             outln!("step={} unit={unit} at={x},{y},{z} grounded={}{enemy}", step + 1, u8::from(frame.player_grounded()));
         }

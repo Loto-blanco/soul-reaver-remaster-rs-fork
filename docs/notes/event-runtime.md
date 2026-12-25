@@ -62,13 +62,32 @@ of the player tell whether the world is settled in the spectral or the material
 realm. A clause may be a bare attribute, true when it is not 0. Each signal numbers
 its objects on its own, so a value belongs to the object's authored id.
 
+## "Or": a slot without an action
+
+A slot whose condition holds and that has no action runs the next action of its
+signal, and the conditions up to that slot are not asked (CONFIRMED, for monitors
+and for scenes). So the scripts say "this or that": `train9` notes a vampire as
+beaten when it is dead (slot 0, no action) or dying (slot 1, with the action). There
+are 304 such slots in 100 units (`event_attributes.py`). An action that already ran
+its once, or that still runs, is not run again.
+
+## What scripts ask about a monster
+
+| Question | Answer | Class |
+|---|---|---|
+| `monster.8B` | it lies dead | CONFIRMED |
+| `monster.A7` | it is dying: with a weapon in it, on a marker, or from the last blow | CONFIRMED |
+
+A beaten sluagh keeps no such mark here. When the monster is gone neither question
+has an answer, so the slot fails.
+
 ## What scripts ask about Raziel
 
 | Question | Answer | Class |
 |---|---|---|
 | `player.2B == group` | he stands on that terrain group. Every warp gate starts so: its platform is a group | CONFIRMED |
 | `player.97 == unit` | he is in that unit, asked by the units around too | CONFIRMED |
-| `player.13 == n` | bit `n` of what he does now: 5 the start of a running jump, 18 swims, 29 strikes, 31 looks through a warp gate | CONFIRMED |
+| `player.13 == n` | bit `n` of what he does now: 5 the start of a running jump, 9 takes hold of a block, 10 holds or moves it, 18 swims, 25 faces an enemy (not answered yet), 29 strikes, 31 looks through a warp gate | CONFIRMED |
 | `player.9F` | his health is full | CONFIRMED |
 | `game.9B == n` | bit `n` of what he did at least once: 12 ate a soul (also set when the game does not start in an `under*` unit), 15 ran out of spectral health; the rest below | CONFIRMED |
 | `game.9A == n` | bit `n` of what he could do here (below) | CONFIRMED |
