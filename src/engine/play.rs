@@ -115,6 +115,13 @@ impl CameraMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Goal {
+    Place([i32; 2]),
+    /// The nearest monster that is awake.
+    Enemy,
+}
+
 /// One step of an `--input-script` run: hold `buttons` for `ticks` ticks.
 ///
 /// Steps are applied sequentially from tick 0, so the first step owns ticks
@@ -125,8 +132,8 @@ impl CameraMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScriptStep {
     pub buttons: Vec<InputButton>,
-    /// The place he is steered to, whatever the camera does.
-    pub toward: Option<[i32; 2]>,
+    /// Where he is steered to, whatever the camera does.
+    pub toward: Option<Goal>,
     pub ticks: u32,
 }
 
@@ -149,7 +156,7 @@ pub const MAX_SCRIPT_TOTAL_TICKS: u64 = 1_000_000;
 impl InputScript {
     /// Parse `button:ticks[,button:ticks...]`. Buttons held together are joined
     /// with a `+`, as in `forward+jump:20`. A place `x/y` of the level among them
-    /// steers him there, and `wait` is no button.
+    /// steers him there, `enemy` to the nearest monster, and `wait` is no button.
     ///
     /// Buttons are `forward`, `back`, `left`, `right`, `jump`, `action` and `shift`.
     /// Every step must carry a positive tick count and the total must stay
@@ -162,7 +169,9 @@ impl InputScript {
             let (mut buttons, mut toward) = (Vec::new(), None);
             for raw in raw_button.split('+').map(str::trim) {
                 if let Some((x, y)) = raw.split_once('/') {
-                    toward = Some([x.parse().ok()?, y.parse().ok()?]);
+                    toward = Some(Goal::Place([x.parse().ok()?, y.parse().ok()?]));
+                } else if raw == "enemy" {
+                    toward = Some(Goal::Enemy);
                 } else if raw != "wait" {
                     buttons.push(parse_script_button(raw)?);
                 }
@@ -2741,7 +2750,11 @@ fn apply_script_tick(frame: &mut FrameState, script: &InputScript, tick: u64) {
         frame.queue_input(event);
     }
     let toward = script.step_at(tick).and_then(|(_, step, _)| step.toward);
-    let stick = toward.map_or([0; 2], |place| frame.stick_to(place));
+    let place = toward.and_then(|goal| match goal {
+        Goal::Place(place) => Some(place),
+        Goal::Enemy => frame.nearest_monster().map(|(at, _)| [at[0], at[1]]),
+    });
+    let stick = place.map_or([0; 2], |place| frame.stick_to(place));
     frame.set_stick(stick);
 }
 
@@ -2809,7 +2822,9 @@ fn run_scripted(
             && let Some([x, y, z]) = frame.player_position()
         {
             let unit = &frame.world().level.name;
-            outln!("step={} unit={unit} at={x},{y},{z} grounded={}", step + 1, u8::from(frame.player_grounded()));
+            let enemy = frame.nearest_monster().map(|(at, brain)| format!(" enemy={},{},{} state={} health={:#x}", at[0], at[1], at[2], brain.state(), brain.health()));
+            let enemy = enemy.unwrap_or_default();
+            outln!("step={} unit={unit} at={x},{y},{z} grounded={}{enemy}", step + 1, u8::from(frame.player_grounded()));
         }
         tick += 1;
         if let Some(tracker) = tracker.as_mut() {

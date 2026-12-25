@@ -1075,6 +1075,14 @@ impl FrameState {
         Some((direction_angle(stick)? - 1024 + away) & 0xfff)
     }
 
+    /// The nearest monster that is awake, and where.
+    pub fn nearest_monster(&self) -> Option<([i32; 3], &MonsterBrain)> {
+        let him = self.player_position()?;
+        let awake = self.monsters.iter().filter(|(id, brain)| self.awake(brain) && !self.cast.away(**id));
+        let placed = awake.filter_map(|(id, brain)| Some((self.live.get(*id).ok()?.position, brain)));
+        placed.min_by_key(|(at, _)| [0, 1].map(|axis| i64::from(at[axis] - him[axis]).pow(2)).iter().sum::<i64>())
+    }
+
     /// The stick that takes him toward a place of the level, all the way. None
     /// when he is there: his last step brings him nearer.
     pub fn stick_to(&self, [x, y]: [i32; 2]) -> [i16; 2] {
@@ -2371,6 +2379,8 @@ impl FrameState {
         let acts = |id: LiveId, brain: &MonsterBrain| !self.frozen && self.cast.free(id) || brain.duty() && !self.cast.away(id);
         let spectral = self.realm.player_plane() == crate::engine::realm::Plane::Spectral;
         let zone = self.world.level.unit_id;
+        let mouth = self.mouth().filter(|_| spectral);
+        let mut eaten = 0;
         let mut births = Vec::new();
         let mut wounds = Vec::new();
         let mut drops = Vec::new();
@@ -2398,6 +2408,7 @@ impl FrameState {
             let (Some(brain), Ok(object)) = (self.monsters.get_mut(id), self.live.get_mut(*id)) else {
                 continue;
             };
+            brain.suck(mouth);
             let act = if brain.duty() {
                 MonsterAct { step: brain.run_duty(object.position, &prey), damage: None }
             } else {
@@ -2451,7 +2462,10 @@ impl FrameState {
                 soul.spectral = brain.corpse();
                 births.push(soul);
             }
-            if brain.gone() {
+            if brain.swallowed() {
+                eaten += 1;
+            }
+            if brain.gone() || brain.swallowed() {
                 self.despawn_queue.push(*id);
             }
         }
@@ -2460,6 +2474,9 @@ impl FrameState {
         }
         for soul in births {
             self.queue_spawn_soul(soul);
+        }
+        for _ in 0..eaten {
+            self.gulp(crate::engine::soul::PLACED_JUICE);
         }
         let facing = self.player_facing.unwrap_or(1024);
         for id in drops {
@@ -3178,11 +3195,7 @@ impl FrameState {
     /// he sucks them in. One in another realm is not there.
     fn tick_souls(&mut self) {
         let spectral = self.realm.player_plane() == crate::engine::realm::Plane::Spectral;
-        let moves = Arc::clone(&self.player_moves);
-        let mouth = match (moves.devours.as_ref(), self.player_devour.as_ref(), self.player_position()) {
-            (Some(devours), Some(devour), Some(feet)) if devour.sucking() => Some([feet[0], feet[1], feet[2] + devours.height]),
-            _ => None,
-        };
+        let mouth = self.mouth();
         let mut eaten = Vec::new();
         for (id, soul) in &mut self.souls {
             let Ok(object) = self.live.get_mut(*id) else { continue };
@@ -3202,14 +3215,25 @@ impl FrameState {
             }
             object.position = soul.position();
         }
-        let plane = self.realm.player_plane();
         for (id, juice) in eaten {
             self.souls.remove(&id);
             self.despawn_queue.push(id);
-            self.player_health.devour(plane, juice);
-            if let (Some(devours), Some(devour)) = (moves.devours.as_ref(), self.player_devour.as_mut()) {
-                devour.gulp(devours);
-            }
+            self.gulp(juice);
+        }
+    }
+
+    /// His bone 15 while he sucks.
+    fn mouth(&self) -> Option<[i32; 3]> {
+        let (devours, devour) = (self.player_moves.devours.as_ref()?, self.player_devour.as_ref()?);
+        let feet = self.player_position().filter(|_| devour.sucking())?;
+        Some([feet[0], feet[1], feet[2] + devours.height])
+    }
+
+    /// What he sucked in feeds him.
+    fn gulp(&mut self, juice: i16) {
+        self.player_health.devour(self.realm.player_plane(), juice);
+        if let (Some(devours), Some(devour)) = (self.player_moves.devours.as_ref(), self.player_devour.as_mut()) {
+            devour.gulp(devours);
         }
     }
 

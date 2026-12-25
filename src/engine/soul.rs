@@ -22,7 +22,7 @@ const BIRTH_TICKS: u64 = 90;
 const FADE_TICKS: u64 = 396;
 /// Its largest speed on each axis, floating and drawn to him.
 const FLOAT: [i64; 3] = [15, 15, 17];
-const DRAWN: [i64; 3] = [600, 600, 17];
+pub(super) const DRAWN: [i64; 3] = [600, 600, 17];
 /// It bobs: `±4` a frame, changing every 16 frames.
 const BOB: i64 = 4;
 /// Floating, it slows by at most 3 a frame.
@@ -57,7 +57,7 @@ pub struct Soul {
 }
 
 /// One axis: the speed after a tick and the travel, in 1/4096 units.
-fn integrate(velocity: &mut i64, accel: i64, most: i64) -> i64 {
+pub(super) fn integrate(velocity: &mut i64, accel: i64, most: i64) -> i64 {
     let gained = accel * T;
     let travel = *velocity * T / 4096 + gained * T / 8192;
     *velocity = (*velocity + gained).clamp(-most << 12, most << 12);
@@ -65,7 +65,7 @@ fn integrate(velocity: &mut i64, accel: i64, most: i64) -> i64 {
 }
 
 /// `SOUL_CalcAccel`: a pull toward the target, stronger against its motion.
-fn pull(delta: i64, velocity: i64, distance: i64) -> i64 {
+pub(super) fn pull(delta: i64, velocity: i64, distance: i64) -> i64 {
     let against = if delta < 1 { velocity >= 1 } else { velocity < 0 };
     delta * if against { 16 } else { 5 } / distance.max(1)
 }

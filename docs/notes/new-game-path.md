@@ -13,7 +13,7 @@ hand, and not compared with a recording of the original.
 | `train2` | advice 4, the soul, and the way out opens when he is full (`player-health.md` §5b). Before that it stops him | works |
 | `train3` | jumping and gliding (advice 5 to 7). The way out is 2560 over the floor below it | works: jumps, high jumps, ledges and two glides (below) |
 | `train4` | he walks through, begun in that room | works |
-| `train5` | two sluagh. The way out opens when both are eaten. Advice 8 to 10 is about the fight | the way out is shut as it should; the fight is not tried |
+| `train5` | two sluagh. The way out opens when both are eaten, two high steps up. Advice 8 to 10 is about the fight | works |
 | `train6` | a step with a high jump, a pit he walks through in the spectral realm, and a last ledge | works |
 
 ## The ways up

@@ -5,6 +5,7 @@ use crate::engine::blood::{Bleeding, Blood, Wound};
 use crate::engine::live::LiveId;
 use crate::engine::memory::Wounds;
 use crate::engine::monster::MonsterBrain;
+use crate::engine::monster_ghost::{FLEEING, SHAKE, TIMID};
 use crate::engine::perception::{self, Sensed};
 use crate::engine::player_physics::TIME_MULT_PER_TICK;
 use crate::level::TerrainGroup;
@@ -164,12 +165,12 @@ impl MonsterBrain {
 
     /// What a saved game keeps of it.
     pub fn note(&self) -> Wounds {
-        Wounds { lost: self.hurt.lost, dead: self.defeated(), souled: self.hurt.souled }
+        Wounds { lost: self.hurt.lost, dead: self.defeated() && !self.weak(), souled: self.hurt.souled }
     }
 
     /// Dead, and its body will go.
     pub fn fades(&self) -> bool {
-        self.defeated() && !self.hurt.kept
+        self.defeated() && !self.weak() && !self.hurt.kept
     }
 
     /// What is left of its health, in the units of the damage.
@@ -177,9 +178,10 @@ impl MonsterBrain {
         (self.combat().map_or(0, |combat| combat.health) - (self.hurt.lost >> 12)).max(0)
     }
 
-    /// It lies or is falling dead: it no longer blocks or gets hit.
+    /// It lies or is falling dead, or is a weak creature of the spectral
+    /// realm: it no longer blocks or gets hit.
     pub fn defeated(&self) -> bool {
-        matches!(self.state(), DYING | DEAD | IMPALED | SKEWERED | SPEARED)
+        matches!(self.state(), DYING | DEAD | IMPALED | SKEWERED | SPEARED) || self.weak()
     }
 
     /// A vampire that can be run through.
@@ -469,7 +471,7 @@ impl MonsterBrain {
         }
         self.hurt.lost += blow.damage << 12;
         let state = match self.health() {
-            0 if self.mortal() => DYING,
+            0 if self.mortal() || self.ghostly() => DYING,
             0 => STUNNED,
             _ => REELING,
         };
@@ -490,7 +492,7 @@ impl MonsterBrain {
     pub(super) fn heal(&mut self) {
         let Some(combat) = self.combat() else { return };
         let gain = i64::from(combat.regain) * TIME_MULT_PER_TICK;
-        if !self.mortal() && self.clock() > self.hurt.weak_until {
+        if !self.mortal() && !self.ghostly() && self.clock() > self.hurt.weak_until {
             self.hurt.lost = (self.hurt.lost - gain).max(0);
         }
     }
@@ -631,6 +633,14 @@ impl MonsterBrain {
                     self.switch(DEAD);
                 } else if !falling && self.clock() > self.hurt.falls_at && !self.play_action(FALL, false) {
                     self.switch(DEAD);
+                }
+            }
+            // It shakes, and runs away.
+            DYING if self.weak() && !playing => {
+                self.setup.behaviour = TIMID;
+                let shaken = shown.is_some() && shown == self.action(SHAKE);
+                if shaken || !self.play_action(SHAKE, false) {
+                    self.switch(FLEEING);
                 }
             }
             DYING if !playing => {
