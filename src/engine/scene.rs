@@ -982,6 +982,8 @@ pub(crate) struct RoomShown {
     /// The scale of its colours and that of the sun.
     light: Option<([i32; 3], i32)>,
     groups: Vec<TerrainGroup>,
+    /// Where its groups are.
+    offsets: Vec<[i32; 3]>,
     /// The vertices of the groups no torch lights; empty when there are none.
     unlit: Vec<bool>,
 }
@@ -1030,8 +1032,12 @@ pub(crate) fn morph_room(mesh: &mut SourceMesh, shown: &mut RoomShown, world: &W
             }
         }
     }
-    let same = shown.weight == Some(weight);
-    if same && shown.light == Some(light) {
+    let offsets: Vec<_> = room.groups.iter().map(|group| group.offset).collect();
+    if shown.weight != Some(weight) || shown.offsets != offsets {
+        place_room(mesh, world, weight, flat);
+        shown.offsets = offsets;
+    }
+    if shown.weight == Some(weight) && shown.light == Some(light) {
         return;
     }
     (shown.weight, shown.light) = (Some(weight), Some(light));
@@ -1058,18 +1064,25 @@ pub(crate) fn morph_room(mesh: &mut SourceMesh, shown: &mut RoomShown, world: &W
         }
     }
 
-    if same || morph.vertices.is_empty() {
-        return;
-    }
-    let mut moved: Vec<Option<[i16; 3]>> = vec![None; room.vertices.len()];
-    for record in &morph.vertices {
-        if let Some(slot) = moved.get_mut(usize::from(record.vertex)) {
-            *slot = Some(realm::morph_position(record, weight));
+}
+
+/// Put the vertices of a room where the realm and its terrain groups have them.
+fn place_room(mesh: &mut SourceMesh, world: &World, weight: i32, flat: bool) {
+    let room = &world.room;
+    let mut vertices = room.vertices.clone();
+    for record in &world.morph.vertices {
+        if let Some(vertex) = vertices.get_mut(usize::from(record.vertex)) {
+            *vertex = realm::morph_position(record, weight).map(i32::from);
         }
     }
-    for (index, position) in mesh.positions.iter_mut().enumerate() {
-        if let Some(Some(point)) = moved.get(source(index)) {
-            *position = point.map(f32::from);
+    let shift = |face: usize| room.face_groups.get(face).and_then(|group| room.groups.get(usize::from(*group))).map_or([0; 3], |group| group.offset);
+    let corners = room.faces.iter().enumerate().flat_map(|(face, corners)| {
+        corners.iter().enumerate().map(move |(corner, vertex)| (face, 3 * face + corner, *vertex as usize))
+    });
+    for (face, corner, vertex) in corners {
+        let (Some(place), shift) = (vertices.get(vertex), shift(face)) else { continue };
+        if let Some(position) = mesh.positions.get_mut(if flat { vertex } else { corner }) {
+            *position = [0, 1, 2].map(|axis| (place[axis] + shift[axis]) as f32);
         }
     }
 }
@@ -1203,7 +1216,7 @@ mod tests {
             let mut world = crate::engine::world::World::default();
             world.room.vertices = vec![[0; 3]; 4];
             world.room.faces = vec![[0, 1, 2], [1, 2, 3]];
-            world.room.groups = vec![TerrainGroup { id: 1, flags: TerrainGroup::HIDDEN }];
+            world.room.groups = vec![TerrainGroup::new(1, TerrainGroup::HIDDEN)];
             world.room.face_groups = vec![0];
             assets.apply_realm(&world, &Realm::default(), &Daytime::default());
             assert_eq!(assets.level.indices, shown);
@@ -1211,6 +1224,25 @@ mod tests {
             assets.apply_realm(&world, &Realm::default(), &Daytime::default());
             assert_eq!(assets.level.indices, all);
         }
+    }
+
+    #[test]
+    fn a_terrain_group_is_drawn_where_it_moved() {
+        use crate::engine::realm::Realm;
+        use crate::level::TerrainGroup;
+        let mesh = SourceMesh { positions: vec![[0.0; 3]; 6], indices: (0..6).collect(), ..SourceMesh::default() };
+        let mut assets = SceneAssets::for_test(mesh, &[]);
+        let mut world = crate::engine::world::World::default();
+        world.room.vertices = vec![[0, 0, 0], [10, 0, 0], [0, 10, 0], [10, 10, 0]];
+        world.room.faces = vec![[0, 1, 2], [1, 3, 2]];
+        (world.room.groups, world.room.face_groups) = (vec![TerrainGroup::new(0, 0), TerrainGroup::new(5, 0)], vec![0, 1]);
+        let mut heights = |offset| {
+            world.room.groups[1].offset = offset;
+            assets.apply_realm(&world, &Realm::default(), &Daytime::default());
+            assets.level.positions.iter().map(|at| at[2]).collect::<Vec<_>>()
+        };
+        assert_eq!(heights([0, 0, 40]), [0.0, 0.0, 0.0, 40.0, 40.0, 40.0]);
+        assert_eq!(heights([0; 3]), [0.0; 6], "and back");
     }
 
     #[test]
@@ -1222,7 +1254,7 @@ mod tests {
         let mut world = crate::engine::world::World::default();
         world.room.vertices = vec![[0; 3]; 6];
         world.room.faces = vec![[0, 1, 2], [3, 4, 5]];
-        world.room.groups = vec![TerrainGroup { id: 1, flags: TerrainGroup::UNLIT }, TerrainGroup { id: 2, flags: 0 }];
+        world.room.groups = vec![TerrainGroup::new(1, TerrainGroup::UNLIT), TerrainGroup::new(2, 0)];
         world.room.face_groups = vec![0, 1];
         world.morph.material_colors = vec![0x7FFF; 6];
         world.morph.spectral_colors = vec![0; 6];

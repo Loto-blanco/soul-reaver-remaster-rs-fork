@@ -37,6 +37,8 @@ pub struct LevelData {
     pub experience: Option<Arc<Experience>>,
     /// The height of the unit's water surface; `None` without water.
     pub water: Option<i32>,
+    /// How far scripts have raised it.
+    pub risen: i32,
     /// Its ground is in the sun, where no shade covers it.
     pub sunny: bool,
 }
@@ -100,7 +102,8 @@ impl std::error::Error for WorldError {}
 
 impl World {
     fn walls_of(&self, who: Who, vertices: &[[i32; 3]]) -> CollisionMesh {
-        CollisionMesh::of_room(vertices, &self.room.faces_that_stop(who), &self.room.flags_that_stop(who))
+        let (vertices, faces) = self.room.moved(vertices, self.room.faces_for(who).collect());
+        CollisionMesh::of_room(&vertices, &faces, &self.room.flags_that_stop(who))
     }
 
     /// Build the walls of the room with its vertices there.

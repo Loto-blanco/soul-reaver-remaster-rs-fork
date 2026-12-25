@@ -1471,12 +1471,57 @@ impl FrameState {
         if self.world.room.groups == groups {
             return;
         }
-        let touch = |groups: &[TerrainGroup]| groups.iter().map(|group| group.flags & TerrainGroup::TOUCH).collect::<Vec<_>>();
+        // Where an open one is makes no difference.
+        let touch = |groups: &[TerrainGroup]| {
+            let touch = |group: &TerrainGroup| (group.flags & TerrainGroup::TOUCH, (group.flags & TerrainGroup::OPEN == 0).then_some(group.offset));
+            groups.iter().map(touch).collect::<Vec<_>>()
+        };
         let moved = touch(&self.world.room.groups) != touch(groups);
+        let was: Vec<_> = self.world.room.groups.iter().map(|group| group.offset).collect();
+        let shifts: Vec<_> = groups.iter().zip(was).map(|(group, was)| [0, 1, 2].map(|axis| group.offset[axis] - was[axis])).collect();
+        if moved && shifts.iter().any(|shift| *shift != [0; 3]) {
+            self.carry_riders(&shifts);
+        }
         self.world.room.groups = groups.to_vec();
         if moved {
             self.rebuild_collision();
         }
+    }
+
+    /// Who stands on a part of the level that moves goes with it: Raziel, the
+    /// monsters and the blocks.
+    fn carry_riders(&mut self, shifts: &[[i32; 3]]) {
+        let room = &self.world.room;
+        let solid: Vec<_> = room.faces_for(Who::Raziel).collect();
+        let on: Vec<_> = solid.iter().map(|(face, _)| room.face_groups.get(*face).copied()).collect();
+        let vertices = self.room_vertices();
+        let (vertices, faces) = room.moved(&vertices, solid);
+        let shift = |id: LiveId| {
+            let at = self.live.get(id).ok()?.position;
+            let at = self.blocks.get(&id).map_or(at, Block::base);
+            let (face, height) = CollisionMesh::floor_under(&vertices, &faces, at)?;
+            let shift = *shifts.get(usize::from((*on.get(face)?)?))?;
+            (shift != [0; 3] && (height - at[UP]).abs() <= MAX_STEP_UP_UNITS).then_some((id, shift))
+        };
+        let player = self.player.filter(|_| self.player_grounded && self.player_rides.is_none());
+        let blocks = self.blocks.iter().filter(|(_, block)| !block.moving()).map(|(id, _)| *id);
+        let riders: Vec<_> = player.into_iter().chain(self.monsters.keys().copied()).chain(blocks).filter_map(shift).collect();
+        for (id, shift) in riders {
+            if let Some(block) = self.blocks.get_mut(&id) {
+                block.carry(shift);
+                self.solids.insert(id, block.solid());
+            }
+            if let Ok(object) = self.live.get_mut(id) {
+                object.position = [0, 1, 2].map(|axis| object.position[axis] + shift[axis]);
+            }
+        }
+    }
+
+    /// Scripts have raised the water this far.
+    fn raise_water(&mut self, rise: i32) {
+        let level = &mut self.world.level;
+        let by = rise - std::mem::replace(&mut level.risen, rise);
+        level.water = level.water.map(|water| water + by);
     }
 
     /// The player's facing yaw, produced by
@@ -2266,8 +2311,9 @@ impl FrameState {
     pub fn player_ground(&self) -> Option<i16> {
         let at = self.player_position().filter(|_| self.player_grounded)?;
         let room = &self.world.room;
-        let faces = room.solid_faces();
-        let (face, _) = CollisionMesh::floor_under(&self.room_vertices(), &faces, at)?;
+        let vertices = self.room_vertices();
+        let (vertices, faces) = room.moved(&vertices, room.faces_for(Who::Raziel).collect());
+        let (face, _) = CollisionMesh::floor_under(&vertices, &faces, at)?;
         let number = room.solid_groups().nth(face)??;
         room.groups.get(usize::from(number)).map(|group| group.id)
     }
@@ -3748,6 +3794,7 @@ impl FrameState {
             self.hint = events.hint();
             self.script_place = events.to_use();
             self.set_terrain(events.terrain());
+            self.raise_water(events.water_rise());
             for (home, order) in events.take_orders() {
                 let switch = self.switches.iter_mut().find(|(_, switch)| switch.home == home);
                 if let Some((&id, switch)) = switch {
@@ -5646,15 +5693,15 @@ pub(crate) mod tests {
         let mut world = world_with_raziel();
         world.room.vertices = vec![[-500, -500, 0], [500, -500, 0], [0, 500, 0]];
         world.room.faces = vec![[0, 1, 2]];
-        world.room.groups = vec![TerrainGroup { id: 3, flags: TerrainGroup::HIDDEN }];
+        world.room.groups = vec![TerrainGroup::new(3, TerrainGroup::HIDDEN)];
         world.room.face_groups = vec![0];
         world.collision = CollisionMesh::from_room_triangles(&world.room.vertices, &world.room.solid_faces());
         let closed = world.collision.clone();
         assert!(closed.has_ground(), "what is hidden still blocks");
         let mut frame = FrameState::new(world);
-        frame.set_terrain(&[TerrainGroup { id: 3, flags: TerrainGroup::HIDDEN | TerrainGroup::OPEN }]);
+        frame.set_terrain(&[TerrainGroup::new(3, TerrainGroup::HIDDEN | TerrainGroup::OPEN)]);
         assert!(!frame.world().collision.has_ground());
-        frame.set_terrain(&[TerrainGroup { id: 3, flags: TerrainGroup::HIDDEN }]);
+        frame.set_terrain(&[TerrainGroup::new(3, TerrainGroup::HIDDEN)]);
         assert_eq!(frame.world().collision, closed);
     }
 
@@ -7173,7 +7220,7 @@ pub(crate) mod tests {
         let square = |z: i32| [[-500, -500, z], [500, -500, z], [500, 500, z], [-500, 500, z]];
         world.room.vertices = [square(-400), square(0)].concat();
         world.room.faces = vec![[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]];
-        world.room.groups = vec![TerrainGroup { id: 3, flags: 0 }, TerrainGroup { id: 9, flags: 0 }];
+        world.room.groups = vec![TerrainGroup::new(3, 0), TerrainGroup::new(9, 0)];
         world.room.face_groups = vec![0, 0, 1, 1];
         let mut frame = FrameState::new(world);
         frame.rebuild_collision();
@@ -7183,8 +7230,31 @@ pub(crate) mod tests {
         frame.player_grounded = false;
         assert_eq!(frame.player_ground(), None, "in the air");
         frame.player_grounded = true;
-        frame.set_terrain(&[TerrainGroup { id: 3, flags: 0 }, TerrainGroup { id: 9, flags: TerrainGroup::OPEN }]);
+        frame.set_terrain(&[TerrainGroup::new(3, 0), TerrainGroup::new(9, TerrainGroup::OPEN)]);
         assert_eq!(frame.player_ground(), None, "an open group holds nobody, and the other floor is far below");
+    }
+
+    #[test]
+    fn a_floor_that_moves_takes_him_and_the_blocks_along() {
+        let (mut frame, block) = with_block_on(0, &[(0, -5000, 5000, -5000, 5000)]);
+        let room = &mut frame.world.room;
+        room.vertices = vec![[-5000, -5000, 0], [5000, -5000, 0], [5000, 5000, 0], [-5000, 5000, 0]];
+        room.faces = vec![[0, 1, 2], [0, 2, 3]];
+        (room.groups, room.face_groups) = (vec![TerrainGroup::new(4, 0)], vec![0, 0]);
+        frame.rebuild_collision();
+        assert!(frame.place_player([-1000, 0, 0]));
+        tick(&mut frame, 0);
+        let was = (frame.player_position().expect("he is there"), frame.blocks[&block].base());
+        let raised = TerrainGroup { offset: [30, 0, 700], ..TerrainGroup::new(4, 0) };
+        frame.set_terrain(&[raised]);
+        let up = |at: [i32; 3]| [at[0] + 30, at[1], at[2] + 700];
+        assert_eq!((frame.player_position(), frame.blocks[&block].base()), (Some(up(was.0)), up(was.1)));
+        tick(&mut frame, 1);
+        assert_eq!((frame.player_position(), frame.player_grounded()), (Some(up(was.0)), true), "he stands on it");
+        frame.world.level.water = Some(100);
+        frame.raise_water(-50);
+        frame.raise_water(-50);
+        assert_eq!(frame.world.level.water, Some(50));
     }
 
     #[test]
@@ -7732,7 +7802,7 @@ pub(crate) mod tests {
         world.room.vertices = vec![[-5000, -5000, 0], [5000, -5000, 0], [5000, 5000, 0], [-5000, 5000, 0]];
         world.room.vertices.extend([[-5000, 3000, -900], [5000, 3000, -900], [5000, 3000, 2000], [-5000, 3000, 2000]]);
         world.room.faces = vec![[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]];
-        let group = |flags| TerrainGroup { id: 0, flags };
+        let group = |flags| TerrainGroup::new(0, flags);
         (world.room.groups, world.room.face_groups) = (vec![group(TerrainGroup::OPEN); 2], vec![0, 0, 1, 1]);
         let mut frame = FrameState::new(world);
         frame.set_terrain(&[group(flags), group(TerrainGroup::SUN)]);

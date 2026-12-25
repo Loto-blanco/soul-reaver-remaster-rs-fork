@@ -200,6 +200,11 @@ impl Block {
         (self.base, self.turned) = (base, turned);
     }
 
+    /// The floor under it moved.
+    pub fn carry(&mut self, by: [i32; 3]) {
+        self.base = [0, 1, 2].map(|axis| self.base[axis] + by[axis]);
+    }
+
     pub fn moving(&self) -> bool {
         self.slide.is_some()
     }

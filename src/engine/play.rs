@@ -2881,6 +2881,10 @@ fn run_scripted(
     if let Some(events) = frame.events() {
         outln!("scripts ran={}", events.actions());
     }
+    for group in frame.world().room.groups.iter().filter(|group| group.offset != [0; 3]) {
+        let [x, y, z] = group.offset;
+        outln!("terrain group={} moved={x},{y},{z}", group.id);
+    }
     if let Some(hint) = frame.hint() {
         outln!("advice number={}", hint.number);
     }

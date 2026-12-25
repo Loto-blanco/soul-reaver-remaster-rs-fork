@@ -1,6 +1,5 @@
 //! A unit in a saved game, and Raziel (`docs/notes/saved-games.md`).
 
-use std::collections::BTreeMap;
 
 use super::FrameState;
 use crate::engine::cast;
@@ -24,9 +23,7 @@ impl FrameState {
         let mut memory = UnitMemory { gone: self.cast.lost().clone(), ..UnitMemory::default() };
         if let Some(events) = &self.event_runtime {
             memory.vars = events.changed_vars();
-            let was: BTreeMap<_, _> = self.world.room.groups.iter().map(|group| (group.id, group.flags)).collect();
-            let changed = events.terrain().iter().filter(|group| was.get(&group.id) != Some(&group.flags));
-            memory.groups = changed.map(|group| (group.id, group.flags)).collect();
+            (memory.groups, memory.lifts) = events.changed_groups();
         }
         for (slot, id) in self.cast.roles() {
             let Some(thing) = self.thing(id) else { continue };
