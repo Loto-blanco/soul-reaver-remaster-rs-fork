@@ -5,7 +5,7 @@
 
 use crate::engine::live::{LiveId, LiveObject};
 use crate::engine::next_rooms::ScreenPart;
-use crate::engine::scene::MeshData;
+use crate::engine::scene::{ActorPose, MeshData};
 
 /// Ticks of ours in a frame of the original.
 const TICKS: u64 = 2;
@@ -65,6 +65,8 @@ pub struct Debris {
     pub unit: Option<String>,
     pub shift: [i32; 3],
     pub part: Option<ScreenPart>,
+    /// How a body was posed when it broke.
+    pub pose: Option<ActorPose>,
 }
 
 struct Chance(u32);

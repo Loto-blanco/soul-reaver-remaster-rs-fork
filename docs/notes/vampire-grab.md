@@ -16,6 +16,8 @@ the PC binary. The monster states are the KAIN2 `MonsterState` numbers.
   of an attack.
   - The data is 1 when the target's query 0 is negative, that is when it is
     stunned. With 0, the monster only notes it.
+- With the Soul Reaver out his hands are not free: he cannot take it
+  (`soul-reaver.md` §5).
 - The target is taken when it is:
   - within 640 across;
   - within 256 in height;

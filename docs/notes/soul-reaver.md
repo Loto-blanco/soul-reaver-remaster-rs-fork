@@ -2,7 +2,7 @@
 
 How Raziel gets the Soul Reaver, when it is on his arm, what it opens and how it is
 drawn. Code: `src/engine/reaver.rs`, `src/switch_data.rs` (`Fixture`),
-`src/engine/frame.rs` (`tick_reaver`, `holds`, `work_fixture`).
+`src/engine/frame.rs` (`tick_reaver`, `holds`, `work_fixture`, `tick_stab`).
 
 ## 1. Having it (CONFIRMED)
 
@@ -94,10 +94,57 @@ the blade, the narrow light and the wide light.
 - It grows from his hand in 16 frames and disappears at once.
 - As it changes, a ring closes from 320 to nothing in 20 frames.
 
+## 5. Fighting with it (CONFIRMED)
+
+**His blows** are combos of their own ([table](player-combat.md)): 3 standing (clips
+115, 116, 115) and 13 on the run (205, 225, 205).
+
+- **What strikes** are the two spheres of the first bone of `sreavr`, radii 82 and
+  113, 116 and 317 down the blade. Either hand of the clip switches both on, and the
+  first thing hit switches them off.
+- **The object hangs by its bone 3**, 344 up: that point is in the place of his bone
+  41 and turns with it. Weapons hang the same way ([weapons](weapons.md) §3).
+- **The trail** goes from its bone 0 to its bone 1, in the colour of the blade.
+- **What they take** does not depend on the step of the combo:
+
+| Kind | Monster of the material realm | Of the spectral one |
+|---|---|---|
+| 1, 2 | `0x3000` | `0x2000` |
+| 6, fire | `0x6000`, and it burns | the same |
+
+They still only stun a vampire.
+
+**Finishing.** The special button (`Q`, the one that aims) with it out and a monster
+in reach plays clip 212. Record `+0xC0` of his table of sections: 212, 212, 0, blend 5.
+
+- A human can be finished at any time. A vampire only while it cannot heal after a
+  stun, which lasts 2 to 2.5 s longer than the stun itself. Only in the material realm.
+- The monster stands stunned from the start. He slides in 20 frames to 486 from it.
+- At time 3500 the blow comes. With fire the monster burns as in any fire.
+- Otherwise it plays action `0x24` and is dead a frame later. The soul comes out and
+  **the body breaks**, with the record at `+0x4C` of the monster's own data and the
+  sound of a thing destroyed:
+
+| Speed | Rise | Spread | Scatter | Frames | Turn | Fall |
+|---:|---:|---:|---:|---:|---:|---:|
+| 50 | 80 | 8 | 0 | 22 | 4 | −4 |
+
+  All vampires and humans have these numbers. The pieces are those of the
+  [broken things](weapons.md): one for each bone.
+
+**With it out** his hands are not free: he does not lift a stunned vampire, and he
+sucks in souls with clip 94, which begins to suck at time 765.
+
 ## Limits
 
-- He does not **fight** with it yet: his blows are those of his bare hands, it does
-  not kill vampires, and he keeps the idle clips of his hands.
+- A try at a vampire that is not weak does nothing. The original plays a failed blow.
+- Monster state 30, in which it can also be finished, is not modelled.
+- Bosses are never finished (INFERRED), and a monster it sets on fire burns for 10 s
+  (INFERRED).
+- Its own bolt, which the ability of the force gives it, is still the plain one.
+- He keeps the idle clips of his bare hands.
+- The pieces take the pose of the body as it was drawn; without `OBJECT/` they take
+  the rest pose.
 - Its light does not shine on the room, and it makes no sound.
 - Eggs (`eggsac`, `wcegg`) cannot be used until something in the game allows it; that
   is not read.

@@ -7,6 +7,8 @@
 use std::collections::BTreeMap;
 
 use crate::bone_hierarchy::BoneHierarchy;
+use crate::engine::reaver::Blade;
+use crate::engine::weapons::Means;
 use crate::monster_moves::MonsterClip;
 use crate::object::{self, ObjectModel};
 use crate::pose;
@@ -42,6 +44,8 @@ const SNEAK_GAIT: usize = 0x08;
 const STOP_GAIT: usize = 0x10;
 /// The same table's records of the moves on a wall: up, down, to his left
 /// and to his right (`docs/notes/wall-climbing.md`).
+/// The record of the finishing blow of the Soul Reaver.
+const REAVE_GAIT: usize = 0xC0;
 const CLIMB_GAITS: [usize; 4] = [0xC8, 0xD0, 0xD8, 0xE0];
 /// The clips of taking hold of a wall, holding still on it and stopping a
 /// move there, all with 3 blend frames.
@@ -118,6 +122,8 @@ pub struct AttackClip {
     /// Bone 49, which holds a weapon, at every key: its rotation (`0x1000`
     /// = 1) and its place, a row each.
     pub held: Vec<[[i32; 4]; 3]>,
+    /// The same for the bone that the Soul Reaver is on.
+    pub arm: Vec<[[i32; 4]; 3]>,
 }
 
 impl AttackClip {
@@ -148,6 +154,11 @@ impl AttackClip {
     /// Where a point of a held weapon is at a clip time, in the model's frame.
     pub fn held_at(&self, point: [i32; 3], time: i64) -> Option<[i32; 3]> {
         held_at(&self.held, self.motion.key_time, point, time)
+    }
+
+    /// The same for a point of the Soul Reaver.
+    pub fn blade_at(&self, point: [i32; 3], time: i64) -> Option<[i32; 3]> {
+        held_at(&self.arm, self.motion.key_time, point, time)
     }
 }
 
@@ -201,6 +212,9 @@ pub struct PlayerMoves {
     pub stab: Option<Gait>,
     /// Setting fire to one with a torch.
     pub torch: Option<Gait>,
+    /// Finishing a monster with the Soul Reaver, and its blade.
+    pub reave: Option<Gait>,
+    pub blade: Option<Blade>,
     /// Throwing a weapon of class 1, 2 and 3.
     pub tosses: Vec<Option<TossMoves>>,
     /// Throwing the force bolt.
@@ -329,8 +343,10 @@ fn swims(data: &[u8], block: usize, animation: &SraAnimation) -> Option<Swims> {
 /// them; the other two sections stand.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Devours {
-    /// Raising the hands; its event at [`DEVOUR_FROM`] starts the suck.
+    /// Raising the hands, and raising them with something in them or with the
+    /// Soul Reaver; their events at [`DEVOUR_FROM`] start the suck.
     pub draw: Gait,
+    pub armed: Gait,
     pub hold: Gait,
     /// A soul reached him.
     pub gulp: Gait,
@@ -340,8 +356,8 @@ pub struct Devours {
     pub height: i32,
 }
 
-/// Clip 78's event (type 2, value 3) that starts the suck.
-pub const DEVOUR_FROM: i64 = 450;
+/// The event (type 2, value 3) of clips 78 and 94 that starts the suck.
+pub const DEVOUR_FROM: [i64; 2] = [450, 765];
 
 fn devours(model: &ObjectModel, animation: &SraAnimation) -> Option<Devours> {
     let upper = |clip: usize, blend: u8, looping: bool| {
@@ -349,6 +365,7 @@ fn devours(model: &ObjectModel, animation: &SraAnimation) -> Option<Devours> {
     };
     Some(Devours {
         draw: upper(78, 4, false)?,
+        armed: upper(94, 4, false)?,
         hold: upper(79, 0, true)?,
         gulp: upper(80, 2, false)?,
         close: upper(47, 3, false)?,
@@ -670,10 +687,11 @@ impl PlayerMoves {
         let (lifts, drops) = (torso(&LIFTS), torso(&DROPS));
         let stab = Gait::of([STAB; 3], LIFT_BLEND, animation).map(|gait| Gait { clips: [STAB, STAB, 0], ..gait });
         let torch = Gait::of([TORCH; 3], 0, animation).map(|gait| Gait { clips: [TORCH, TORCH, 0], ..gait });
+        let reave = u32_at(data, block + GAITS).filter(|&table| table != 0).and_then(|table| Gait::parse(data.get(table + REAVE_GAIT..table + REAVE_GAIT + 8)?, animation));
         let tosses = (1..=3).map(|class| toss(data, block, class, model, animation)).collect();
         let force = toss(data, block, crate::engine::force::CLASS, model, animation);
         let hand = crate::object::bone_rest_position(model, HAND).unwrap_or_default();
-        Some(Self { combos, fire_trail, clips, hand_radius, fidget_ticks, grab_ticks, flip_ticks, gaits, climbs, ledges, swims, devours, grips, lifts, drops, stab, torch, tosses, force, hand, pelvis })
+        Some(Self { combos, fire_trail, clips, hand_radius, fidget_ticks, grab_ticks, flip_ticks, gaits, climbs, ledges, swims, devours, grips, lifts, drops, stab, torch, reave, blade: None, tosses, force, hand, pelvis })
     }
 
     /// Read the player's `.SRA` from the `OBJECT` folder beside the archive.
@@ -682,6 +700,15 @@ impl PlayerMoves {
         let sra = std::fs::read(&file).ok()?;
         let animation = SraAnimation::load_beside(&file, sra, model.bones.len()).ok()?.with_rest(model);
         Self::parse(bytes, model, &animation)
+    }
+
+    /// The clip that finishes a monster.
+    pub fn finishes(&self, means: Means) -> Option<&Gait> {
+        match means {
+            Means::Staff => self.stab.as_ref(),
+            Means::Torch => self.torch.as_ref(),
+            Means::Reaver => self.reave.as_ref(),
+        }
     }
 
     /// A step of a combo. After the last one it goes on with the second.
@@ -696,7 +723,7 @@ fn read_clip(attack: &PlayerAttack, model: &ObjectModel, animation: &SraAnimatio
     let hierarchy = BoneHierarchy::from_parents(parents);
     let locals: Vec<[f32; 3]> = model.bones.iter().map(|bone| bone.local.map(f32::from)).collect();
     let mut hands = [Vec::new(), Vec::new()];
-    let mut held = Vec::new();
+    let (mut held, mut arm) = (Vec::new(), Vec::new());
     for key in 0..animation.frame_count_of(attack.clip).ok()? {
         let frame = animation.decode_clip_index(attack.clip, key).ok()?;
         let world = pose::compose_with_locals(&hierarchy, &animation.poses(&frame), &locals);
@@ -707,6 +734,9 @@ fn read_clip(attack: &PlayerAttack, model: &ObjectModel, animation: &SraAnimatio
         }
         if let Some(node) = world.get(HAND) {
             held.push(rows(node));
+        }
+        if let Some(node) = world.get(crate::engine::reaver::BONE) {
+            arm.push(rows(node));
         }
     }
     let word = |data: &[u8], at: usize| data.get(at..at + 2).map(|word| u16::from_le_bytes([word[0], word[1]]));
@@ -721,5 +751,5 @@ fn read_clip(attack: &PlayerAttack, model: &ObjectModel, animation: &SraAnimatio
         })
         .collect();
     switches.sort_by_key(|&(time, _, _)| time);
-    Some(AttackClip { motion, switches, hands, held })
+    Some(AttackClip { motion, switches, hands, held, arm })
 }

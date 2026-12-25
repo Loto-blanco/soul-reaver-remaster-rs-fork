@@ -3138,6 +3138,7 @@ fn open_window(
         frame,
         assets,
         region: Region::of(saved_game(options)?.unwrap_or_default()),
+        torn: None,
         rooms: NextRooms::default(),
         sight: Sight::default(),
         bank: Some(bank),
@@ -3863,13 +3864,13 @@ fn hang_body(assets: &mut SceneAssets, poses: &mut [ActorPose], unit: &FrameStat
 /// A weapon in a hand or a body moves with the bone it hangs from.
 fn hang_weapons(assets: &mut SceneAssets, poses: &mut Vec<ActorPose>, unit: &FrameState) {
     hang_body(assets, poses, unit);
-    for (weapon, holder, bone) in unit.hanging_weapons() {
+    for (weapon, holder, bone, grip) in unit.hanging_weapons() {
         let Ok(body) = unit.live().get(holder) else { continue };
         let Some(pose) = poses.iter().find(|pose| pose.actor == holder) else { continue };
         let Some(slots) = &pose.animation else { continue };
         let Some((bones, _)) = assets.bones_of(&body.name, slots, bone) else { continue };
         let Some(hold) = bones.get(bone) else { continue };
-        let (position, rotation) = weapons::grasped(pose.position.unwrap_or(body.position), pose.yaw_binary, hold);
+        let (position, rotation) = weapons::grasped(pose.position.unwrap_or(body.position), pose.yaw_binary, hold, grip);
         poses.retain(|pose| pose.actor != weapon);
         poses.push(ActorPose {
             actor: weapon,
@@ -3887,6 +3888,8 @@ struct PlayApp {
     assets: SceneAssets,
     /// The units around, what draws them and how the camera looks at them.
     region: Region,
+    /// How the last monster he finished with the Soul Reaver stood.
+    torn: Option<ActorPose>,
     rooms: NextRooms,
     sight: Sight,
     bank: Option<PageBank>,
@@ -5241,10 +5244,22 @@ impl ApplicationHandler for PlayApp {
                         }
                     }
                 }
+                // How the one he finishes stands, until its body breaks.
+                if let Some(torn) = self.frame.torn()
+                    && let Some(pose) = poses.iter().find(|pose| pose.actor == torn)
+                {
+                    self.torn = Some(pose.clone());
+                }
+                let torn = &self.torn;
                 let debris = |frame: &FrameState, unit: Option<&str>, shift: [i32; 3], part| {
                     let wrecks = frame.wrecks().to_vec().into_iter();
                     let unit = unit.map(str::to_string);
-                    wrecks.map(move |wreck| Debris { wreck, unit: unit.clone(), shift, part }).collect::<Vec<_>>()
+                    wrecks
+                        .map(move |wreck| {
+                            let pose = torn.clone().filter(|pose| pose.actor == wreck.id && wreck.object.class == RenderClass::Monster);
+                            Debris { wreck, unit: unit.clone(), shift, part, pose }
+                        })
+                        .collect::<Vec<_>>()
                 };
                 let mut broken = debris(&self.frame, None, [0; 3], None);
                 for unit in &beside {

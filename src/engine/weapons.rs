@@ -49,6 +49,8 @@ const STAB_IN: i64 = 4500;
 pub const TORCH_APART: i64 = 486;
 const TORCH_BLEND: u32 = 40;
 const TORCH_IN: i64 = 900;
+/// The clip time at which the Soul Reaver tears it.
+const REAVER_IN: i64 = 3500;
 
 /// A type bit: it can burn; unlit it strikes with its other damage.
 pub const BURNS: u16 = 0x20;
@@ -93,7 +95,9 @@ pub struct Weapon {
     pub segments: [i8; 3],
     /// How it breaks when it is thrown (`+0x20`), if it does.
     pub splinters: Option<Splinters>,
-    /// Its striking spheres, once its model is read.
+    /// Its bone [`GRIP`] at rest: the point that is in his hand.
+    pub grip: [i32; 3],
+    /// Its striking spheres, once its model is read, seen from the grip.
     pub edges: Vec<Edge>,
 }
 
@@ -145,6 +149,7 @@ impl Weapon {
     /// Fill in the striking spheres from the model: each sphere of a segment
     /// the record names, moved to the segment's place at rest.
     pub fn with_edges(mut self, model: &object::ObjectModel, spheres: &[object::Sphere]) -> Self {
+        self.grip = grip(model);
         let [thrown, left, right] = self.segments;
         for sphere in spheres.iter().filter(|sphere| sphere.id == object::STRIKES) {
             let hands = [(right, RIGHT), (left, LEFT), (thrown, THROWN)]
@@ -155,7 +160,7 @@ impl Weapon {
                 continue;
             }
             let rest = object::bone_rest_position(model, sphere.bone).unwrap_or_default();
-            let centre = [0, 1, 2].map(|axis| rest[axis] + sphere.centre[axis]);
+            let centre = [0, 1, 2].map(|axis| rest[axis] + sphere.centre[axis] - self.grip[axis]);
             self.edges.push(Edge { hands, bone: sphere.bone, centre, radius: sphere.radius });
         }
         self
@@ -178,6 +183,14 @@ impl Weapon {
         let own = if self.kind & BURNS != 0 && !self.lit { self.alt_damage } else { self.damage };
         own * attack >> 12
     }
+}
+
+/// The bone that what hangs from another object hangs by.
+const GRIP: usize = 3;
+
+/// The point of an object that is in the hand that holds it.
+pub fn grip(model: &object::ObjectModel) -> [i32; 3] {
+    object::bone_rest_position(model, GRIP).unwrap_or_default()
 }
 
 /// Read the weapon record of an object, if it is a weapon.
@@ -224,6 +237,7 @@ fn read_weapon(data: &[u8], kind: u16, at: usize) -> Option<Weapon> {
         glow: 0,
         segments: [0xD, 0xE, 0xF].map(|field| data.get(at + field).map_or(-1, |&byte| byte as i8)),
         splinters: word(data, at + 0x18).filter(|&splinters| splinters != 0 && kind & BREAKS != 0).and_then(|splinters| Splinters::read(data, splinters as usize)),
+        grip: [0; 3],
         edges: Vec::new(),
     })
 }
@@ -252,6 +266,23 @@ impl Lift {
     }
 }
 
+/// What he finishes one with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Means {
+    Staff,
+    /// A burning torch.
+    Torch,
+    /// The Soul Reaver (`docs/notes/soul-reaver.md` §5).
+    Reaver,
+}
+
+impl Means {
+    /// How far from it he ends up.
+    pub fn apart(self) -> i64 {
+        if self == Self::Staff { STAB_APART } else { TORCH_APART }
+    }
+}
+
 /// Raziel running a vampire through.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stab {
@@ -259,8 +290,7 @@ pub struct Stab {
     pub monster: LiveId,
     /// Where he starts and where he ends up while his clip blends in.
     pub path: [[i32; 3]; 2],
-    /// With a burning torch.
-    pub torch: bool,
+    pub means: Means,
     ticks: u32,
 }
 
@@ -268,15 +298,16 @@ pub struct Stab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StabTick {
     pub at: [i32; 3],
-    /// The vampire is taken; the staff goes in or the fire takes; his clip is over.
+    /// The vampire is taken; the staff goes in, the fire takes or the Soul Reaver
+    /// tears it; his clip is over.
     pub takes: bool,
     pub goes_in: bool,
     pub over: bool,
 }
 
 impl Stab {
-    pub fn start(gait: &Gait, monster: LiveId, path: [[i32; 3]; 2], torch: bool, serial: u64) -> Self {
-        Self { play: Play::new(gait.clips[0], &gait.motion, false, serial), monster, path, torch, ticks: 0 }
+    pub fn start(gait: &Gait, monster: LiveId, path: [[i32; 3]; 2], means: Means, serial: u64) -> Self {
+        Self { play: Play::new(gait.clips[0], &gait.motion, false, serial), monster, path, means, ticks: 0 }
     }
 
     pub fn tick(&mut self, gait: &Gait) -> StabTick {
@@ -284,11 +315,15 @@ impl Stab {
         self.play.advance(&gait.motion);
         self.ticks += 1;
         let [from, to] = self.path;
-        let (blend, sinks) = if self.torch { (TORCH_BLEND, TORCH_IN) } else { (STAB_BLEND, STAB_IN) };
+        let (blend, sinks) = match self.means {
+            Means::Staff => (STAB_BLEND, STAB_IN),
+            Means::Torch => (TORCH_BLEND, TORCH_IN),
+            Means::Reaver => (TORCH_BLEND, REAVER_IN),
+        };
         let part = self.ticks.min(blend) as i32;
         StabTick {
             at: [0, 1, 2].map(|axis| from[axis] + (to[axis] - from[axis]) * part / blend as i32),
-            takes: !self.torch && self.ticks == STAB_BLEND,
+            takes: self.means == Means::Staff && self.ticks == STAB_BLEND,
             goes_in: before < sinks && self.play.time() >= sinks,
             over: self.play.ended,
         }
@@ -449,15 +484,16 @@ pub fn in_hand(feet: [i32; 3], facing: i64, hand: [i32; 3]) -> [i32; 3] {
     [feet[0] + (x * cos - y * sin).round() as i32, feet[1] + (x * sin + y * cos).round() as i32, feet[2] + z as i32]
 }
 
-/// Where a weapon hanging from a bone is drawn, and its angles: the bone's
-/// own place and turn, with the body at `at` turned by `yaw`.
-pub fn grasped(at: [i32; 3], yaw: f32, bone: &PoseMatrix) -> ([i32; 3], [i16; 3]) {
+/// Where a weapon hanging from a bone is drawn, and its angles: its `grip` in
+/// the bone's place and turned as it is, with the body at `at` turned by `yaw`.
+pub fn grasped(at: [i32; 3], yaw: f32, bone: &PoseMatrix, grip: [i32; 3]) -> ([i32; 3], [i16; 3]) {
     let stand = PoseMatrix {
         rotation: pose::rotation_from_binary_angles(0.0, 0.0, yaw),
         translation: at.map(|axis| axis as f32),
         ..PoseMatrix::identity()
     };
-    let there = stand.then(bone);
+    let back = PoseMatrix { translation: grip.map(|axis| -axis as f32), ..PoseMatrix::identity() };
+    let there = stand.then(bone).then(&back);
     (there.translation.map(|axis| axis.round() as i32), pose::placed_angles(there.rotation))
 }
 
@@ -517,7 +553,7 @@ mod tests {
 
     #[test]
     fn a_weapon_picks_its_combo_and_damage() {
-        let staff = Weapon { kind: 0x201, damage: 0x2000, alt_damage: 0x1000, class: 1, push: [200, 4], lit: false, light: None, glow: 0, segments: [0, 0, 2], splinters: None, edges: Vec::new() };
+        let staff = Weapon { kind: 0x201, damage: 0x2000, alt_damage: 0x1000, class: 1, push: [200, 4], lit: false, light: None, glow: 0, segments: [0, 0, 2], splinters: None, grip: [0; 3], edges: Vec::new() };
         assert_eq!((staff.combo(0), staff.combo(10)), (1, 11));
         assert_eq!(staff.damage(0x9C4), 0x1388);
         let torch = Weapon { kind: 0x21, class: 2, ..staff.clone() };
@@ -533,9 +569,12 @@ mod tests {
     fn a_held_weapon_takes_the_place_and_turn_of_the_hand() {
         let tilt = pose::rotation_from_binary_angles(0x200 as f32, 0.0, 0.0);
         let hand = PoseMatrix { rotation: tilt, translation: [0.0, -50.0, 30.0], ..PoseMatrix::identity() };
-        let (at, turn) = grasped([100, 0, 0], 1024.0, &hand);
+        let (at, turn) = grasped([100, 0, 0], 1024.0, &hand, [0; 3]);
         // Turned a quarter, what leaned about x leans about y.
         assert_eq!((at, turn), ([150, 0, 30], [0, 0x200, 0x400]));
+        // Its grip is in the hand, not its foot.
+        let (foot, _) = grasped([100, 0, 0], 1024.0, &hand, [0, 0, 100]);
+        assert_eq!(turned_point(foot, turn, [0, 0, 100]), at);
     }
 
     #[test]
